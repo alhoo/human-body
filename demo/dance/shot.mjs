@@ -1,0 +1,5 @@
+// Stills: node shot.mjs out/name.jpg "t=3.2&view=..." [more pairs]. The static server must run on port 8833.
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] }), [w, h] = (process.env.SIZE ?? '1280x720').split('x').map(Number);
+const jobs = process.argv.slice(2); for (let i = 0; i < jobs.length; i += 2) { const page = await browser.newPage({ viewport: { width: w, height: h } }); page.on('pageerror', (e) => console.log('error', e.message)); page.on('console', (m) => { if (m.type() === 'error') console.log(m.text().slice(0, 300)); }); await page.goto(`http://localhost:8833/experiments/human-body/dance/index.html?ratio=1&${jobs[i + 1]}`); await page.waitForFunction(() => document.title === 'ready', null, { timeout: 45000 }).catch((e) => console.log(e.message.slice(0, 100))); await page.screenshot({ path: jobs[i], type: 'jpeg', quality: 88 }); await page.close(); }
+await browser.close();

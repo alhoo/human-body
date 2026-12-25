@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anatomy viewer</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Anatomy of the generated body">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the anatomy…</p>
+      <p id="tissue" aria-hidden="true" hidden></p>
+      <div class="views" role="group" aria-label="Camera">
+        <button type="button" data-yaw="0">Front</button>
+        <button type="button" data-yaw="35">Three-quarter</button>
+        <button type="button" data-yaw="90">Side</button>
+        <button type="button" data-yaw="180">Back</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Anatomy viewer</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="false">Woman</button>
+          <button type="button" id="male" aria-pressed="true">Man</button>
+        </div>
+        <button type="button" id="random">Random</button>
+        <button type="button" id="average">Average</button>
+      </div>
+      <dl id="facts"></dl>
+      <fieldset id="layers">
+        <legend>Layers</legend>
+        <label><input type="checkbox" value="skin"> Skin</label>
+      </fieldset>
+      <fieldset>
+        <legend>Cross-section</legend>
+        <div class="switch four" role="group" aria-label="Plane of the cut">
+          <button type="button" data-axis="">None</button>
+          <button type="button" data-axis="1">Across</button>
+          <button type="button" data-axis="2">Front to back</button>
+          <button type="button" data-axis="0">Left to right</button>
+        </div>
+        <div class="gene" id="cut-at" hidden><label for="at">Position</label><input type="range" id="at" min="0" max="1" step="0.002" value="0.6"><output for="at" id="at-out"></output></div>
+      </fieldset>
+      <fieldset>
+        <legend>Movement</legend>
+        <div class="switch four" role="group" aria-label="Movement">
+          <button type="button" data-mode="rest" aria-pressed="true">At rest</button>
+          <button type="button" data-mode="walk" aria-pressed="false">Walk</button>
+          <button type="button" data-mode="dance" aria-pressed="false">Dance</button>
+          <button type="button" data-mode="sit" aria-pressed="false">Sit</button>
+        </div>
+      </fieldset>
+      <div id="sliders"></div>
+      <h2>What the body is made of</h2>
+      <table id="parts"></table>
+      <h2>Fat against body scans</h2>
+      <table id="fat"></table>
+      <p class="note">Adults only. Bones, muscles and organs: BodyParts3D, © The Database Center for Life Science, licensed under CC Attribution 4.0 International, and HuBMAP 3D reference organs (CC BY 4.0), fitted to each generated body. Amounts of fat follow NHANES body scans. Not for medical use.</p>
+    </aside>
+  </main>
+  <script type="module" src="anatomyPage.js"></script>
+</body>
+</html>

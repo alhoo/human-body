@@ -1,0 +1,142 @@
+// Pictures of the anatomy: one mesh for all tissues, of which any layers can be shown, and the face of a cut through the body.
+import * as THREE from 'three';
+import { FAT, SKIN, section, underDermis } from './section.js';
+
+export const LAYERS = { fat: 'Fat under the skin', muscles: 'Muscles', bones: 'Bones and cartilage', organs: 'Organs', filling: 'Fat inside the body' };
+const COLOURS = {
+  bone: '#e4d9bd', teeth: '#f1ece0', cartilage: '#c3cfcb', muscle: '#a9483d', 'calf tendon': '#e6dcc6', 'iliotibial tract': '#ddd0b8', brain: '#cfa79c', 'spinal cord': '#dcc7a2', eye: '#e9e6df', heart: '#8e2a2a', lung: '#c98f8a', liver: '#6f2f26',
+  stomach: '#c78d76', 'small bowel': '#d59f86', 'large bowel': '#b98a72', kidney: '#7b352c', spleen: '#5d2a38', pancreas: '#d3ad74', gallbladder: '#6e7f3c', bladder: '#d8bb95', uterus: '#bf6f6a', ovary: '#d9c0b0', 'uterine tube': '#c98078', adrenal: '#c69a4c',
+  thymus: '#d2a79c', gullet: '#b9776a', windpipe: '#c9d0cb', 'bronchial tree': '#c9d0cb', tongue: '#b0605a', prostate: '#b07a68', 'great vessels': '#8a2f45', 'brain fluid': '#aebfcb', 'loose tissue': '#dfcfa0', 'belly fat': '#e8cb74', 'breast tissue': '#e2b9a2', fat: '#efd488', skin: '#c99a7c',
+};
+const layerOf = (t) => (t.layer === 'muscle' ? 'muscles' : t.layer === 'bone' || t.layer === 'cartilage' ? 'bones' : t.name === 'belly fat' || t.name === 'loose tissue' || t.name === 'breast tissue' ? 'filling' : t.layer === 'outside' ? null : 'organs');
+
+/** Colour of every tissue, neighbours a little apart; linear RGB. */
+export function tissueColours(anatomy) {
+  return anatomy.tissues.map((t, i) => {
+    const c = new THREE.Color(COLOURS[t.name] ?? COLOURS[t.layer] ?? '#b08070'), h = Math.sin(i * 12.9898) * 43758.5453, k = h - Math.floor(h);
+    return t.layer === 'muscle' && !COLOURS[t.name] ? c.offsetHSL(0.008 * (k - 0.5), 0.1 * (k - 0.5), 0.05 * (((i * 7) % 5) / 4 - 0.5)) : c;
+  });
+}
+export const FAT_COLOUR = new THREE.Color(COLOURS.fat), SKIN_COLOUR = new THREE.Color(COLOURS.skin);
+
+/** Every tissue as a closed surface with vertices of its own, so that each has its own colour and shading. Once per template. */
+function shells(a) {
+  if (a.shells) return a.shells;
+  const T = a.tissues.length, of = Array.from({ length: T }, () => []); // [triangle, turned over, tissue on the other side]
+  a.pairs.forEach(([p, q, from, n]) => { if (p) of[p].push([from, n, 0, q]); if (q) of[q].push([from, n, 1, p]); });
+  const source = [], blocks = [], index = [], last = new Int32Array(a.count).fill(-1);
+  for (let t = 1; t < T; t++) {
+    const start = source.length;
+    for (const [from, n, over, other] of of[t]) {
+      const first = index.length;
+      for (let i = from; i < from + n; i++) for (const k of over ? [0, 2, 1] : [0, 1, 2]) { const v = a.index[i * 3 + k]; if (last[v] < start) { last[v] = source.length; source.push(v); } index.push(last[v]); }
+      blocks.push({ tissue: t, other, from: first, count: n * 3 });
+    }
+  }
+  return (a.shells = { source: Uint32Array.from(source), index: Uint32Array.from(index), blocks });
+}
+
+/** Coordinates along and across the fibres of each muscle (metres, from its middle), and how far a point is into the tendon. */
+function fibres(a, inside, { source, blocks, index }) {
+  const out = new Float32Array(source.length * 4), P = inside.positions, tissueAt = new Int16Array(source.length).fill(-1);
+  for (const b of blocks) for (let i = b.from; i < b.from + b.count; i++) tissueAt[index[i]] = b.tissue;
+  const groups = new Map(); tissueAt.forEach((t, i) => { if (a.tissues[t]?.layer !== 'muscle') return; const k = t * 2 + (P[source[i] * 3] > 0 ? 1 : 0); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); });
+  for (const list of groups.values()) {
+    const c = [0, 0, 0], C = [0, 0, 0, 0, 0, 0]; for (const i of list) for (let k = 0; k < 3; k++) c[k] += P[source[i] * 3 + k] / list.length;
+    for (const i of list) { const x = P[source[i] * 3] - c[0], y = P[source[i] * 3 + 1] - c[1], z = P[source[i] * 3 + 2] - c[2]; C[0] += x * x; C[1] += x * y; C[2] += x * z; C[3] += y * y; C[4] += y * z; C[5] += z * z; }
+    let e = new THREE.Vector3(0.1, 1, 0.1); for (let i = 0; i < 30; i++) e = new THREE.Vector3(C[0] * e.x + C[1] * e.y + C[2] * e.z, C[1] * e.x + C[3] * e.y + C[4] * e.z, C[2] * e.x + C[4] * e.y + C[5] * e.z).normalize();
+    const f = new THREE.Vector3(1, 0, 0).cross(e).normalize(), g = e.clone().cross(f), d = new THREE.Vector3(); let long = 0, wide = 0;
+    for (const i of list) { d.set(P[source[i] * 3] - c[0], P[source[i] * 3 + 1] - c[1], P[source[i] * 3 + 2] - c[2]); long = Math.max(long, Math.abs(d.dot(e))); wide += (d.dot(f) ** 2 + d.dot(g) ** 2) / list.length; }
+    const slim = long / Math.sqrt(wide * 2 + 1e-9); // only long muscles end in a tendon that shows
+    for (const i of list) { d.set(P[source[i] * 3] - c[0], P[source[i] * 3 + 1] - c[1], P[source[i] * 3 + 2] - c[2]); const s = Math.abs(d.dot(e)) / long; out[i * 4] = d.dot(e); out[i * 4 + 1] = d.dot(f); out[i * 4 + 2] = d.dot(g); out[i * 4 + 3] = slim > 4 ? THREE.MathUtils.smoothstep(s, 0.78, 0.97) : 0; }
+  }
+  return out;
+}
+
+const NOISE = `
+float hash31(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float grain3(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash31(i), hash31(i + vec3(1,0,0)), f.x), mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y), mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x), mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z); }`;
+/** Moist tissue; along the fibres of muscles run fine bundles, and their ends pale into tendon. */
+function tissueMaterial() {
+  const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.55, clearcoat: 0.22, clearcoatRoughness: 0.4, side: THREE.DoubleSide });
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 fibre; varying vec4 vFibre;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFibre = fibre;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec4 vFibre;${NOISE}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        if (dot(vFibre.yz, vFibre.yz) > 0.0) {
+          float detail = 1.0 - smoothstep(0.0004, 0.0016, max(fwidth(vFibre.y), fwidth(vFibre.z)));
+          float g = grain3(vec3(vFibre.x * 9.0, vFibre.yz * 420.0)) * 0.6 + grain3(vec3(vFibre.x * 16.0, vFibre.yz * 1100.0)) * 0.4;
+          diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.72 + 0.56 * g, detail), vec3(0.72, 0.62, 0.48) * (0.85 + 0.3 * g), vFibre.w * 0.85);
+        }`);
+  };
+  return m;
+}
+
+/**
+ * The anatomy as an object for the character's frame. `move`: rigAnatomy(...). `show(layers)` takes the names of LAYERS; surfaces between
+ * two shown tissues are left out, since nothing can be seen of them.
+ */
+export function createAnatomyView(people, inside, move) {
+  const { anatomy: a } = inside, shell = shells(a), { source, index, blocks } = shell, group = new THREE.Group(), n = source.length, colours = tissueColours(a), layers = a.tissues.map(layerOf);
+  const take = (from, size, Type) => { const out = new Type(n * size); for (let i = 0; i < n; i++) for (let k = 0; k < size; k++) out[i * size + k] = from[source[i] * size + k]; return out; };
+  const g = new THREE.BufferGeometry(), colour = new Uint8Array(n * 3), linear = (x) => Math.round(255 * Math.min(1, x)); // vertex colours are linear
+  for (const b of blocks) { const c = colours[b.tissue]; for (let i = b.from; i < b.from + b.count; i++) { const v = index[i] * 3; colour[v] = linear(c.r); colour[v + 1] = linear(c.g); colour[v + 2] = linear(c.b); } }
+  g.setAttribute('position', new THREE.BufferAttribute(take(inside.positions, 3, Float32Array), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(colour, 3, true)); g.setAttribute('fibre', new THREE.BufferAttribute(fibres(a, inside, shell), 4));
+  g.setAttribute('skinIndex', new THREE.BufferAttribute(take(a.boneIndex, 4, Uint8Array), 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(take(a.boneShare, 4, Uint8Array), 4, true));
+  g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
+  const material = tissueMaterial(), mesh = new THREE.SkinnedMesh(g, material); mesh.bindMode = THREE.DetachedBindMode; mesh.bind(move.skeleton, new THREE.Matrix4()); mesh.frustumCulled = false; mesh.name = 'anatomy'; group.add(mesh);
+  // the fat under the skin, as the surface of the dermis from below
+  const fatG = new THREE.BufferGeometry(), F = new Uint32Array(a.skinFace.length * 3); a.skinFace.forEach((f, i) => { for (let k = 0; k < 3; k++) F[i * 3 + k] = people.faces[f * 3 + k]; });
+  const { rig } = people, dermis = underDermis(inside, people.faces); fatG.setAttribute('position', new THREE.BufferAttribute(dermis, 3)); fatG.setAttribute('skinIndex', new THREE.BufferAttribute(rig.skinIndex, 4)); fatG.setAttribute('skinWeight', new THREE.BufferAttribute(rig.skinWeight, 4)); fatG.setIndex(new THREE.BufferAttribute(F, 1)); fatG.computeVertexNormals();
+  const fat = new THREE.SkinnedMesh(fatG, new THREE.MeshPhysicalMaterial({ color: FAT_COLOUR, roughness: 0.45, clearcoat: 0.3, clearcoatRoughness: 0.4, side: THREE.DoubleSide })); fat.frustumCulled = false; fat.name = 'fat'; group.add(fat);
+
+  let shown = new Set();
+  function show(names) {
+    shown = new Set(names); fat.visible = shown.has('fat');
+    const on = layers.map((l) => l !== null && shown.has(l)), out = new Uint32Array(blocks.reduce((t, b) => t + (on[b.tissue] && !on[b.other] ? b.count : 0), 0)); let o = 0;
+    for (const b of blocks) if (on[b.tissue] && !on[b.other]) { out.set(index.subarray(b.from, b.from + b.count), o); o += b.count; }
+    g.setIndex(new THREE.BufferAttribute(out, 1)); mesh.visible = out.length > 0;
+  }
+
+  // which tissue is under the pointer: the same surfaces drawn with the number of their tissue as colour
+  const tissue = new Uint8Array(n); for (const b of blocks) for (let i = b.from; i < b.from + b.count; i++) tissue[index[i]] = b.tissue;
+  g.setAttribute('tissue', new THREE.BufferAttribute(tissue, 1));
+  const pickM = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }), target = new THREE.WebGLRenderTarget(1, 1), pixel = new Uint8Array(4);
+  pickM.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float tissue; varying float vTissue;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTissue = tissue;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vTissue;').replace('#include <dithering_fragment>', 'gl_FragColor = vec4(floor(vTissue + 0.5) / 255.0, 0.0, 0.0, 1.0);');
+  };
+  /** Number of the tissue at the pointer (x, y in 0..1 from the top left), 0 for none. */
+  function pick(renderer, camera, x, y) {
+    if (!mesh.visible) return 0;
+    const size = 1000, scene = pick.scene ??= new THREE.Scene(), parent = group.parent, was = renderer.getRenderTarget(), clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
+    pickM.clippingPlanes = material.clippingPlanes; mesh.material = pickM; camera.setViewOffset(size, size, x * size, y * size, 1, 1);
+    const others = group.children.map((c) => c.visible); group.children.forEach((c) => { c.visible = c === mesh; });
+    scene.matrixWorldAutoUpdate = false; scene.children = [group]; renderer.setRenderTarget(target); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.readRenderTargetPixels(target, 0, 0, 1, 1, pixel);
+    renderer.setRenderTarget(was); renderer.setClearColor(clear, alpha); camera.clearViewOffset(); mesh.material = material; group.children.forEach((c, i) => { c.visible = others[i]; }); scene.children = []; group.parent = parent;
+    return pixel[0];
+  }
+
+  // the face of a cut
+  const capG = new THREE.BufferGeometry(), capM = new THREE.MeshBasicMaterial({ transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, toneMapped: false }), cap = new THREE.Mesh(capG, capM); cap.visible = false; cap.frustumCulled = false; group.add(cap);
+  const srgb = [...colours, ...Array(256 - colours.length).fill(null)].map((c) => (c ? c.clone().convertLinearToSRGB() : null)).map((c) => c && [c.r * 255, c.g * 255, c.b * 255]); srgb[FAT] = FAT_COLOUR.clone().convertLinearToSRGB().toArray().map((x) => x * 255); srgb[SKIN] = SKIN_COLOUR.clone().convertLinearToSRGB().toArray().map((x) => x * 255); srgb[0] = null;
+  /** Cut where coordinate `axis` of the character's frame is `at`; null takes the cut away. Returns the picture: labels, size, box. */
+  function cut(plane) {
+    cap.visible = Boolean(plane); if (!plane) return null;
+    const { axis, at, pitch = 0.0015, posed = false } = plane, s = section(inside, people.faces, { axis, at, pitch, dermis: posed ? move.posedSkin(dermis) : dermis, ...(posed ? { net: move.posed(), skin: move.posedSkin(inside.rest.positions) } : {}) });
+    const px = new Uint8ClampedArray(s.width * s.rows * 4), { labels: L, width: w } = s;
+    for (let i = 0; i < L.length; i++) { const c = srgb[L[i]]; if (!c) continue; const edge = L[i] !== L[i + 1] || L[i] !== L[i + w] ? 0.72 : 1; px[i * 4] = c[0] * edge; px[i * 4 + 1] = c[1] * edge; px[i * 4 + 2] = c[2] * edge; px[i * 4 + 3] = 255; }
+    s.pixels = px;
+    const old = capM.map; if (!old || old.image.width !== w || old.image.height !== s.rows) { old?.dispose(); const t = new THREE.DataTexture(px, w, s.rows); t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; capM.map = t; capM.needsUpdate = true; } else old.image.data = px;
+    capM.map.needsUpdate = true;
+    const [x0, y0] = s.box, x1 = x0 + w * pitch, y1 = y0 + s.rows * pitch, point = (u, v) => { const p = [0, 0, 0]; p[axis] = at; p[s.u] = u; p[s.v] = v; return p; }, half = 0.5 / s.rows;
+    capG.setAttribute('position', new THREE.Float32BufferAttribute([...point(x0, y0), ...point(x1, y0), ...point(x1, y1), ...point(x0, y1)], 3)); capG.setAttribute('uv', new THREE.Float32BufferAttribute([0, half, 1, half, 1, 1 + half, 0, 1 + half], 2)); capG.setIndex([0, 1, 2, 0, 2, 3]);
+    return s;
+  }
+  /** Name of a label of the picture. */
+  const nameOf = (label) => (label === FAT ? 'fat under the skin' : label === SKIN ? 'skin' : label ? a.tissues[label].name : '');
+  return { group, mesh, fat, cap, show, cut, pick, nameOf, bindFat(skeleton) { fat.bind(skeleton, new THREE.Matrix4()); }, get shown() { return shown; }, materials: [material, fat.material],
+    dispose() { group.removeFromParent(); g.dispose(); fatG.dispose(); capG.dispose(); capM.map?.dispose(); capM.dispose(); material.dispose(); fat.material.dispose(); pickM.dispose(); target.dispose(); } };
+}

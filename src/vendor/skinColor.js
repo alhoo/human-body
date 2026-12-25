@@ -1,0 +1,25 @@
+// sRGB/linear conversion and skin albedo helper (extracted from character-generator/headPaint.js).
+import { clamp, smoothstep } from './geometry.js';
+
+const toLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toSrgb = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+const LUT = new Float32Array(256).map((_, i) => toLin(i / 255));
+const ENC = new Uint8Array(4097).map((_, i) => Math.round(toSrgb(i / 4096) * 255));
+const LOWENC = new Uint8Array(1025).map((_, i) => Math.round(toSrgb(i / 65536) * 255));
+const encode = (c) => (c < 1 / 64 ? LOWENC[Math.max(0, (c * 65536) | 0)] : ENC[c >= 1 ? 4096 : (c * 4096 + 0.5) | 0]);
+
+export function hexToLinear(hex) {
+  const v = parseInt(hex.slice(1), 16);
+  return [LUT[(v >> 16) & 255], LUT[(v >> 8) & 255], LUT[v & 255]];
+}
+export function linearToHex([r, g, b]) {
+  const h = (c) => Math.round(clamp(toSrgb(c), 0, 1) * 255).toString(16).padStart(2, '0');
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
+/** Skin tones are picked and measured as seen: the pigment under the light is a little darker and greyer. */
+export function skinAlbedo(hex) {
+  const c = hexToLinear(hex), l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const sat = 0.7 + 0.17 * smoothstep(0.08, 0.5, l);
+  return c.map((v, i) => (l + (v - l) * (i === 2 ? sat - 0.05 : sat)) * 0.93);
+}

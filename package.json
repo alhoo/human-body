@@ -1,0 +1,28 @@
+{
+  "name": "human-body",
+  "version": "0.1.0",
+  "description": "Parametric adult human body generator (47-gene GNM-derived shape, skeleton, anatomy, soft-tissue correctives, moving hair, gait, skin marks, damages, and adornments).",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./character": "./src/character.js",
+    "./damage": "./src/damage.js",
+    "./dna": "./src/dna.js",
+    "./shape": "./src/shape.js",
+    "./rig": "./src/rig.js",
+    "./limits": "./src/limits.js",
+    "./gait": "./src/gait.js",
+    "./correctives": "./src/correctives.js",
+    "./hairMotion": "./src/hairMotion.js",
+    "./skinMarks": "./src/skinMarks.js",
+    "./adornments": "./src/adornments.js",
+    "./model/*": "./model/*",
+    "./*": "./src/*"
+  },
+  "peerDependencies": {
+    "three": ">=0.180.0"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test 'test/*.test.mjs'"
+  }
+}

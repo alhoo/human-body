@@ -1,0 +1,4 @@
+// Where skin still overlaps in a saved run: node where.mjs out/k.bin 55 female 24
+import fs from 'node:fs'; import { checkSkins, makePerson, people } from './person.js';
+const [path, seed, sex, bmi] = process.argv.slice(2), me = await makePerson({ seed: +seed, sex, bmi: +bmi, lattice: false }), b = fs.readFileSync(path), A = new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4), names = JSON.parse(fs.readFileSync(`${path}.json`)).names, r = checkSkins(me, A), n = me.S.length;
+r.forEach((x, i) => { const v = x.at; if (v < 0) return; const at = (P, o = 0) => [0, 1, 2].map((d) => (P[o + v * 3 + d] * 1000).toFixed(0)).join(' '), J = (j) => me.joints[people.rig.joints.indexOf(j)].map((q) => (q * 1000).toFixed(0)).join(' '); console.log(names[i], x.deepest, 'mm at vertex', v, 'rest', at(me.S), 'now', at(A, i * n), '| knee', J('left_knee'), 'elbow', J('left_elbow'), x.over2mm); });

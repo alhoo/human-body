@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Human body generator</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Generated body">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <div class="views" role="group" aria-label="Camera">
+        <button type="button" data-yaw="0">Front</button>
+        <button type="button" data-yaw="35">Three-quarter</button>
+        <button type="button" data-yaw="90">Side</button>
+        <button type="button" data-yaw="180">Back</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Human body generator</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="random">Random</button>
+        <button type="button" id="average">Average</button>
+      </div>
+      <dl id="facts"></dl>
+      <div id="sliders"></div>
+      <fieldset id="skin-marks">
+        <legend>Moles &amp; birthmarks</legend>
+        <div class="gene">
+          <label for="mole-density">Mole density</label>
+          <input type="range" id="mole-density" min="0" max="2.5" step="0.1" value="1">
+          <output id="mole-density-out" for="mole-density">1.0×</output>
+        </div>
+        <div class="pick">
+          <label for="birthmark-kind">Birthmark</label>
+          <select id="birthmark-kind">
+            <option value="auto">Natural (auto)</option>
+            <option value="none">None</option>
+            <option value="cafeAuLait">Café-au-lait macule</option>
+            <option value="portWine">Port-wine vascular stain</option>
+            <option value="melanocytic">Congenital melanocytic nevus</option>
+            <option value="hypopigmented">Hypopigmented macule</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" id="reroll-marks">New marks</button>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Display</legend>
+        <label><input type="checkbox" id="swimwear" checked> Swimwear</label>
+        <label><input type="checkbox" id="skeleton"> Joints</label>
+        <label><input type="checkbox" id="compare"> Compare with the average</label>
+      </fieldset>
+      <p class="note">Adults only. Height and weight follow US residents (NHANES 2017–18); shapes come from Google’s GNM Body, separated into women and men with body measurements from ANSUR II.</p>
+    </aside>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

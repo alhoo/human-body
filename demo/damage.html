@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skin damage lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Generated human body with skin damages">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <p id="tissue" aria-hidden="true" hidden></p>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="full">Full body</button>
+        <button type="button" data-focus="face">Face</button>
+        <button type="button" data-focus="shoulder">Shoulder</button>
+        <button type="button" data-focus="forearm">Forearm</button>
+        <button type="button" data-focus="chest">Chest</button>
+        <button type="button" data-focus="knee">Knee &amp; shin</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Skin damage lab</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="random">Other person</button>
+      </div>
+
+      <div class="pick">
+        <label for="tone">Skin tone</label>
+        <select id="tone"></select>
+      </div>
+
+      <div class="pick">
+        <label for="preset">Damage preset</label>
+        <select id="preset"></select>
+      </div>
+
+      <h2>Inflict or click on skin</h2>
+      <div class="pick">
+        <label for="tool">Damage type</label>
+        <select id="tool"></select>
+      </div>
+      <div class="pick">
+        <label for="region">Anatomical region</label>
+        <select id="region"></select>
+      </div>
+      <div class="gene">
+        <label for="severity">Severity</label>
+        <input type="range" id="severity" min="0.15" max="1" step="0.05" value="0.88">
+        <output id="severity-out" for="severity">0.88</output>
+      </div>
+      <div class="gene">
+        <label for="scale">Size scale</label>
+        <input type="range" id="scale" min="0.4" max="2.0" step="0.05" value="1.0">
+        <output id="scale-out" for="scale">1.00×</output>
+      </div>
+      <div class="gene">
+        <label for="stage">Healing stage (fresh → healed)</label>
+        <input type="range" id="stage" min="0" max="1" step="0.02" value="0.12">
+        <output id="stage-out" for="stage">0.12</output>
+      </div>
+      <div class="gene">
+        <label for="tracks">Tracks / cluster count</label>
+        <input type="range" id="tracks" min="1" max="4" step="1" value="2">
+        <output id="tracks-out" for="tracks">2</output>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" id="add-region">Add to region</button>
+        <button type="button" id="heal-step">+24 h heal</button>
+        <button type="button" id="clear-all">Clear all</button>
+      </div>
+
+      <fieldset>
+        <legend>Movement &amp; display</legend>
+        <div class="switch" role="group" aria-label="Movement">
+          <button type="button" data-mode="rest" aria-pressed="true">Stand</button>
+          <button type="button" data-mode="walk" aria-pressed="false">Walk</button>
+          <button type="button" data-mode="dance" aria-pressed="false">Dance</button>
+        </div>
+        <label style="margin-top:6px"><input type="checkbox" id="scrub-all"> Stage slider scrubs all active lesions</label>
+        <label><input type="checkbox" id="clothes"> Street clothes</label>
+      </fieldset>
+
+      <h2>Active lesions (<span id="count">0</span>)</h2>
+      <table id="lesions" aria-label="Active skin lesions"></table>
+
+      <p class="note">Click directly on the skin (or Shift-drag to slash a scratch or laceration along a chosen angle) to place a lesion in stationary rest space. Select any row in the table to zoom the macro camera onto it.</p>
+    </aside>
+  </main>
+  <script type="module" src="damagePage.js"></script>
+</body>
+</html>

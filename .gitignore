@@ -1,0 +1,7 @@
+node_modules/
+out/
+captures/
+.DS_Store
+tools/work/
+__pycache__/
+*.pyc

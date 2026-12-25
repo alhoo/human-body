@@ -1,0 +1,3 @@
+#!/bin/sh
+# correctives.c -> model/correctives.wasm. Any clang that knows wasm32 will do, with any wasm-ld (Rust ships one).
+cd "$(dirname "$0")" && LD=${WASM_LD:-$(ls "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin/gcc-ld/wasm-ld 2>/dev/null | head -1)} && ${CLANG:-/opt/homebrew/opt/llvm/bin/clang} --target=wasm32 -O3 -ffast-math -msimd128 -mbulk-memory -nostdlib -ffreestanding -c correctives.c -o /tmp/correctives.$$.o && "$LD" /tmp/correctives.$$.o --no-entry --export-memory --initial-memory=33554432 --max-memory=536870912 -z stack-size=65536 -o model/correctives.wasm; code=$?; rm -f /tmp/correctives.$$.o; exit $code
