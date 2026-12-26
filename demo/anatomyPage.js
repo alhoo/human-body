@@ -12,7 +12,7 @@ import { createMotionClip, loadDanceClip, poseDanceProcedural, poseIdle, poseSit
 const GENES = { age: 'Age', stature: 'Height', mass: 'Weight for height', strength: 'Muscle', waistHip: 'Waist to hips', visceral: 'Belly depth' };
 const BARE = { top: { type: 'none' }, bottom: { type: 'none' }, shoes: { type: 'none' }, underwear: '#3c5a63' };
 const $ = (id) => document.getElementById(id), query = new URLSearchParams(location.search);
-const state = { sex: query.get('sex') === 'female' ? 'female' : 'male', dna: new Array(DNA_DIMENSIONS).fill(0), age: 35, layers: new Set(['muscles', 'bones', 'organs', 'filling']), axis: null, at: [0.5, 0.6, 0.5], mode: 'rest', time: 0, distance: 0, speed: 1.2 };
+const state = { sex: query.get('sex') === 'male' ? 'male' : 'female', dna: new Array(DNA_DIMENSIONS).fill(0), age: 35, layers: new Set(['muscles', 'bones', 'organs', 'filling']), axis: null, at: [0.5, 0.6, 0.5], mode: 'rest', time: 0, distance: 0, speed: 1.2 };
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.NeutralToneMapping; renderer.localClippingEnabled = true; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -161,7 +161,7 @@ $('sliders').innerHTML = '<h2>Body</h2>' + Object.entries(GENES).map(([k, n]) =>
 function genes() { for (const i of document.querySelectorAll('[data-gene]')) { const k = i.dataset.gene, v = k === 'age' ? state.age : state.dna[GENE[k]]; i.value = v; i.nextElementSibling.textContent = k === 'age' ? v : v.toFixed(1); } }
 $('sliders').addEventListener('input', (e) => { const k = e.target.dataset.gene, v = +e.target.value; if (k === 'age') state.age = v; else state.dna[GENE[k]] = v; genes(); facts(decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man', age: state.age })); });
 $('sliders').addEventListener('change', rebuild);
-for (const s of ['female', 'male']) $(s).onclick = () => { state.sex = s; show(); rebuild(); };
+for (const s of ['female', 'male']) $(s).onclick = async () => { await people?.load(s); state.sex = s; show(); rebuild(); };
 $('random').onclick = () => { state.dna = sampleDNA((Math.random() * 2 ** 31) | 0); state.dna[GENE.region] = 1; state.age = decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age; genes(); rebuild(); };
 $('average').onclick = () => { state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; state.age = 35; genes(); rebuild(); };
 for (const b of document.querySelectorAll('[data-yaw]')) b.onclick = () => look((state.yaw = +b.dataset.yaw), (state.pitch = 4));
@@ -177,6 +177,6 @@ new ResizeObserver(resize).observe($('view').parentElement);
 window.anatomyLab = { state, scene, camera, controls, renderer, look, show, pose, cut, rebuild, nameAt, get now() { return now; } };
 try {
   state.dna[GENE.region] = 1; if (query.get('seed')) { state.dna = sampleDNA(+query.get('seed')); state.dna[GENE.region] = 1; }
-  [people, gaitData] = await Promise.all([loadHumans(), loadGait()]); if (query.get('seed')) state.age = decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age;
+  [people, gaitData] = await Promise.all([loadHumans(undefined, { sexes: [state.sex] }), loadGait()]); if (query.get('seed')) state.age = decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age;
   genes(); show(); resize(); requestAnimationFrame(frame); await rebuild();
 } catch (e) { fail(e); }

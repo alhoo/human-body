@@ -267,7 +267,8 @@ export declare function createHairBudgetManager(options?: {
   midDistance?: number;
 }): HairBudgetManager;
 
-export declare function loadHumans(readOrBaseUrl?: string | ((file: string) => Promise<ArrayBuffer>)): Promise<Record<string, any>>;
+/** `sexes: ['female']` leaves the man's shapes for later: `await people.load('male')` before the first man is made. */
+export declare function loadHumans(readOrBaseUrl?: string | ((file: string) => Promise<ArrayBuffer>), options?: { sexes?: ('female' | 'male')[] }): Promise<Record<string, any>>;
 export declare function createHuman(people: Record<string, any>, options?: Record<string, any>): Record<string, any>;
 export declare function sampleDNA(seed?: number): Float32Array;
 /** `build: 'athletic'` in `createHuman` / `buildHuman`. Men only. */

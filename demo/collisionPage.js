@@ -643,8 +643,7 @@ $('strength').addEventListener('input', (e) => {
 });
 $('strength').addEventListener('change', runSimulation);
 
-$('female').addEventListener('click', () => { state.sex = 'female'; syncToggleUi(); runSimulation(); });
-$('male').addEventListener('click', () => { state.sex = 'male'; syncToggleUi(); runSimulation(); });
+for (const sex of ['female', 'male']) $(sex).addEventListener('click', async () => { await people?.load(sex); state.sex = sex; syncToggleUi(); runSimulation(); });
 $('senior').addEventListener('click', () => { state.presetPerson = state.presetPerson === 'senior' ? 'default' : 'senior'; syncToggleUi(); runSimulation(); });
 $('athletic').addEventListener('click', () => { state.presetPerson = state.presetPerson === 'athletic' ? 'default' : 'athletic'; syncToggleUi(); runSimulation(); });
 $('random').addEventListener('click', () => { state.seed = ((state.seed * 13 + 7) % 997) + 1; state.presetPerson = 'default'; syncToggleUi(); runSimulation(); });
@@ -725,7 +724,7 @@ resize();
 focusCamera('overview');
 
 try {
-  [people, gaitData] = await Promise.all([loadHumans(), loadGait()]);
+  [people, gaitData] = await Promise.all([loadHumans(undefined, { sexes: [state.sex] }), loadGait()]);
   runSimulation();
   focusCamera('overview');
   requestAnimationFrame(tick);

@@ -21,6 +21,7 @@ Then open <http://127.0.0.1:8833/site/> or one of the demos listed in the [READM
 | `node --test test/gait.test.mjs` | One suite |
 | `npm run bake` | Simulates the dance for `demo/dance/`; about 600 MB, a quarter of an hour or more |
 | `npm run site` | Builds the public website into `out/www/` |
+| `node tools/upload-site.mjs s3://bucket/folder` | Uploads `out/www/` compressed; `--dry` only shows what it would do |
 
 ## Making a change
 

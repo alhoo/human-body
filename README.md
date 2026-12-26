@@ -25,7 +25,7 @@ cd human-body
 npm install
 ```
 
-## Local Demos & Marketing Site
+## Local demos and website
 
 Start the built-in zero-dependency HTTP server (supports byte-range seeking for MP4 video playback):
 
@@ -35,7 +35,7 @@ npm run serve
 
 Then open:
 
-- <http://127.0.0.1:8833/site/> — marketing page with the 73-second film, rendered by the engine
+- <http://127.0.0.1:8833/site/> — website with the 73-second film, rendered by the engine
 - <http://127.0.0.1:8833/demo/index.html> — parametric body shape sliders & skin marks
 - <http://127.0.0.1:8833/demo/anatomy.html> — internal anatomy viewer with live cross-section planes
 - <http://127.0.0.1:8833/demo/damage.html> — dermatological skin damage lab (inflict, inspect & heal)

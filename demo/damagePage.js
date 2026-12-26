@@ -507,8 +507,9 @@ addEventListener('pointerup', (ev) => {
 });
 
 // UI Wiring
-$('female').addEventListener('click', () => { state.sex = 'female'; updateOutputs(); buildActor(); });
-$('male').addEventListener('click', () => { state.sex = 'male'; updateOutputs(); buildActor(); });
+async function setSex(sex) { await people?.load(sex); state.sex = sex; updateOutputs(); buildActor(); }
+$('female').addEventListener('click', () => setSex('female'));
+$('male').addEventListener('click', () => setSex('male'));
 $('random').addEventListener('click', () => { state.seed = (state.seed + 7) % 1000 + 1; buildActor(); });
 $('tone').addEventListener('change', (e) => { state.toneIndex = +e.target.value; buildActor(); });
 $('preset').addEventListener('change', (e) => {
@@ -607,7 +608,7 @@ updateOutputs();
 resize();
 
 try {
-  [people, gaitData] = await Promise.all([loadHumans(), loadGait()]);
+  [people, gaitData] = await Promise.all([loadHumans(undefined, { sexes: [state.sex] }), loadGait()]);
   buildActor();
   focusView(query.get('focus') ?? 'full');
   $('status').textContent = '';
@@ -630,7 +631,7 @@ window.damageLab = {
   focusLesion,
   focusRegion,
   setSkinTone(index) { state.toneIndex = index; $('tone').value = String(index); buildActor(); },
-  setSex(sex) { state.sex = sex; updateOutputs(); buildActor(); },
+  setSex,
   setPreset(name) {
     state.preset = name;
     $('preset').value = name;

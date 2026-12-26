@@ -25,7 +25,7 @@ state.dna[GENE.region] = 1;
 const BIRTHMARK_LABELS = { cafeAuLait: 'Café-au-lait', portWine: 'Port-wine', melanocytic: 'Melanocytic', hypopigmented: 'Hypopigmented' };
 
 const get = async (f, type = 'arrayBuffer') => { const r = await fetch(`../model/${f}`); if (!r.ok) throw new Error(`${f}: ${r.status}`); return r[type](); };
-let model, rig, faces, paint, subsurface = null, muscle = null; const bodies = {};
+let model, rig, faces, paint, subsurface = null, muscle = null; const bodies = {}; let need;
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -259,7 +259,8 @@ let queued = false;
 function schedule() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; update(); }); } }
 function rebuildMarks() { marksDirty = true; schedule(); }
 /** The lean, semi-muscular man: his genes, with the two for height and weight set so that the sliders agree with his measures. */
-function athletic() {
+async function athletic() {
+  await need('male');
   const b = BUILDS.athletic, solve = (f, goal) => { let lo = -3, hi = 3; for (let i = 0; i < 40; i++) { const x = (lo + hi) / 2; if (f(x) < goal) lo = x; else hi = x; } return +((lo + hi) / 2).toFixed(2); };
   state.age = 30; state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; for (const [k, v] of Object.entries(b.genes)) state.dna[GENE[k]] = v;
   const stature = solve((x) => heightAndBmi(model, 'male', state.age, x, 0).height, b.height);
@@ -289,10 +290,11 @@ try {
   ]);
   rig = parseRig(rigJson, rigBin, model.vertices);
   faces = parseFaces(model, faces); paint = new Int8Array(paint);
-  await Promise.all(['female', 'male'].map(async (s) => { bodies[s] = parseBody(model, await get(`${s}.bin`)); }));
+  need = async (s) => { bodies[s] ??= parseBody(model, await get(`${s}.bin`)); };
+  await Promise.all([...new Set(['female', state.sex])].map(need)); // moles are placed on her body, whoever is shown
   $('muscle-tone').disabled = state.sex !== 'male'; sliders(); show(); paintFigure(); dress(); resize(); look(20); update();
   addEventListener('resize', resize);
-  $('female').onclick = () => setSex('female'); $('male').onclick = () => setSex('male');
+  $('female').onclick = () => setSex('female'); $('male').onclick = async () => { await need('male'); setSex('male'); };
   $('random').onclick = () => { state.muscleTone = 0; state.bodyFat = null; const s = (Math.random() * 2 ** 31) | 0; state.dna = sampleDNA(s); state.dna[GENE.region] = 1; state.markSeed = s || 1; state.customTone = true; marksDirty = true; state.age = decodePerson(model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age; show(); schedule(); };
   $('average').onclick = () => { state.muscleTone = 0; state.bodyFat = null; state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; state.age = 35; state.markSeed = 17; state.customTone = false; marksDirty = true; show(); schedule(); };
   if ($('mole-density')) $('mole-density').oninput = (e) => { state.moleDensity = +e.target.value; $('mole-density-out').textContent = `${state.moleDensity.toFixed(1)}×`; rebuildMarks(); };

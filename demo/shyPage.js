@@ -244,7 +244,7 @@ async function init() {
   populateUI();
   resize();
   addEventListener('resize', resize);
-  people = await loadHumans();
+  people = await loadHumans(undefined, { sexes: [state.sex] });
   buildActor();
   $('status').textContent = '';
 
@@ -269,7 +269,8 @@ async function init() {
     $('male').setAttribute('aria-pressed', 'false');
     buildActor();
   };
-  $('male').onclick = () => {
+  $('male').onclick = async () => {
+    await people.load('male');
     state.sex = 'male';
     $('female').setAttribute('aria-pressed', 'false');
     $('male').setAttribute('aria-pressed', 'true');

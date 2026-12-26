@@ -152,7 +152,11 @@ export {
 const HANDS = [BONE.Bip01_L_Hand, BONE.Bip01_R_Hand];
 
 /** Everything shared by all people. Accepts a `read(name) => Promise<ArrayBuffer>` function or a base URL string; by default fetches from `../model/`. */
-export async function loadHumans(readOrBaseUrl = new URL('../model/', import.meta.url).href) {
+/**
+ * `sexes: ['female']` leaves the man's shapes (8 MB) for later: `await people.load('male')` before the first man is made. The woman's are always
+ * loaded, because moles and birthmarks are placed on her.
+ */
+export async function loadHumans(readOrBaseUrl = new URL('../model/', import.meta.url).href, { sexes = ['female', 'male'] } = {}) {
   const read = typeof readOrBaseUrl === 'function'
     ? readOrBaseUrl
     : async (f) => {
@@ -162,11 +166,12 @@ export async function loadHumans(readOrBaseUrl = new URL('../model/', import.met
         return r.arrayBuffer();
       };
   const [model, rig, weights, faces, paint, female, male, subsurface, muscle] = await Promise.all([
-    ...['model.json', 'rig.json', 'rig.bin', 'faces.bin', 'paint.bin', 'female.bin', 'male.bin'].map(read),
+    ...['model.json', 'rig.json', 'rig.bin', 'faces.bin', 'paint.bin', 'female.bin'].map(read),
+    sexes.includes('male') ? read('male.bin') : null,
     Promise.resolve().then(() => read('subsurface.bin')).catch(() => null),
     Promise.resolve().then(() => read('muscle-male.bin')).catch(() => null),
   ]);
-  const json = (b) => JSON.parse(new TextDecoder().decode(b)), m = json(model);
+  const json = (b) => JSON.parse(new TextDecoder().decode(b)), m = json(model), bodies = { female: parseBody(m, female) }; if (male) bodies.male = parseBody(m, male);
   return {
     model: m,
     rig: parseRig(json(rig), weights, m.vertices),
@@ -174,7 +179,8 @@ export async function loadHumans(readOrBaseUrl = new URL('../model/', import.met
     paint: new Int8Array(paint),
     subsurface: subsurface ? new Uint8Array(subsurface) : null,
     muscle: muscle ? new Int8Array(muscle) : null,
-    bodies: { female: parseBody(m, female), male: parseBody(m, male) },
+    bodies,
+    load: async (sex) => { bodies[sex] ??= parseBody(m, await read(`${sex}.bin`)); },
   };
 }
 
