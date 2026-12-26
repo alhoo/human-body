@@ -50,12 +50,99 @@ export {
 } from './limits.js';
 export { createGait, loadGait } from './gait.js';
 export { bendCharacter, createCorrective, loadCorrectives } from './correctives.js';
-export { HAIR, Strands, createHairMotion } from './hairMotion.js';
+export {
+  BodySdfCollider,
+  HAIR,
+  Strands,
+  WasmRodRunner,
+  compileHairRodsWasmSync,
+  createHairMotion,
+  getCompiledHairRodsWasm,
+  loadHairRodsWasm,
+} from './hairMotion.js';
+export { createHair, createHairBudgetManager } from './hair.js';
+export {
+  HAIR_STYLE_SPECS,
+  compileHairGroom,
+  evaluateScalpCoverage,
+  greyFractionForAge,
+  hairClumpTexture,
+  inferMelaninFromColor,
+  melaninToLinearRgb,
+  partLineAt,
+  realisticHairlineField,
+  resolveHairStyleSpec,
+  scalpUvAt,
+} from './hairLook.js';
+export { WIND_PRESETS, WindField, createWindField, evalCurlNoise3D, kaimalPsd } from './wind.js';
+export { RodStep } from './nedo/rods.js';
 export { HUMAN_PEAK, createPace } from './humanPace.js';
-export { createFaceExpression } from './faceExpression.js';
+export {
+  MOCAP_DANCES,
+  PROCEDURAL_DANCES,
+  createMotionClip,
+  loadDanceClip,
+  loadMotionClip,
+  poseDanceProcedural,
+  poseIdle,
+  poseSitIdle,
+  sampleClipFromPoser,
+} from './motion.js';
+export { buildDentalArches, buildTongue, createFaceExpression } from './faceExpression.js';
+export {
+  SHY_BEAT_DURATION,
+  SHY_BEAT_STAGES,
+  createShyLook,
+  evaluateShyBeat,
+  poseGuardedStance,
+} from './shyLook.js';
+export {
+  ARPABET_TO_VISEME,
+  EXTERNAL_VISEME_MAP,
+  PHONEME_PROFILES,
+  VISEMES,
+  VISEME_NAMES,
+  alignTextToAudio,
+  analyzeAudioLipSync,
+  blendSpeechWithExpression,
+  createLipSync,
+  phonemesToTrack,
+  textToLipSync,
+  textToPhonemes,
+  visemesToTrack,
+} from './lipSync.js';
+export { BUILDS, muscleToneOcclusion, sculptMuscleTone, withBuild } from './muscleTone.js';
 export { DENSITY, LIPID, PARTS, densityOf, fitAnatomy, loadAnatomy, parseAnatomy } from './anatomy.js';
 export { rigAnatomy } from './anatomyRig.js';
 export { FAT, SKIN, section } from './section.js';
+export { weighBody } from './bodyMass.js';
+export {
+  BONE_SPECS,
+  MUSCLE_SPECS,
+  SKIN_STRENGTH_DEFAULTS,
+  TENDON_SPECS,
+  TISSUE_CATEGORIES,
+  classifyRestPointTissues,
+  measureTissueStrengths,
+} from './tissueStrength.js';
+export {
+  VEHICLE_PRESETS,
+  createBoxCollider,
+  createCapsuleCollider,
+  createImpactWorld,
+  createRagdoll,
+  createSphereCollider,
+  createVehicleCollider,
+  evened,
+  evaluateColliderSdf,
+  flatFloor,
+  measureBody,
+  rampAt,
+  simulateFall,
+  simulateImpact,
+  startOf,
+} from './ragdoll.js';
+export { THRESHOLDS, woundsFromImpacts } from './impactWounds.js';
 export { BONE, BONES } from './vendor/bases.js';
 export { SKIN_TONES } from './vendor/params.js';
 export { BOTTOMS, TOPS, generateOutfit } from './vendor/wardrobe.js';

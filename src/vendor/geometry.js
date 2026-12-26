@@ -238,7 +238,7 @@ export function edgeDistance(positions, adj, seeds, maxDist = Infinity) {
     for (let k = adj.offsets[v]; k < adj.offsets[v + 1]; k++) {
       const u = adj.list[k];
       const l = Math.hypot(positions[u * 3] - positions[v * 3], positions[u * 3 + 1] - positions[v * 3 + 1], positions[u * 3 + 2] - positions[v * 3 + 2]);
-      if (d + l < dist[u]) { dist[u] = d + l; push(d + l, u); }
+      if (d + l < dist[u]) { dist[u] = d + l; push(dist[u], u); } // as stored: the sum itself may be a hair more, and would pass for outdated
     }
   }
   return dist;

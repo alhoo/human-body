@@ -1,8 +1,8 @@
-// Fifteen seconds of dance: a stance with one hand at the hip and the other raised, routines of the game faded into one another, quick turns
-// to both sides that let the dress fly, and the stance again, in which everything soft swings on.
+// Fifteen seconds of dance: a stance with one hand at the hip and the other raised, original procedural routines
+// (or an optional user-supplied motion JSON clip via `createMotionClip`), quick turns to both sides, and the stance again.
 import * as THREE from 'three';
-import { DANCE_LOOPS, poseDanceLocal } from '../../shared/actors.js';
-import { GENE, sampleDNA } from '../dna.js';
+import { GENE, sampleDNA } from '../../src/dna.js';
+import { createMotionClip } from '../../src/motion.js';
 
 /** Slender athletic young woman (~1.715 m, 24 yr, BMI 18.5, ~7.9 heads tall, long lean legs & slim arms). */
 const DANCER_DNA = (() => {
@@ -15,7 +15,7 @@ const DANCER_DNA = (() => {
     [GENE.reach]: 0.35,
     [GENE.hand]: -0.50,
     [GENE.foot]: -0.35,
-    [GENE.breast]: 0.15,
+    [GENE.breast]: 1.15,
     [GENE.waistHip]: -0.85,
     [GENE.visceral]: -1.25,
     [GENE.upperLower]: -0.75,
@@ -36,7 +36,7 @@ export const WHO = {
   bmi: 18.5,
   dna: DANCER_DNA,
   // Localized 100-300 cc subcutaneous adipose pads in key soft-tissue jiggle depots (toned flat tummy: bellyCc = 0)
-  fatPads: { breastCc: 260, gluteCc: 285, thighCc: 240, bellyCc: 0 },
+  fatPads: { breastCc: 460, gluteCc: 285, thighCc: 240, bellyCc: 0 },
 };
 export const LENGTH = 15, LEAD = 1.8; // seconds; the lead is not shown: the dress settles on the body while it takes up the stance
 // routine, the time at which it takes over, where in its loop it starts, seconds of the fade into it
@@ -45,8 +45,8 @@ export const PARTS = [
   { custom: 'shimmyBounce', from: 0.55, at: 0, fade: 0.35 },
   { custom: 'hipShakeWhip', from: 3.85, at: 0, fade: 0.30 },
   { custom: 'freezePose', from: 6.65, at: 0, fade: 0.20 }, // sharp stop: watch flesh, hair & mini-dress jiggle & swing!
-  { routine: 'running-man-v2', from: 7.85, at: 0, fade: 0.42 },
-  { routine: 'groove', from: 10.45, at: 0, fade: 0.40 },
+  { custom: 'stepTouchBounce', from: 7.85, at: 0, fade: 0.42 },
+  { custom: 'pivotSway', from: 10.45, at: 0, fade: 0.40 },
   { custom: 'finalPop', from: 13.15, at: 0, fade: 0.22 },
   { stance: true, from: 13.72, fade: 0.22 }, // snappy final freeze into poised stance so everything rebounds cleanly
 ];
@@ -90,7 +90,7 @@ function takeStance(c, joints, gap, scale) {
 }
 
 /** Calls that put `actor` where it is at time t; every bone of its skeleton is set. */
-export function choreograph(actor, rest, joints, gap) {
+export function choreograph(actor, rest, joints, gap, { clip = null } = {}) {
   const { character: c, root, rig } = actor, bones = c.human.skeleton.bones, group = c.group, take = () => ({ p: group.position.clone(), q: group.quaternion.clone(), b: bones.map((b) => [b.position.clone(), b.quaternion.clone()]) });
   const put = (s) => { group.position.copy(s.p); group.quaternion.copy(s.q); bones.forEach((b, i) => { b.position.copy(s.b[i][0]); b.quaternion.copy(s.b[i][1]); }); };
   const mix = (a, b, k) => ({ p: a.p.clone().lerp(b.p, k), q: a.q.clone().slerp(b.q, k), b: a.b.map(([p, q], i) => [p.clone().lerp(b.b[i][0], k), q.clone().slerp(b.b[i][1], k)]) });
@@ -205,6 +205,59 @@ export function choreograph(actor, rest, joints, gap) {
       hdZ = 0.14 * Math.cos(ph);
       handL = V(shRest.x + 0.20, shRest.y - 0.05, 0.17);
       handR = V(-shRest.x - 0.20, shRest.y + 0.02, 0.19);
+    } else if (name === 'stepTouchBounce') {
+      // Original procedural step-touch bounce with grounded alternating weight shifts and pumping arms
+      const ph = u * Math.PI * 2 * 1.9;
+      const sway = Math.sin(ph);
+      const stepWave = Math.sin(ph * 0.5);
+      const dip = 0.5 - 0.5 * Math.cos(2 * ph);
+      spread = 0.072;
+      px = 0.072 * stepWave;
+      py = -0.024 - 0.044 * dip;
+      pz = 0.018 * Math.sin(ph);
+      footLiftL = 0.036 * Math.max(0, Math.sin(ph));
+      footLiftR = 0.036 * Math.max(0, -Math.sin(ph));
+      pelX = 0.055 * dip;
+      pelY = 0.14 * stepWave;
+      pelZ = 0.11 * stepWave;
+      spX = -0.025 * dip;
+      spY = -0.11 * stepWave;
+      spZ = -0.08 * stepWave;
+      chX = 0.04 * dip;
+      chY = -0.14 * stepWave + 0.08 * sway;
+      chZ = -0.05 * stepWave;
+      nkY = 0.06 * stepWave;
+      hdX = 0.06 * dip;
+      hdY = 0.11 * stepWave;
+      hdZ = -0.05 * sway;
+      handL = V(shRest.x + 0.18 + 0.04 * sway, wstRest.y + 0.16 + 0.08 * Math.sin(ph), 0.17 + 0.05 * Math.cos(ph));
+      handR = V(-shRest.x - 0.18 + 0.04 * sway, wstRest.y + 0.16 - 0.08 * Math.sin(ph), 0.17 - 0.05 * Math.cos(ph));
+      poleL = V(0.82, -0.42, -0.35);
+      poleR = V(-0.82, -0.42, -0.35);
+    } else if (name === 'pivotSway') {
+      // Original procedural sweeping torso/hip sway designed to drive dress flare during the double-spin
+      const ph = u * Math.PI * 2 * 1.4;
+      const sway = Math.sin(ph);
+      const lift = Math.cos(ph);
+      spread = 0.080;
+      px = 0.052 * sway;
+      py = -0.028 - 0.032 * (0.5 - 0.5 * Math.cos(2 * ph));
+      pz = 0.020 * lift;
+      pelX = 0.05 * lift;
+      pelY = 0.18 * sway;
+      pelZ = 0.14 * sway;
+      spX = -0.03 * lift;
+      spY = -0.14 * sway;
+      spZ = -0.09 * sway;
+      chY = -0.18 * sway;
+      chZ = -0.08 * sway;
+      hdX = 0.04 * lift;
+      hdY = 0.16 * sway;
+      hdZ = 0.07 * lift;
+      handL = V(shRest.x + 0.23, shRest.y - 0.04 + 0.09 * lift, 0.15 + 0.04 * sway);
+      handR = V(-shRest.x - 0.23, shRest.y + 0.04 - 0.09 * lift, 0.15 - 0.04 * sway);
+      poleL = V(0.85, -0.38, -0.32);
+      poleR = V(-0.85, -0.38, -0.32);
     }
 
     group.position.add(V(px, py, pz).multiplyScalar(scale));
@@ -228,8 +281,19 @@ export function choreograph(actor, rest, joints, gap) {
     return take();
   };
 
-  const dance = (part, t) => { const L = DANCE_LOOPS[part.routine].seconds; root.position.set(0, 0, 0); root.rotation.set(0, 0, 0); group.quaternion.identity(); poseDanceLocal(root, rig, part.routine, (((part.at + t - part.from) % L) + L) % L, { autoSync: false }); actor.sync(); return take(); };
-  const pose = (i, t) => (i < 0 ? stand : PARTS[i].stance ? stance : PARTS[i].custom ? customPose(PARTS[i].custom, t - PARTS[i].from) : dance(PARTS[i], t));
+  const clipPlayer = clip ? createMotionClip(clip, actor) : null;
+  const pose = (i, t) => {
+    if (i < 0) return stand;
+    if (PARTS[i].stance) return stance;
+    if (clipPlayer && PARTS[i].custom) {
+      root.position.set(0, 0, 0);
+      root.rotation.set(0, 0, 0);
+      group.quaternion.identity();
+      clipPlayer.apply(t - PARTS[i].from + (PARTS[i].at ?? 0));
+      return take();
+    }
+    return customPose(PARTS[i].custom, t - PARTS[i].from);
+  };
   // the turns: small quick steps on the spot. Each foot stands still while the body turns over it, then is lifted and set down ahead
   const step = 1 / 60, up = V(0, 1, 0), BEAT = 0.36, AIR = 0.16, yaw = (a) => new THREE.Quaternion().setFromAxisAngle(up, a);
   const footfall = (i, t) => { const u = (t - TURN.from) / BEAT + (i ? 0.5 : 0), n = Math.floor(u), begin = TURN.from + (n - (i ? 0.5 : 0)) * BEAT, stand = BEAT - AIR, held = (m) => spin(begin + m * BEAT + stand / 2), v = (t - begin - stand) / AIR, k = v > 0 ? ease(v) : 0; return { a: held(0) + (held(1) - held(0)) * k, lift: v > 0 ? 0.03 * Math.sin(Math.PI * v) ** 2 : 0 }; };

@@ -1,15 +1,13 @@
 // Anatomy viewer: a generated adult with bones, muscles, organs and fat, cut open anywhere, standing or moving.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { DANCE_LOOPS, poseDanceLocal, poseWalker } from '../shared/actors.js';
-import { SEATS, SIT_POSES } from '../shared/sitCatalog.js';
-import { poseSit } from '../shared/sitPoses.js';
-import { stridePhase, strideSpeed, walkGait } from '../shared/stride.js';
 import { DENSITY, PARTS, fitting, loadAnatomy } from '../src/anatomy.js';
 import { rigAnatomy } from '../src/anatomyRig.js';
 import { LAYERS, createAnatomyView } from '../src/anatomyView.js';
 import { createHuman, loadHumans } from '../src/character.js';
 import { DNA_DIMENSIONS, GENE, decodePerson, sampleDNA } from '../src/dna.js';
+import { createGait, loadGait } from '../src/gait.js';
+import { createMotionClip, loadDanceClip, poseDanceProcedural, poseIdle, poseSitIdle } from '../src/motion.js';
 
 const GENES = { age: 'Age', stature: 'Height', mass: 'Weight for height', strength: 'Muscle', waistHip: 'Waist to hips', visceral: 'Belly depth' };
 const BARE = { top: { type: 'none' }, bottom: { type: 'none' }, shoes: { type: 'none' }, underwear: '#3c5a63' };
@@ -26,7 +24,20 @@ const side = new THREE.DirectionalLight(0xffffff, 0.6), rim = new THREE.Directio
 const floor = new THREE.Mesh(new THREE.CircleGeometry(0.75, 64), new THREE.MeshBasicMaterial({ color: 0x7c8783, transparent: true, opacity: 0.18 })); floor.rotation.x = -Math.PI / 2; floor.position.y = -0.002; scene.add(floor);
 
 const knife = new THREE.Plane(), home = new THREE.Plane(), planes = [knife]; // the cut; everything on its far side is hidden
-let people = null, atlas = {}, now = null; // now: { actor, inside, move, view }
+let people = null, gaitData = null, atlas = {}, now = null; // now: { actor, inside, move, view, walk }
+const clipData = {}, clipPending = {};
+async function ensureClip(name) {
+  if (clipData[name]) {
+    if (now && !now.clips[name]) now.clips[name] = createMotionClip(clipData[name], now.actor);
+    return;
+  }
+  if (clipPending[name]) return clipPending[name];
+  clipPending[name] = loadDanceClip(name).then((d) => {
+    clipData[name] = d;
+    if (now) now.clips[name] = createMotionClip(d, now.actor);
+  }).catch((e) => fail(e));
+  return clipPending[name];
+}
 const kg = (x) => (x < 0.1 ? `${Math.round(x * 1000)} g` : `${x.toFixed(x < 1 ? 2 : 1)} kg`);
 const status = (t) => { $('status').textContent = t; }, fail = (e) => { status(`The anatomy could not be shown: ${e.message}`); console.error(e); };
 
@@ -55,8 +66,11 @@ function swap(inside, kind) {
   old?.view.dispose();
   actor.character.person = inside.person; actor.root.scale.setScalar(1 / actor.scaleFactor);
   const move = rigAnatomy(people.rig, inside, actor.character.human), view = createAnatomyView(people, inside, move);
+  const gait = gaitData ? createGait(gaitData, actor, { seed: 5, variation: 0 }) : null;
+  const walk = gait ? gait.at(state.speed) : null;
   actor.character.human.root.parent.add(view.group); view.bindFat(actor.character.skeleton); view.materials.forEach((m) => { m.clipShadows = true; }); view.mesh.castShadow = view.mesh.receiveShadow = view.fat.castShadow = view.fat.receiveShadow = true;
-  now = { actor, inside, move, view, skin: [] };
+  now = { actor, inside, move, view, walk, skin: [], clips: {} };
+  for (const [k, d] of Object.entries(clipData)) now.clips[k] = createMotionClip(d, actor);
   actor.character.group.traverse((o) => {
     if (!o.isMesh || view.group.children.includes(o)) return;
     now.skin.push(o);
@@ -66,14 +80,18 @@ function swap(inside, kind) {
   show(); pose();
 }
 
-const sitting = SIT_POSES.filter((s) => s.stage === 'adult' && s.support !== 'back')[0];
 function pose() {
-  if (!now) return; const { actor, move } = now, { root, rig, character, scaleFactor } = actor;
+  if (!now) return; const { actor, move, walk } = now, { root, character } = actor;
   root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
-  if (state.mode === 'rest') { character.group.position.set(0, 0, 0); character.group.quaternion.identity(); move.rest(); character.human.solve(); }
-  else if (state.mode === 'walk') { const gait = walkGait(strideSpeed(state.speed, 1 / scaleFactor)); poseWalker(root, rig, stridePhase(state.distance, state.speed, 1 / scaleFactor), { time: 0, walkSpeed: gait.walkSpeed, gaitParams: gait.gaitParams, autoSync: false }); actor.sync(); }
-  else if (state.mode === 'dance') { poseDanceLocal(root, rig, 'salsa', state.time % DANCE_LOOPS.salsa.seconds, { autoSync: false }); actor.sync(); }
-  else { poseSit(root, rig, sitting, { seat: SEATS.box, scale: scaleFactor, height: character.params.height, phase: (state.time / 6) % 1 }); actor.sync(); }
+  if (state.mode === 'rest') { character.group.position.set(0, 0, 0); character.group.quaternion.identity(); move.rest(); poseIdle(actor, state.time); }
+  else if (state.mode === 'walk' && walk) { walk.pose(state.time); }
+  else if (state.mode === 'dance') { poseDanceProcedural(actor, 'stepBounce', state.time); }
+  else if (state.mode === 'shuffle' || state.mode === 'salsa') {
+    const player = now.clips[state.mode];
+    if (player) player.apply(state.time);
+    else { ensureClip(state.mode); poseIdle(actor, state.time); }
+  }
+  else { poseSitIdle(actor, state.time); }
   root.updateMatrixWorld(true); move.solve(); cut();
 }
 /** Cut where the slider stands; the plane keeps to the frame of the body. */
@@ -148,13 +166,17 @@ $('random').onclick = () => { state.dna = sampleDNA((Math.random() * 2 ** 31) | 
 $('average').onclick = () => { state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; state.age = 35; genes(); rebuild(); };
 for (const b of document.querySelectorAll('[data-yaw]')) b.onclick = () => look((state.yaw = +b.dataset.yaw), (state.pitch = 4));
 for (const b of document.querySelectorAll('[data-axis]')) b.onclick = () => { state.axis = b.dataset.axis === '' ? null : +b.dataset.axis; show(); if (now) pose(); [state.yaw, state.pitch] = state.axis === 1 ? [20, 42] : state.axis === 0 ? [70, 6] : [20, 6]; if (state.axis !== null) look(state.yaw, state.pitch); };
-for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => { state.mode = b.dataset.mode; show(); pose(); };
+for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => {
+  state.mode = b.dataset.mode;
+  if (state.mode === 'shuffle' || state.mode === 'salsa') ensureClip(state.mode);
+  show(); pose();
+};
 $('at').addEventListener('input', (e) => { state.at[state.axis] = +e.target.value; if (now) cut(); });
 new ResizeObserver(resize).observe($('view').parentElement);
 
 window.anatomyLab = { state, scene, camera, controls, renderer, look, show, pose, cut, rebuild, nameAt, get now() { return now; } };
 try {
   state.dna[GENE.region] = 1; if (query.get('seed')) { state.dna = sampleDNA(+query.get('seed')); state.dna[GENE.region] = 1; }
-  people = await loadHumans(); if (query.get('seed')) state.age = decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age;
+  [people, gaitData] = await Promise.all([loadHumans(), loadGait()]); if (query.get('seed')) state.age = decodePerson(people.model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age;
   genes(); show(); resize(); requestAnimationFrame(frame); await rebuild();
 } catch (e) { fail(e); }

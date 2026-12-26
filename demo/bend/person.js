@@ -2,17 +2,17 @@
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { people } from '../node.mjs';
-import { decodePerson, sampleDNA } from '../dna.js';
-import { buildRig } from '../rig.js';
-import { personLimits } from '../limits.js';
-import { fitAnatomy, loadAnatomy } from '../anatomy.js';
-import { rigAnatomy } from '../anatomyRig.js';
+import { people } from '../../test/node.mjs';
+import { decodePerson, sampleDNA } from '../../src/dna.js';
+import { buildRig } from '../../src/rig.js';
+import { personLimits } from '../../src/limits.js';
+import { fitAnatomy, loadAnatomy } from '../../src/anatomy.js';
+import { rigAnatomy } from '../../src/anatomyRig.js';
 import { buildLattice } from '../dance/lattice.js';
 import { frameOf, matrices, poseOf, setPose, skinned } from './poses.js';
 
 export { people };
-const here = new URL('./', import.meta.url), atlases = {}, read = async (f) => { const b = fs.readFileSync(new URL(`../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
+const here = new URL('./', import.meta.url), atlases = {}, read = async (f) => { const b = fs.readFileSync(new URL(`../../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 export const CELL = +(process.env.CELL ?? 0.014), SOLVE = { steps: +(process.env.STEPS ?? 14), holds: 3, poisson: +(process.env.NU ?? 0.49), dt: +(process.env.DT ?? 0.03), contactRadius: 0.001, contactStiffness: +(process.env.KC ?? 800), tolerance: 5e-3, even: +(process.env.EVEN ?? 2), untangle: 60 };
 /** Joints that the reports are split over, with the reach of flesh that belongs to each. */
 export const REGIONS = [...['left', 'right'].flatMap((s) => [[`${s}_arm`, 0.15], [`${s}_elbow`, 0.11], [`${s}_hand`, 0.06], [`${s}_leg`, 0.2], [`${s}_knee`, 0.15], [`${s}_foot`, 0.09]]), ['spine_1', 0.2], ['spine_3', 0.2], ['neck', 0.12]];

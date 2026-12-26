@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { BONE } from './vendor/bases.js';
 import { skinned } from './vendor/meshUtils.js';
 import { clamp, smoothstep } from './vendor/geometry.js';
+import { syncBeardExpression } from './beardLook.js';
 
 const gauss = (x, s) => Math.exp(-0.5 * (x / s) ** 2);
 const mix = (a, b, t) => a + (b - a) * t;
@@ -102,10 +103,10 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
   const P = [], N = [], C = [], I = [];
   const lowerVertexStart = { idx: 0 };
 
-  // 6 teeth per quadrant in normalized arch parameter u in [-1, 1] (central, lateral, canine, PM1, PM2, M1)
-  const BOUNDARIES = [0.0, 0.180, 0.325, 0.475, 0.640, 0.815, 1.0];
+  // 6 teeth per quadrant in normalized arch parameter u in [-1, 1] (broad central incisor, tucked lateral, canine, PM1, PM2, M1)
+  const BOUNDARIES = [0.0, 0.222, 0.372, 0.515, 0.675, 0.838, 1.0];
 
-  const toothProfile = (au) => {
+  const toothProfile = (au, isUpper) => {
     let toothIdx = 5, localU = 0.5;
     for (let k = 0; k < 6; k++) {
       if (au <= BOUNDARIES[k + 1] + 1e-6) {
@@ -115,11 +116,13 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
       }
     }
     const embrasure = 1 - Math.sin(Math.PI * localU); // 1 at interproximal gap, 0 at tooth center
-    const cornerNotch = 0.00046 * s * (embrasure ** 2.3); // rounded mesial/distal incisal corners
+    // Subtle rounded mesial/distal incisal corners (delicate on broad central incisors, never sawtooth)
+    const cornerScale = toothIdx === 0 ? 0.00028 : 0.00042;
+    const cornerNotch = cornerScale * s * (embrasure ** 2.6);
     let incisalLift = cornerNotch;
-    if (toothIdx === 1) incisalLift += 0.00050 * s; // lateral incisor delicately shorter
-    else if (toothIdx === 2) incisalLift += -0.00020 * s * Math.sin(Math.PI * localU) + 0.00026 * s * embrasure; // canine cusp
-    else if (toothIdx >= 3) incisalLift += (0.00042 + 0.00020 * (toothIdx - 3)) * s;
+    if (toothIdx === 1) incisalLift += (isUpper ? 0.00082 : 0.00035) * s; // maxillary lateral incisor sits naturally higher
+    else if (toothIdx === 2) incisalLift += (isUpper ? 0.00045 : 0.00015) * s - 0.00018 * s * Math.sin(Math.PI * localU) + 0.00022 * s * embrasure;
+    else if (toothIdx >= 3) incisalLift += (0.00075 + 0.00024 * (toothIdx - 3)) * s;
     return { toothIdx, localU, embrasure, incisalLift };
   };
 
@@ -127,9 +130,10 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
     if (!isUpper) lowerVertexStart.idx = P.length / 3;
     const cols = 60, rows = 6;
     const baseV = P.length / 3;
-    const zFront = isUpper ? (mz - 0.0030 * s) : (mz - 0.0042 * s);
-    const yEdgeBase = isUpper ? (my + 0.00050 * s) : (my - 0.00045 * s);
-    const crownH = (isUpper ? 0.0064 : 0.0053) * s;
+    // Natural ~1.4 mm maxillary central incisor display at rest with normal overjet & overbite occlusion
+    const zFront = isUpper ? (mz - 0.0028 * s) : (mz - 0.0043 * s);
+    const yEdgeBase = isUpper ? (my - 0.00062 * s) : (my - 0.00090 * s);
+    const crownH = (isUpper ? 0.0068 : 0.0054) * s;
     const gumH = 0.0044 * s;
     const dirY = isUpper ? 1 : -1;
 
@@ -138,7 +142,7 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
       for (let c = 0; c <= cols; c++) {
         const u = (c / cols) * 2 - 1; // -1 right posterior .. +1 left posterior
         const au = Math.abs(u);
-        const { toothIdx, localU, embrasure, incisalLift } = toothProfile(au);
+        const { toothIdx, localU, embrasure, incisalLift } = toothProfile(au, isUpper);
 
         const gumArch = 0.56 + 0.44 * Math.sin(Math.PI * localU);
         const gumStart = 0.58 + 0.09 * gumArch;
@@ -166,15 +170,19 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
         P.push(x, y, z);
         N.push(nxRaw / nl, nyRaw / nl, nzRaw / nl);
 
-        // Warm natural ivory enamel + realistic upper-lip overhang contact shadow + deep buccal corridor fade
-        const corridor = Math.max(0.05, (1 - 0.88 * (au ** 1.68))) * (isUpper ? 0.94 : 0.64);
-        const lipShadow = 1 - 0.48 * smoothstep(0.08, 0.72, fr);
-        const embrasureAO = 1 - 0.42 * (embrasure ** 2.0) * (1 - isGum);
+        // Warm natural shaded pearl-ivory enamel + translucent grey-ivory incisal edge + upper-lip overhang shadow + buccal corridor
+        const corridor = Math.max(0.04, (1 - 0.92 * (au ** 1.32))) * (isUpper ? 0.66 : 0.48);
+        const lipShadow = 1 - 0.56 * smoothstep(0.02, 0.66, fr);
+        const embrasureAO = 1 - 0.36 * (embrasure ** 2.2) * (1 - isGum);
         const canineWarm = toothIdx === 2 ? 0.055 : (toothIdx >= 3 ? 0.042 : 0);
         const cervical = smoothstep(0.24, 0.64, fr) * (1 - isGum);
+        const incisalHalo = (1 - smoothstep(0.0, 0.24, fr)) * (1 - isGum) * (toothIdx <= 1 ? 1.0 : 0.45);
 
-        const enamelR = 0.76, enamelG = 0.675 - 0.035 * cervical - canineWarm * 0.45, enamelB = 0.555 - 0.075 * cervical - canineWarm;
-        const gumR = 0.42, gumG = 0.135, gumB = 0.145;
+        const bodyR = 0.74, bodyG = 0.665 - 0.032 * cervical - canineWarm * 0.45, bodyB = 0.585 - 0.068 * cervical - canineWarm;
+        const enamelR = mix(bodyR, 0.50, incisalHalo * 0.46);
+        const enamelG = mix(bodyG, 0.485, incisalHalo * 0.46);
+        const enamelB = mix(bodyB, 0.480, incisalHalo * 0.40);
+        const gumR = 0.40, gumG = 0.130, gumB = 0.140;
         const shade = corridor * lipShadow * embrasureAO;
 
         C.push(
@@ -196,17 +204,18 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
   buildArch(true);
   buildArch(false);
 
-  // Compact dark lingual oral-cavity backdrop curtain nested strictly inside the dental horseshoe
+  // Compact dark lingual oral-cavity backdrop curtain recessed toward the pharynx so the 3D tongue
+  // sits cleanly inside the dental horseshoe with full oral cavity clearance.
   const curtainStart = P.length / 3;
   const cCols = 20, cRows = 4;
   for (let r = 0; r <= cRows; r++) {
     const fr = r / cRows;
-    const y = my + mix(0.0068, -0.0062, fr) * s;
+    const y = my + mix(0.0066, -0.0066, fr) * s;
     for (let c = 0; c <= cCols; c++) {
       const u = (c / cCols) * 2 - 1;
       const au = Math.abs(u);
-      const x = mouthMidX + u * archW * 0.86 * (1 - 0.22 * (au ** 2.2));
-      const z = (mz - 0.0080 * s) - archDepth * (au ** 1.65);
+      const x = mouthMidX + u * archW * 0.76 * (1 - 0.24 * (au ** 2.2));
+      const z = (mz - 0.0215 * s) - archDepth * 0.44 * (au ** 1.6);
       P.push(x, y, z);
       N.push(0, 0, 1);
       C.push(0.012, 0.0035, 0.0045);
@@ -256,26 +265,161 @@ export function buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, skeleton)
 }
 
 /**
+ * Build a smooth closed 3D anatomical tongue seated inside the mandibular dental horseshoe with
+ * dorsal median lingual sulcus, moist rose-pink mucosa shading, and longitudinal articulation
+ * metadata (`vParam`: 0 = apex/tip .. 1 = posterior root). Skinned to `Bip01_Head`.
+ */
+export function buildTongue(landmarks, mouthMidX, mouthHalfW, s, skeleton) {
+  const my = landmarks.mouthY;
+  const mz = landmarks.nose[2] - 0.0162 * s;
+  const archW = Math.min(0.0202 * s, mouthHalfW * 0.94);
+
+  const rows = 14;
+  const cols = 18;
+  const zTip = mz - 0.0076 * s;
+  const zRoot = mz - 0.0210 * s;
+
+  const P = [];
+  const C = [];
+  const I = [];
+  const vParamList = [];
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows; // 0 = apex/tip .. 1 = posterior root
+    const z0 = mix(zTip, zRoot, v);
+    const hw = archW * (0.18 + 0.45 * smoothstep(0.0, 0.38, v)) * (1 - 0.12 * v);
+    // Seated inside the mandibular floor so gentle lip parting shows upper incisors against oral shadow
+    const yMid = my - 0.0040 * s + 0.0020 * s * Math.sin(Math.PI * (v ** 0.78)) - 0.0011 * s * v;
+    const ht = (0.0012 + 0.0017 * smoothstep(0.0, 0.45, v)) * s * (1 - 0.18 * v);
+
+    for (let c = 0; c <= cols; c++) {
+      const theta = ((c % cols) / cols) * Math.PI * 2;
+      const u = Math.cos(theta); // -1..1 lateral
+      const up = Math.sin(theta); // +1 dorsum, -1 ventral
+      const sulcus = up > 0
+        ? -0.00048 * s * up * gauss(u, 0.24) * smoothstep(0.08, 0.75, v)
+        : 0;
+      const x = mouthMidX + u * hw;
+      const y = yMid + up * ht * (0.85 + 0.15 * (1 - u * u)) + sulcus;
+      const z = z0 + (1 - Math.abs(u)) * 0.0005 * s * (1 - v);
+
+      P.push(x, y, z);
+      vParamList.push(v);
+
+      // Moist warm rose-pink mucosa: slightly paler filiform center dorsum, smooth oral-cavity AO posteriorly & ventrally
+      const tipWarm = 1 - smoothstep(0.0, 0.55, v);
+      const dorsalLight = smoothstep(-0.35, 0.85, up);
+      const filiform = Math.max(0, up) * gauss(u, 0.52) * smoothstep(0.10, 0.72, v) * (1 - 0.35 * v);
+      const sulcusAO = up > 0 ? 1 - 0.26 * up * gauss(u, 0.22) * smoothstep(0.08, 0.75, v) : 1;
+      const postFade = smoothstep(0.32, 0.98, v);
+      const floorAO = mix(0.28, 1.0, dorsalLight);
+
+      let colR = mix(0.42, 0.48, tipWarm) + 0.06 * filiform;
+      let colG = mix(0.145, 0.18, tipWarm) + 0.055 * filiform;
+      let colB = mix(0.16, 0.19, tipWarm) + 0.048 * filiform;
+      const shade = floorAO * sulcusAO * 0.72;
+      colR = mix(colR * shade, 0.025, postFade * 0.94);
+      colG = mix(colG * shade, 0.008, postFade * 0.94);
+      colB = mix(colB * shade, 0.010, postFade * 0.94);
+      C.push(colR, colG, colB);
+
+      if (r > 0 && c > 0) {
+        const a = (r - 1) * (cols + 1) + (c - 1);
+        const b = r * (cols + 1) + (c - 1);
+        I.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+  }
+
+  // Tiny apex cap closing the rounded tongue tip cleanly
+  const apexIdx = P.length / 3;
+  const apexY = my - 0.0040 * s;
+  P.push(mouthMidX, apexY, zTip + 0.00075 * s);
+  C.push(0.32, 0.11, 0.12);
+  vParamList.push(0);
+  for (let c = 0; c < cols; c++) {
+    I.push(apexIdx, c, c + 1);
+  }
+
+  const nv = P.length / 3;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  g.setIndex(I);
+  g.computeVertexNormals();
+  const si = new Uint16Array(nv * 4), sw = new Float32Array(nv * 4);
+  for (let i = 0; i < nv; i++) { si[i * 4] = BONE.Bip01_Head; sw[i * 4] = 1; }
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    roughness: 0.34,
+    metalness: 0,
+    ior: 1.40,
+    clearcoat: 0.48,
+    clearcoatRoughness: 0.24,
+    envMapIntensity: 0.45,
+    name: 'tongue',
+  });
+  const mesh = skinned(g, mat, skeleton, 'tongue');
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+
+  return {
+    mesh,
+    rest: new Float32Array(P),
+    restNormals: new Float32Array(g.getAttribute('normal').array),
+    vParam: new Float32Array(vParamList),
+    mouthMidX,
+    mouthY: my,
+    mouthZ: mz,
+  };
+}
+
+/**
  * Create a live rest-space FACS facial expression controller for a `human-body` character.
  *
  * @param {object} people - Loaded humans pack (`rig`, `faces`, `paint`)
  * @param {object} character - Character built by `buildHuman` / `createHuman`
- * @param {Float32Array} baseSkinRest - Sculpted rest skin buffer (32,520 * 3 floats, immutable reference)
+ * @param {Float32Array} [baseSkinRest=character.rest.positions] - Sculpted rest skin buffer (32,520 * 3 floats, immutable reference)
  * @param {object} [options]
  * @param {object} [options.headMesh] - Taken head mesh (if `dance/page.js` replaced `character.meshes.head`)
  * @param {Int32Array} [options.headFrom] - Mapping from `headMesh` vertex index -> `baseSkinRest` vertex index
  * @param {boolean} [options.addTeeth=true] - Add upper/lower dental arches inside the oral cavity
+ * @param {boolean} [options.addTongue=addTeeth] - Add articulated 3D tongue inside the oral cavity
  */
-export function createFaceExpression(people, character, baseSkinRest, {
+export function createFaceExpression(people, character, baseSkinRest = character.rest.positions, {
   headMesh = character.meshes.head,
   headFrom = null,
   addTeeth = true,
+  addTongue = addTeeth,
 } = {}) {
   const { rig, faces, paint } = people;
   const P0 = new Float32Array(baseSkinRest);
   const nv = P0.length / 3;
   const landmarks = character.host.landmarks;
   const apertures = character.eyeApertures;
+
+  const mapMeshToRest = (mesh) => {
+    const geo = mesh?.geometry;
+    const attr = geo?.getAttribute('restPos') ?? geo?.getAttribute('position');
+    if (!attr) return null;
+    const lookup = new Map();
+    for (let v = 0; v < nv; v++) {
+      lookup.set(`${Math.fround(P0[v * 3])},${Math.fround(P0[v * 3 + 1])},${Math.fround(P0[v * 3 + 2])}`, v);
+    }
+    const arr = attr.array;
+    const out = new Int32Array(attr.count);
+    for (let i = 0; i < attr.count; i++) {
+      out[i] = lookup.get(`${Math.fround(arr[i * 3])},${Math.fround(arr[i * 3 + 1])},${Math.fround(arr[i * 3 + 2])}`) ?? -1;
+    }
+    return out;
+  };
+  const resolvedHeadFrom = headFrom ?? mapMeshToRest(headMesh);
+  const bodyMesh = character.meshes.body;
+  const resolvedBodyFrom = bodyMesh ? mapMeshToRest(bodyMesh) : null;
 
   const eyeL = apertures.find((e) => e.side > 0);
   const eyeR = apertures.find((e) => e.side < 0);
@@ -436,7 +580,7 @@ export function createFaceExpression(people, character, baseSkinRest, {
   const headColAttr = headGeo?.getAttribute('color') ?? null;
   const headSkinAttr = headGeo?.getAttribute('skinParam') ?? null;
   const headCreaseAttr = headGeo?.getAttribute('creaseCoord') ?? null;
-  const sourceMap = headFrom ?? null;
+  const sourceMap = resolvedHeadFrom ?? null;
 
   let baseHeadCol = null;
   let baseCrease = null;
@@ -529,7 +673,7 @@ export function createFaceExpression(people, character, baseSkinRest, {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Dental arches + secondary head SkinnedMeshes (brows, lashes, lid shadow, meniscus)
+  // 3. Dental arches, 3D tongue + secondary head SkinnedMeshes (brows, lashes, lid shadow, meniscus)
   // ---------------------------------------------------------------------------
   const teeth = addTeeth
     ? buildDentalArches(landmarks, mouthMidX, mouthHalfW, s, character.human.skeleton)
@@ -537,6 +681,13 @@ export function createFaceExpression(people, character, baseSkinRest, {
   if (teeth) {
     character.meshes.teeth = teeth.mesh;
     character.rig.add(teeth.mesh);
+  }
+  const tongue = addTongue
+    ? buildTongue(landmarks, mouthMidX, mouthHalfW, s, character.human.skeleton)
+    : null;
+  if (tongue) {
+    character.meshes.tongue = tongue.mesh;
+    character.rig.add(tongue.mesh);
   }
 
   // Decompose 3D eyebrow ribbons into exact follicle roots via index buffer
@@ -679,12 +830,21 @@ export function createFaceExpression(people, character, baseSkinRest, {
   }
 
   const _bOut = [0, 0, 0];
+  let internalScratch = null;
+  let lastWeights = null;
+  let lastOut = null;
 
   /**
    * Apply expression weights to `outPositions` (length = `baseSkinRest.length`) and update
    * secondary facial meshes (`teeth`, `brows`, `lashes`, `eyeLidShadow`, `eyeMeniscus`) + dynamic shading.
    */
   function apply(rawWeights = {}, outPositions = null) {
+    lastWeights = rawWeights;
+    lastOut = outPositions;
+    const hasBeardMeshes = (character.hairMeshes ?? []).some((m) => m.userData?.isBeard);
+    const targetPositions = outPositions ?? ((hasBeardMeshes || character.adornmentMeshes?.length)
+      ? (internalScratch ??= new Float32Array(P0.length))
+      : null);
     const smileL = clamp(rawWeights.smileL ?? rawWeights.smile ?? 0, 0, 1.15);
     const smileR = clamp(rawWeights.smileR ?? rawWeights.smile ?? 0, 0, 1.15);
     // Genuine Duchenne smile automatically recruits orbicularis oculi cheek raise unless explicitly suppressed
@@ -703,12 +863,21 @@ export function createFaceExpression(people, character, baseSkinRest, {
       lidOpenR: clamp(rawWeights.lidOpenR ?? rawWeights.lidOpen ?? 0, -0.4, 1),
       jawOpen: clamp(rawWeights.jawOpen ?? 0, 0, 1),
       jawSide: clamp(rawWeights.jawSide ?? 0, -1, 1),
+      jawForward: clamp(rawWeights.jawForward ?? 0, 0, 1),
       lipPart: clamp(rawWeights.lipPart ?? 0, 0, 1),
       upperLipRaiseL: clamp(rawWeights.upperLipRaiseL ?? rawWeights.upperLipRaise ?? 0, 0, 1),
       upperLipRaiseR: clamp(rawWeights.upperLipRaiseR ?? rawWeights.upperLipRaise ?? 0, 0, 1),
       lowerLipDepressL: clamp(rawWeights.lowerLipDepressL ?? rawWeights.lowerLipDepress ?? 0, 0, 1),
       lowerLipDepressR: clamp(rawWeights.lowerLipDepressR ?? rawWeights.lowerLipDepress ?? 0, 0, 1),
       lipPucker: clamp(rawWeights.lipPucker ?? 0, 0, 1),
+      lipFunnel: clamp(rawWeights.lipFunnel ?? 0, 0, 1),
+      lipStretchL: clamp(rawWeights.lipStretchL ?? rawWeights.lipStretch ?? 0, 0, 1),
+      lipStretchR: clamp(rawWeights.lipStretchR ?? rawWeights.lipStretch ?? 0, 0, 1),
+      lipPress: clamp(rawWeights.lipPress ?? 0, 0, 1),
+      lowerLipTuck: clamp(rawWeights.lowerLipTuck ?? 0, 0, 1),
+      tongueUp: clamp(rawWeights.tongueUp ?? 0, 0, 1),
+      tongueOut: clamp(rawWeights.tongueOut ?? 0, 0, 1),
+      tongueBack: clamp(rawWeights.tongueBack ?? 0, 0, 1),
       dimplerL: clamp(rawWeights.dimplerL ?? rawWeights.dimpler ?? 0, 0, 1),
       dimplerR: clamp(rawWeights.dimplerR ?? rawWeights.dimpler ?? 0, 0, 1),
       chinRaise: clamp(rawWeights.chinRaise ?? 0, 0, 1),
@@ -726,10 +895,12 @@ export function createFaceExpression(people, character, baseSkinRest, {
 
     const thetaJaw = st.jawOpen * 0.24; // 1.0 -> ~13.8 deg full open; 0.22 -> ~3.0 deg joyful parted smile/laugh
     const cosJaw = Math.cos(thetaJaw), sinJaw = Math.sin(thetaJaw);
+    const effLipPart = st.lipPart * (1 - 0.94 * st.lipPress);
+    const jawDropAtMouth = (mouthY - tmjY) * (1 - cosJaw) + (mouthZ - tmjZ) * sinJaw;
     const meanSmile = 0.5 * (st.smileL + st.smileR);
 
-    if (outPositions) {
-      if (outPositions !== P0) outPositions.set(P0);
+    if (targetPositions) {
+      if (targetPositions !== P0) targetPositions.set(P0);
 
       for (let idx = 0; idx < activeVerts.length; idx++) {
         const v = activeVerts[idx];
@@ -741,15 +912,15 @@ export function createFaceExpression(people, character, baseSkinRest, {
         const wUpLip = 0.5 * (1 + mSp);
         const wLoLip = 0.5 * (1 - mSp);
 
-        // 1. TMJ Mandible rotation (jawOpen + jawSide)
+        // 1. TMJ Mandible rotation & anterior translation (jawOpen + jawSide + jawForward)
         const wJ = jawWeight[v];
-        if (wJ > 1e-4 && (thetaJaw > 1e-5 || Math.abs(st.jawSide) > 1e-5)) {
+        if (wJ > 1e-4 && (thetaJaw > 1e-5 || Math.abs(st.jawSide) > 1e-5 || st.jawForward > 1e-5)) {
           const ry = y0 - tmjY, rz = z0 - tmjZ;
           const rotDy = (ry * cosJaw - rz * sinJaw) - ry;
           const rotDz = (ry * sinJaw + rz * cosJaw) - rz;
           dx += st.jawSide * 0.0042 * s * wJ;
           dy += rotDy * wJ;
-          dz += rotDz * wJ;
+          dz += (rotDz + st.jawForward * 0.0016 * s) * wJ;
         }
 
         // 2. Perioral, Lip Corner Puller (Smile), Nasolabial Fold, Cheek Apple & Lip Articulation
@@ -757,6 +928,7 @@ export function createFaceExpression(people, character, baseSkinRest, {
         const mSide = mx >= 0 ? 1 : -1;
         const smileSide = mSide > 0 ? st.smileL : st.smileR;
         const cheekSide = mSide > 0 ? st.cheekRaiseL : st.cheekRaiseR;
+        const stretchSide = mSide > 0 ? st.lipStretchL : st.lipStretchR;
         const dimpSide = mSide > 0 ? st.dimplerL : st.dimplerR;
         const upRaiseSide = mSide > 0 ? st.upperLipRaiseL : st.upperLipRaiseR;
         const loDepSide = mSide > 0 ? st.lowerLipDepressL : st.lowerLipDepressR;
@@ -814,14 +986,15 @@ export function createFaceExpression(people, character, baseSkinRest, {
             dz += 0.00225 * s * cheekSide * wMalar;
           }
 
-          // C. Lips Part (AU25), Upper Lip Raiser (AU10), Lower Lip Depressor (AU16), Pucker (AU18), Dimpler (AU14), Chin Raiser (AU17)
+          // C. Lips Part (AU25), Upper Lip Raiser (AU10), Lower Lip Depressor (AU16), Pucker (AU18),
+          //    Lip Funneler (AU22), Lip Stretcher (AU20), Bilabial Press (AU23/24), Lower-Lip Tuck, Dimpler (AU14), Chin Raiser (AU17)
           const lipSpan = Math.max(0, 1 - (amx / (mouthHalfW * 1.02)) ** 2);
           const nearVermilion = gauss(y0 - mouthY, 0.0115 * s) * smoothstep(mouthZ - 0.012 * s, mouthZ - 0.001 * s, z0);
 
-          if (st.lipPart > 1e-4 && lipSpan > 0 && nearVermilion > 1e-3) {
+          if (effLipPart > 1e-4 && lipSpan > 0 && nearVermilion > 1e-3) {
             const partBell = (lipSpan ** 0.72) * nearVermilion;
-            dy += (0.00215 * wUpLip - 0.00245 * wLoLip) * s * st.lipPart * partBell;
-            dz += (0.00055 * wUpLip + 0.00065 * wLoLip) * s * st.lipPart * partBell;
+            dy += (0.00215 * wUpLip - 0.00245 * wLoLip) * s * effLipPart * partBell;
+            dz += (0.00055 * wUpLip + 0.00065 * wLoLip) * s * effLipPart * partBell;
           }
 
           if (upRaiseSide > 1e-4 && wUpLip > 0.05) {
@@ -836,12 +1009,44 @@ export function createFaceExpression(people, character, baseSkinRest, {
             dz += 0.00085 * s * loDepSide * wDep;
           }
 
+          if (stretchSide > 1e-4) {
+            const dComm = Math.hypot(
+              (amx - mouthHalfW * 0.98) / (0.0175 * s),
+              (y0 - (mouthY - 0.0005 * s)) / (0.0150 * s),
+            );
+            const wComm = Math.exp(-0.5 * dComm * dComm) * frontMouth;
+            dx += mSide * 0.0046 * s * stretchSide * wComm * (1 - 0.35 * st.lipPucker) * (1 - 0.35 * cavityTuck);
+            dy += 0.00045 * s * stretchSide * wComm;
+            dz -= 0.0038 * s * stretchSide * wComm * smoothstep(mouthHalfW * 0.32, mouthHalfW * 1.12, amx) * (1 + 0.28 * cavityTuck);
+          }
+
           if (st.lipPucker > 1e-4) {
             const wPuckCorner = gauss(amx - mouthHalfW * 0.88, 0.0095 * s) * gauss(y0 - mouthY, 0.011 * s) * frontMouth;
             const wPuckCenter = (lipSpan ** 0.65) * nearVermilion;
             dx -= mSide * 0.0044 * s * st.lipPucker * wPuckCorner;
             dz += 0.0046 * s * st.lipPucker * wPuckCenter;
             dy += (0.00085 * wUpLip - 0.00085 * wLoLip) * s * st.lipPucker * wPuckCenter;
+          }
+
+          if (st.lipFunnel > 1e-4) {
+            const wFunnelCorner = gauss(amx - mouthHalfW * 0.88, 0.0095 * s) * gauss(y0 - mouthY, 0.0115 * s) * frontMouth;
+            const wFunnelBell = (lipSpan ** 0.62) * nearVermilion;
+            dx -= mSide * 0.0034 * s * st.lipFunnel * wFunnelCorner * (1 - 0.35 * cavityTuck);
+            dz += 0.0038 * s * st.lipFunnel * wFunnelBell * (1 - 0.55 * cavityTuck);
+            dy += (0.0026 * wUpLip - 0.0028 * wLoLip) * s * st.lipFunnel * wFunnelBell * (1 - 0.85 * st.lipPress);
+          }
+
+          if (st.lipPress > 1e-4 && lipSpan > 0) {
+            const pressBell = (lipSpan ** 0.58) * gauss(y0 - mouthY, 0.0105 * s) * smoothstep(mouthZ - 0.013 * s, mouthZ - 0.001 * s, z0);
+            dy += (wLoLip * (jawDropAtMouth * 0.92 + 0.00085 * s) - wUpLip * 0.00095 * s) * st.lipPress * pressBell;
+            dz -= 0.00115 * s * st.lipPress * pressBell * (1 + 0.20 * cavityTuck);
+          }
+
+          if (st.lowerLipTuck > 1e-4 && lipSpan > 0) {
+            const wTuckLo = (lipSpan ** 0.70) * gauss(y0 - (mouthY - 0.0038 * s), 0.0058 * s) * smoothstep(mouthZ - 0.012 * s, mouthZ - 0.0005 * s, z0) * wLoLip;
+            const wTuckUp = (lipSpan ** 0.72) * gauss(y0 - (mouthY + 0.0042 * s), 0.0055 * s) * frontMouth * wUpLip;
+            dy += (0.0021 * wTuckLo + 0.0012 * wTuckUp) * s * st.lowerLipTuck;
+            dz += (-0.0031 * wTuckLo * (1 + 0.25 * cavityTuck) + 0.00045 * wTuckUp) * s * st.lowerLipTuck;
           }
 
           if (dimpSide > 1e-4) {
@@ -913,9 +1118,9 @@ export function createFaceExpression(people, character, baseSkinRest, {
         dy += _bOut[1];
         dz += _bOut[2];
 
-        outPositions[v * 3] = x0 + dx;
-        outPositions[v * 3 + 1] = y0 + dy;
-        outPositions[v * 3 + 2] = z0 + dz;
+        targetPositions[v * 3] = x0 + dx;
+        targetPositions[v * 3 + 1] = y0 + dy;
+        targetPositions[v * 3 + 2] = z0 + dz;
       }
     }
 
@@ -932,7 +1137,7 @@ export function createFaceExpression(people, character, baseSkinRest, {
           const ry = y0 - tmjY, rz = z0 - tmjZ;
           tp.array[i * 3] = x0 + st.jawSide * 0.0042 * s;
           tp.array[i * 3 + 1] = tmjY + (ry * cosJaw - rz * sinJaw);
-          tp.array[i * 3 + 2] = tmjZ + (ry * sinJaw + rz * cosJaw);
+          tp.array[i * 3 + 2] = tmjZ + (ry * sinJaw + rz * cosJaw) + st.jawForward * 0.0016 * s;
 
           const ny0 = RN[i * 3 + 1], nz0 = RN[i * 3 + 2];
           tn.array[i * 3 + 1] = ny0 * cosJaw - nz0 * sinJaw;
@@ -941,6 +1146,68 @@ export function createFaceExpression(people, character, baseSkinRest, {
       };
       rotRange(teeth.lowerStart, teeth.lowerEnd);
       rotRange(teeth.curtainLowerStart, tp.count);
+      tp.needsUpdate = true;
+      tn.needsUpdate = true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Update 3D Anatomical Tongue (TMJ-coupled + alveolar lift, interdental protrusion & velar bunch)
+    // -------------------------------------------------------------------------
+    if (tongue) {
+      const tp = tongue.mesh.geometry.getAttribute('position');
+      const tn = tongue.mesh.geometry.getAttribute('normal');
+      const R = tongue.rest, RN = tongue.restNormals, VP = tongue.vParam;
+      const mzTongue = tongue.mouthZ;
+      const openGate = smoothstep(0.025, 0.14, st.jawOpen + 0.22 * effLipPart + 0.20 * st.lipFunnel) * (1 - 0.95 * st.lipPress);
+      const liftAmt = st.tongueUp * openGate;
+      const outAmt = st.tongueOut * openGate;
+      const backAmt = st.tongueBack;
+      const tipPitch = liftAmt * 0.28;
+      const jawPitch = thetaJaw - tipPitch;
+      const cTP = Math.cos(jawPitch), sTP = Math.sin(jawPitch);
+
+      for (let i = 0; i < tp.count; i++) {
+        const x0 = R[i * 3], y0 = R[i * 3 + 1], z0 = R[i * 3 + 2];
+        const v = VP[i];
+        const tipW = 1 - smoothstep(0.0, 0.62, v);
+        const dorsumW = smoothstep(0.20, 0.85, v);
+
+        const ry = y0 - tmjY, rz = z0 - tmjZ;
+        const xM = x0 + st.jawSide * 0.0036 * s;
+        let yM = tmjY + (ry * cosJaw - rz * sinJaw);
+        let zM = tmjZ + (ry * sinJaw + rz * cosJaw) + st.jawForward * 0.0014 * s;
+
+        // Velar retraction/bunching (/k, g, ŋ, o, u, ɑ/)
+        if (backAmt > 1e-4) {
+          zM -= 0.0022 * s * backAmt * (0.65 * tipW + 0.35);
+          yM += 0.0018 * s * backAmt * dorsumW * openGate;
+        }
+
+        // Alveolar elevation (/t, d, n, l, s, z, ɹ/) — lifts tip toward upper alveolar ridge inside incisors
+        if (liftAmt > 1e-4 && tipW > 1e-4) {
+          const yTarget = y0 + 0.0044 * s;
+          yM = mix(yM, yTarget, liftAmt * tipW);
+          zM = Math.min(zM, mzTongue - 0.0046 * s);
+        }
+
+        // Interdental protrusion (/θ, ð/) — advances tip gently into the skull-space incisal gap
+        if (outAmt > 1e-4 && tipW > 1e-4) {
+          const zInterdental = z0 + 0.0035 * s;
+          zM = mix(zM, zInterdental, outAmt * tipW);
+          yM = mix(yM, y0 + 0.0022 * s, 0.65 * outAmt * tipW);
+        }
+
+        tp.array[i * 3] = xM;
+        tp.array[i * 3 + 1] = yM;
+        tp.array[i * 3 + 2] = zM;
+
+        const ny0 = RN[i * 3 + 1], nz0 = RN[i * 3 + 2];
+        const nCos = tipW > 0.25 ? cTP : cosJaw;
+        const nSin = tipW > 0.25 ? sTP : sinJaw;
+        tn.array[i * 3] = RN[i * 3];
+        tn.array[i * 3 + 1] = ny0 * nCos - nz0 * nSin;
+        tn.array[i * 3 + 2] = ny0 * nSin + nz0 * nCos;
+      }
       tp.needsUpdate = true;
       tn.needsUpdate = true;
     }
@@ -1054,8 +1321,23 @@ export function createFaceExpression(people, character, baseSkinRest, {
       pos.needsUpdate = true;
     }
 
-    if (outPositions && character.adornments?.syncExpression) {
-      character.adornments.syncExpression(outPositions, P0);
+    if (hasBeardMeshes && targetPositions) {
+      syncBeardExpression(character, st, targetPositions, P0, {
+        tmjY,
+        tmjZ,
+        cosJaw,
+        sinJaw,
+        jawWeight,
+        mouthMidX,
+        mouthY,
+        mouthZ,
+        mouthHalfW,
+        s,
+      });
+    }
+
+    if (targetPositions && character.adornments?.syncExpression) {
+      character.adornments.syncExpression(targetPositions, P0);
     }
 
     // -------------------------------------------------------------------------
@@ -1065,7 +1347,7 @@ export function createFaceExpression(people, character, baseSkinRest, {
     if (headColAttr && baseHeadCol && headExpressiveIdx.length > 0) {
       const colArr = headColAttr.array;
       const creaseArr = headCreaseAttr?.array ?? null;
-      const mouthOpenMm = (st.jawOpen * 24 + st.lipPart * 4.5);
+      const mouthOpenMm = (st.jawOpen * 24 + effLipPart * 4.5 + st.lipFunnel * 5.2 + st.lowerLipTuck * 2.0) * (1 - 0.88 * st.lipPress);
       const fissureKeep = 1 - smoothstep(0.6, 3.0, mouthOpenMm);
       const meanBlink = 0.5 * (st.blinkL + st.blinkR);
       const meanBrow = 0.25 * (st.innerBrowL + st.innerBrowR + st.outerBrowL + st.outerBrowR);
@@ -1078,11 +1360,12 @@ export function createFaceExpression(people, character, baseSkinRest, {
           creaseArr[hi * 4 + 3] = baseCrease[hi * 4 + 3] * fissureKeep;
         }
         const crAmt = crL * (st.smileL + 0.5 * st.dimplerL) + crR * (st.smileR + 0.5 * st.dimplerR);
-        const flAmt = flush * (0.55 * meanSmile + 0.30 * 0.5 * (st.cheekRaiseL + st.cheekRaiseR) + 0.65 * st.blush);
+        const smileFlush = flush * (0.55 * meanSmile + 0.30 * 0.5 * (st.cheekRaiseL + st.cheekRaiseR));
+        const blushFlush = flush * st.blush;
         const r0 = baseHeadCol[hi * 3], g0 = baseHeadCol[hi * 3 + 1], b0 = baseHeadCol[hi * 3 + 2];
-        colArr[hi * 3] = r0 * (1 - 0.13 * crAmt) * (1 + 0.044 * flAmt);
-        colArr[hi * 3 + 1] = g0 * (1 - 0.18 * crAmt) * (1 - 0.050 * flAmt);
-        colArr[hi * 3 + 2] = b0 * (1 - 0.19 * crAmt) * (1 - 0.045 * flAmt);
+        colArr[hi * 3] = r0 * (1 - 0.13 * crAmt) * (1 + 0.044 * smileFlush + 0.085 * blushFlush);
+        colArr[hi * 3 + 1] = g0 * (1 - 0.18 * crAmt) * (1 - 0.050 * smileFlush - 0.135 * blushFlush);
+        colArr[hi * 3 + 2] = b0 * (1 - 0.19 * crAmt) * (1 - 0.045 * smileFlush - 0.120 * blushFlush);
       }
       headColAttr.needsUpdate = true;
       if (headCreaseAttr) headCreaseAttr.needsUpdate = true;
@@ -1091,9 +1374,81 @@ export function createFaceExpression(people, character, baseSkinRest, {
     return st;
   }
 
-  return {
+  const workBuf = new Float32Array(P0.length);
+  const activeFlags = new Uint8Array(nv);
+  for (let i = 0; i < activeVerts.length; i++) activeFlags[activeVerts[i]] = 1;
+
+  /**
+   * High-level update helper: evaluates `weights`, writes head & upper-neck vertices with
+   * drift-free additive composition against `bendCharacter` (if active), recomputes head normals,
+   * and optionally updates eye gaze.
+   */
+  function update(weights = {}, {
+    bend = character._bend,
+    gazeYaw = null,
+    gazePitch = null,
+    recomputeNormals = true,
+  } = {}) {
+    const useGazePitch = gazePitch != null ? gazePitch : weights.gazePitch;
+    const st = apply(gazePitch != null ? { ...weights, gazePitch } : weights, workBuf);
+    const hasBend = Boolean(bend && !bend.idle && bend.isUsed && bend.core?.before);
+    const bendBefore = hasBend ? bend.core.before : null;
+    const bendUsed = hasBend ? bend.isUsed : null;
+
+    if (headMesh && resolvedHeadFrom) {
+      const hPos = headMesh.geometry.getAttribute('position');
+      const hArr = hPos.array;
+      for (let hi = 0; hi < resolvedHeadFrom.length; hi++) {
+        const bv = resolvedHeadFrom[hi];
+        if (bv < 0 || !activeFlags[bv]) continue;
+        const o = bv * 3, ho = hi * 3;
+        if (hasBend && bendUsed[bv]) {
+          hArr[ho] = bendBefore[o] + (workBuf[o] - P0[o]);
+          hArr[ho + 1] = bendBefore[o + 1] + (workBuf[o + 1] - P0[o + 1]);
+          hArr[ho + 2] = bendBefore[o + 2] + (workBuf[o + 2] - P0[o + 2]);
+        } else {
+          hArr[ho] = workBuf[o];
+          hArr[ho + 1] = workBuf[o + 1];
+          hArr[ho + 2] = workBuf[o + 2];
+        }
+      }
+      hPos.needsUpdate = true;
+      if (recomputeNormals) headMesh.geometry.computeVertexNormals();
+    }
+
+    if (bodyMesh && resolvedBodyFrom) {
+      const bPos = bodyMesh.geometry.getAttribute('position');
+      const bArr = bPos.array;
+      let bodyDirty = false;
+      for (let bi = 0; bi < resolvedBodyFrom.length; bi++) {
+        const bv = resolvedBodyFrom[bi];
+        if (bv < 0 || !activeFlags[bv]) continue;
+        const o = bv * 3, bo = bi * 3;
+        if (hasBend && bendUsed[bv]) {
+          bArr[bo] = bendBefore[o] + (workBuf[o] - P0[o]);
+          bArr[bo + 1] = bendBefore[o + 1] + (workBuf[o + 1] - P0[o + 1]);
+          bArr[bo + 2] = bendBefore[o + 2] + (workBuf[o + 2] - P0[o + 2]);
+        } else {
+          bArr[bo] = workBuf[o];
+          bArr[bo + 1] = workBuf[o + 1];
+          bArr[bo + 2] = workBuf[o + 2];
+        }
+        bodyDirty = true;
+      }
+      if (bodyDirty) bPos.needsUpdate = true;
+    }
+
+    if (gazeYaw != null || gazePitch != null) {
+      (character.human.setGaze ?? character.human.setEyes)?.(gazeYaw ?? 0, useGazePitch ?? 0);
+    }
+    return st;
+  }
+
+  const controller = {
     apply,
+    update,
     teeth,
+    tongue,
     landmarks,
     mouthMidX,
     mouthY,
@@ -1102,6 +1457,9 @@ export function createFaceExpression(people, character, baseSkinRest, {
     tmj: [0, tmjY, tmjZ],
     activeCount: activeVerts.length,
   };
+  character._faceExpression = controller;
+  character._syncLastExpression = () => { if (lastWeights) apply(lastWeights, lastOut); };
+  return controller;
 }
 
 function rSafeMeniscus(rRest, radius, s) {

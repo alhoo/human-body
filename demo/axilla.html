@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Axilla hair lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Generated human body with realistic axilla hair">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="left">Left axilla</button>
+        <button type="button" data-focus="right">Right axilla</button>
+        <button type="button" data-focus="both">Both raised</button>
+        <button type="button" data-focus="threeq">Three-quarter</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Axilla hair lab</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="false">Woman</button>
+          <button type="button" id="male" aria-pressed="true">Man</button>
+        </div>
+        <button type="button" id="random">Random DNA</button>
+      </div>
+
+      <dl id="facts"></dl>
+
+      <div class="pick">
+        <label for="style">Axilla hair style</label>
+        <select id="style"></select>
+      </div>
+
+      <div class="pick">
+        <label for="build">Build</label>
+        <select id="build">
+          <option value="average" selected>Average</option>
+          <option value="athletic">Lean, semi-muscular (men)</option>
+        </select>
+      </div>
+
+      <div class="pick">
+        <label for="clothing">Clothing</label>
+        <select id="clothing">
+          <option value="bare">Bare torso</option>
+          <option value="tank" selected>Tank top (sleeveless)</option>
+          <option value="tee">T-shirt (sleeved)</option>
+        </select>
+      </div>
+
+      <h2>Pose &amp; person</h2>
+      <div class="gene">
+        <label for="elevation">Arm elevation</label>
+        <input type="range" id="elevation" min="0" max="145" step="1" value="132">
+        <output id="elevation-out" for="elevation">132°</output>
+      </div>
+      <div class="gene">
+        <label for="age">Age</label>
+        <input type="range" id="age" min="18" max="85" step="1" value="30">
+        <output id="age-out" for="age">30</output>
+      </div>
+      <div class="pick">
+        <label for="tone">Skin tone</label>
+        <select id="tone"></select>
+      </div>
+      <div class="pick">
+        <label for="hair-color">Hair color</label>
+        <select id="hair-color"></select>
+      </div>
+
+      <h2>Grooming parameters</h2>
+      <div class="gene">
+        <label for="density">Density</label>
+        <input type="range" id="density" min="0" max="1.8" step="0.05" value="1.05">
+        <output id="density-out" for="density">1.05</output>
+      </div>
+      <div class="gene">
+        <label for="length">Length (mm)</label>
+        <input type="range" id="length" min="0" max="65" step="1" value="38">
+        <output id="length-out" for="length">38 mm</output>
+      </div>
+      <div class="gene">
+        <label for="curl">Curl</label>
+        <input type="range" id="curl" min="0" max="1.8" step="0.05" value="1.0">
+        <output id="curl-out" for="curl">1.00</output>
+      </div>
+      <div class="gene">
+        <label for="thickness">Thickness (µm)</label>
+        <input type="range" id="thickness" min="140" max="520" step="10" value="310">
+        <output id="thickness-out" for="thickness">310 µm</output>
+      </div>
+      <div class="gene">
+        <label for="spread">Spread</label>
+        <input type="range" id="spread" min="0.55" max="1.4" step="0.05" value="1.0">
+        <output id="spread-out" for="spread">1.00</output>
+      </div>
+      <div class="gene">
+        <label for="follicle-shadow">Follicle shadow</label>
+        <input type="range" id="follicle-shadow" min="0" max="1.2" step="0.05" value="0.55">
+        <output id="follicle-shadow-out" for="follicle-shadow">0.55</output>
+      </div>
+
+      <p class="note">Interactive inspection lab for bilateral geodesic axilla hair, anisotropic Kajiya-Kay / Marschner strand shading, follicular skin stipple, sleeve occlusion, and WASM joint corrective lockstep.</p>
+    </aside>
+  </main>
+  <script type="module" src="axillaPage.js"></script>
+</body>
+</html>

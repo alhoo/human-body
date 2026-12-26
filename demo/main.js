@@ -1,10 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { NOISE_GLSL } from '../src/vendor/meshUtils.js';
 import { SKIN_TONES } from '../src/vendor/params.js';
-import { DNA_DIMENSIONS, GENE, RESIDUALS, decodePerson, sampleDNA } from '../src/dna.js';
+import { skinChromophoreProfile } from '../src/vendor/skinColor.js';
+import { DNA_DIMENSIONS, GENE, RESIDUALS, decodePerson, heightAndBmi, sampleDNA } from '../src/dna.js';
+import { BUILDS, muscleToneOcclusion, sculptMuscleTone } from '../src/muscleTone.js';
 import { bellyButtonOcclusion, breastCleftOcclusion, buildBody, glutealCleftOcclusion, parseBody, parseFaces, sculptBreastCleft, shapeJoints } from '../src/shape.js';
-import { SKIN_MARK_GLSL, emptySkinMarksTexture, generateSkinMarks, projectSkinMarks } from '../src/skinMarks.js';
+import { applyBodySkinAttributes, computeSkinCurvature, createRealisticSkinMaterial } from '../src/faceLook.js';
+import { paintHands, sculptRealisticHands } from '../src/handLook.js';
+import { buildBellyButtonSkinData } from '../src/bellyButton.js';
+import { parseRig, restBody } from '../src/rig.js';
+import { computeNormals } from '../src/vendor/geometry.js';
+import { generateSkinMarks, projectSkinMarks } from '../src/skinMarks.js';
 
 const GROUPS = [
   ['Size', { age: 'Age', stature: 'Height', mass: 'Weight for height' }],
@@ -14,65 +20,53 @@ const GROUPS = [
   ['Other', { asymmetry: 'Left-right difference', ...Object.fromEntries(RESIDUALS.slice(0, 6).map((k, i) => [k, `Unnamed ${i + 1}`])) }],
 ];
 const $ = (id) => document.getElementById(id);
-const state = { sex: 'female', dna: new Array(DNA_DIMENSIONS).fill(0), age: 35, markSeed: 17, moleDensity: 1.0, birthmarks: 'auto', customTone: false };
+const state = { sex: 'female', dna: new Array(DNA_DIMENSIONS).fill(0), age: 35, markSeed: 17, moleDensity: 1.0, birthmarks: 'auto', customTone: false, muscleTone: 0, bodyFat: null };
 state.dna[GENE.region] = 1;
 const BIRTHMARK_LABELS = { cafeAuLait: 'Café-au-lait', portWine: 'Port-wine', melanocytic: 'Melanocytic', hypopigmented: 'Hypopigmented' };
 
 const get = async (f, type = 'arrayBuffer') => { const r = await fetch(`../model/${f}`); if (!r.ok) throw new Error(`${f}: ${r.status}`); return r[type](); };
-let model, faces, paint; const bodies = {};
+let model, rig, faces, paint, subsurface = null, muscle = null; const bodies = {};
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, 1, 0.1, 30), controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 0.88, 0); controls.minDistance = 0.6; controls.maxDistance = 9; controls.maxPolarAngle = Math.PI * 0.55;
+controls.target.set(0, 0.88, 0); controls.minDistance = 0.22; controls.maxDistance = 9; controls.maxPolarAngle = Math.PI * 0.55;
 scene.add(new THREE.HemisphereLight(0xf4f7ff, 0x8d8478, 1.5));
 for (const [x, y, z, i] of [[2.5, 3.2, 2.6, 2.3], [-3, 1.8, 1.2, 0.6], [-0.5, 2.5, -3, 1.2]]) { const l = new THREE.DirectionalLight(0xffffff, i); l.position.set(x, y, z); scene.add(l); }
 const floor = new THREE.Mesh(new THREE.CircleGeometry(0.75, 64), new THREE.MeshBasicMaterial({ color: 0x7c8783, transparent: true, opacity: 0.18 }));
 floor.rotation.x = -Math.PI / 2; floor.position.y = -0.001; scene.add(floor);
 
 const suit = { value: new THREE.Vector2(1, 1) };
-const uSkinMarkTex = { value: emptySkinMarksTexture() };
-const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 });
-material.onBeforeCompile = (s) => { // swimwear + sub-millimetre procedural moles & birthmarks with 3D physical relief
-  s.uniforms.suit = suit; s.uniforms.suitColour = { value: new THREE.Color('#2f4a52') };
-  s.uniforms.uSkinMarkTex = uSkinMarkTex;
+const suitColour = { value: new THREE.Color('#2f4a52') };
+const material = createRealisticSkinMaterial([1, 1, 1], { age: 0.0, isHead: false, seed: state.markSeed, sex: state.sex });
+const _baseCompile = material.onBeforeCompile;
+material.onBeforeCompile = (s, r) => {
+  _baseCompile(s, r);
+  s.uniforms.suit = suit;
+  s.uniforms.suitColour = suitColour;
   s.vertexShader = s.vertexShader
-    .replace('#include <common>', '#include <common>\nattribute vec2 hem;\nattribute float skinMask;\nvarying vec2 vHem;\nvarying vec3 vRestP;\nvarying float vSkinMask;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHem = hem;\nvRestP = position;\nvSkinMask = skinMask;');
+    .replace('#include <common>', '#include <common>\nattribute vec2 hem;\nattribute float skinMask;\nvarying vec2 vHem;\nvarying float vSkinMask;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHem = hem;\nvSkinMask = skinMask;');
   s.fragmentShader = s.fragmentShader
-    .replace('#include <common>', `#include <common>
-uniform vec2 suit;
-uniform vec3 suitColour;
-varying vec2 vHem;
-varying vec3 vRestP;
-varying float vSkinMask;
-${NOISE_GLSL}
-${SKIN_MARK_GLSL}
-vec4 hbMarkVal;
-float hbMarkPoreKeep;
-vec3 hbPerturbMarkHeight( vec3 surfPos, vec3 surfNorm, float h, float faceDir ) {
-  vec3 vSigmaX = dFdx( surfPos );
-  vec3 vSigmaY = dFdy( surfPos );
-  vec3 R1 = cross( vSigmaY, surfNorm );
-  vec3 R2 = cross( surfNorm, vSigmaX );
-  float fDet = dot( vSigmaX, R1 ) * faceDir;
-  vec2 dHdxy = vec2( dFdx( h ), dFdy( h ) );
-  vec3 vGrad = sign( fDet ) * ( dHdxy.x * R1 + dHdxy.y * R2 );
-  return normalize( max( 1e-11, abs( fDet ) ) * surfNorm - vGrad );
-}`)
+    .replace('#include <common>', '#include <common>\nuniform vec2 suit;\nuniform vec3 suitColour;\nvarying vec2 vHem;\nvarying float vSkinMask;\nfloat hbLabSuitCover = 0.0;\nfloat hbLabBareSkin = 1.0;\nvec3 hbLabOrigDiffuse = vec3( 1.0 );')
     .replace('#include <color_fragment>', `#include <color_fragment>
-vec2 hemEdge = suit * smoothstep( -fwidth( vHem ), fwidth( vHem ), vHem );
-float suitCover = max( hemEdge.x, hemEdge.y );
-float bareSkin = ( 1.0 - suitCover ) * smoothstep( 0.85, 1.0, vSkinMask );
-float pixFootM = length( fwidth( vRestP ) );
-vec3 preMarkCol = diffuseColor.rgb;
-hbMarkVal = hbEvalSkinMarks( vRestP, pixFootM, diffuseColor.rgb, hbMarkPoreKeep );
-diffuseColor.rgb = mix( preMarkCol, diffuseColor.rgb, bareSkin );
-hbMarkVal *= bareSkin;
-diffuseColor.rgb = mix( diffuseColor.rgb, suitColour, suitCover );`)
-    .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp( roughnessFactor + hbMarkVal.y, 0.20, 0.95 );')
-    .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = hbPerturbMarkHeight( -vViewPosition, normal, hbMarkVal.x, faceDirection );');
+        vec2 hemEdge = suit * smoothstep( -fwidth( vHem ), fwidth( vHem ), vHem );
+        hbLabSuitCover = max( hemEdge.x, hemEdge.y );
+        hbLabBareSkin = ( 1.0 - hbLabSuitCover ) * smoothstep( 0.85, 1.0, vSkinMask );
+        hbLabOrigDiffuse = diffuseColor.rgb;`)
+    .replace('#include <metalnessmap_fragment>', `diffuseColor.rgb = mix( hbLabOrigDiffuse, diffuseColor.rgb, hbLabBareSkin );
+        diffuseColor.rgb = mix( diffuseColor.rgb, suitColour, hbLabSuitCover );
+        roughnessFactor = mix( mix( 0.36, 0.78, hbLabSuitCover ), roughnessFactor, hbLabBareSkin );
+        hbOilWeight *= hbLabBareSkin;
+        hbTranslucency *= hbLabBareSkin;
+        hbMicroCavityAO *= hbLabBareSkin;
+        hbCavitySpecOcc = mix( 1.0, hbCavitySpecOcc, hbLabBareSkin );
+        #include <metalnessmap_fragment>`)
+    .replace('normal = hbOutMicroN;', `normal = normalize( mix( hbMacroN, hbOutMicroN, hbLabBareSkin ) );
+        hbMesoN = normalize( mix( hbMacroN, hbOutMesoN, hbLabBareSkin ) );`);
 };
+material.customProgramCacheKey = () => 'hb-body-lab-skin-v4';
+const uSkinMarkTex = material.userData.uniforms.uSkinMarkTex;
 const figure = new THREE.Mesh(new THREE.BufferGeometry(), material);
 const ghost = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0x9aa5a1, roughness: 0.8 }));
 const bones = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xd2452f, depthTest: false })); bones.renderOrder = 2;
@@ -92,6 +86,14 @@ function paintFigure() {
   figure.geometry.setAttribute('color', new THREE.BufferAttribute(colour, 3));
   figure.geometry.setAttribute('hem', new THREE.BufferAttribute(hem, 2));
   figure.geometry.setAttribute('skinMask', new THREE.BufferAttribute(skinMask, 1));
+  const zero4 = () => new THREE.BufferAttribute(new Float32Array(n * 4), 4);
+  figure.geometry.setAttribute('handCoord', zero4());
+  figure.geometry.setAttribute('fingerCoord', zero4());
+  figure.geometry.setAttribute('navelCoord', zero4());
+  figure.geometry.setAttribute('navelMorph', zero4());
+  figure.geometry.setAttribute('axillaCoord', zero4());
+  figure.geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(rig.skinIndex, 4));
+  figure.geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(rig.skinWeight, 4));
   cleftAo = new Float32Array(n);
   breastAo = new Float32Array(n);
   navelAo = new Float32Array(n);
@@ -103,16 +105,81 @@ function shadeCleft(positions, person) {
   breastCleftOcclusion(positions, person, breastAo);
   bellyButtonOcclusion(positions, person, navelAo);
   activeSkinColor.set(state.customTone ? (SKIN_TONES[person.tone] ?? '#c08a68') : '#c08a68');
+  const toneAo = person.muscleTone > 0 && muscle ? muscleToneOcclusion(muscle, person) : null;
   const col = attr.array, skin = activeSkinColor;
   for (let i = 0; i < cleftAo.length; i++) {
     if (paint[i * 3 + 2] !== 0) continue;
     const g = cleftAo[i], b = breastAo[i], nv = navelAo[i], o = i * 3;
-    const a = Math.max(g, b * 0.88, nv * 0.92);
+    const a = Math.max(g, b * 0.88, nv * 0.92, toneAo ? toneAo[i] * 0.5 : 0);
     col[o] = skin.r * (1 - 0.34 * a);
     col[o + 1] = skin.g * (1 - 0.42 * a);
     col[o + 2] = skin.b * (1 - 0.44 * a);
   }
+  const u = material.userData.uniforms;
+  const prof = skinChromophoreProfile([skin.r, skin.g, skin.b]);
+  u.uAge.value = Math.min(1, Math.max(0, (person.age - 45) / 33));
+  u.uMelShield.value = prof.melaninShield;
+  u.uFreckleAmt.value = 0.45 * prof.freckleBase;
+  u.uSkinSeed.value = ((Math.abs(state.markSeed | 0) * 1.6180339) % 97) + 1.13;
+  u.uStubbleAmt.value = person.sex === 'male' ? 0.32 : 0.0;
   attr.needsUpdate = true;
+}
+function syncBodySkinAttrs(geometry, positions, person) {
+  const norm = geometry.getAttribute('normal');
+  if (!norm) return;
+  const n = positions.length / 3;
+  const skinLin = [activeSkinColor.r, activeSkinColor.g, activeSkinColor.b];
+  const curvature = computeSkinCurvature(positions, norm.array, faces);
+  const src = Int32Array.from({ length: n }, (_, i) => i);
+  const handBones = rig.names.map((_, i) => i).filter((i) => i === rig.names.indexOf('Bip01_L_Hand') || i === rig.names.indexOf('Bip01_R_Hand'));
+  applyBodySkinAttributes(geometry, handBones, {
+    people: { subsurface },
+    trunkSource: src,
+    restPositions: positions,
+    person,
+    skinColor: skinLin,
+    curvature,
+  });
+  const colAttr = geometry.getAttribute('color');
+  const spAttr = geometry.getAttribute('skinParam');
+  if (rig && colAttr && spAttr) {
+    const rest = restBody(rig, bodies[person.sex], person);
+    const params = { sex: person.sex, age: person.age, seed: state.markSeed };
+    const handData = sculptRealisticHands(rest.positions, faces, rig, rest.joints, params);
+    const restNorms = computeNormals(rest.positions, faces);
+    const proxyGeo = new THREE.BufferGeometry();
+    proxyGeo.setAttribute('position', new THREE.BufferAttribute(rest.positions, 3));
+    proxyGeo.setAttribute('normal', new THREE.BufferAttribute(restNorms, 3));
+    const unitCol = new Float32Array(n * 3).fill(1);
+    proxyGeo.setAttribute('color', new THREE.BufferAttribute(unitCol, 3));
+    proxyGeo.setAttribute('skinParam', new THREE.BufferAttribute(new Float32Array(spAttr.array), 4));
+    proxyGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(rig.skinIndex), 4));
+    proxyGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(rig.skinWeight), 4));
+    proxyGeo.setIndex(new THREE.BufferAttribute(faces, 1));
+    paintHands({ rig, faces, lastRestPositions: rest.positions, lastRestJoints: rest.joints }, null, proxyGeo, params, skinLin, handData);
+    const hc = proxyGeo.getAttribute('handCoord');
+    const fc = proxyGeo.getAttribute('fingerCoord');
+    const pSp = proxyGeo.getAttribute('skinParam');
+    geometry.setAttribute('handCoord', hc);
+    geometry.setAttribute('fingerCoord', fc);
+    for (let i = 0; i < n; i++) {
+      const hm = hc.getW(i);
+      if (hm <= 0.005 || paint[i * 3 + 2] !== 0) continue;
+      colAttr.array[i * 3] *= unitCol[i * 3];
+      colAttr.array[i * 3 + 1] *= unitCol[i * 3 + 1];
+      colAttr.array[i * 3 + 2] *= unitCol[i * 3 + 2];
+      spAttr.array[i * 4] = pSp.array[i * 4];
+      spAttr.array[i * 4 + 1] = pSp.array[i * 4 + 1];
+      spAttr.array[i * 4 + 2] = pSp.array[i * 4 + 2];
+      spAttr.array[i * 4 + 3] = pSp.array[i * 4 + 3];
+    }
+    const { navelCoord, navelMorph } = buildBellyButtonSkinData(src, positions, colAttr.array, spAttr.array, person, null);
+    geometry.setAttribute('navelCoord', new THREE.BufferAttribute(navelCoord, 4));
+    geometry.setAttribute('navelMorph', new THREE.BufferAttribute(navelMorph, 4));
+    colAttr.needsUpdate = true;
+    spAttr.needsUpdate = true;
+    proxyGeo.dispose();
+  }
 }
 function syncSkinMarks(positions) {
   if (!model || !person) return;
@@ -135,17 +202,19 @@ function syncSkinMarks(positions) {
 function dress() { const on = $('swimwear').checked ? 1 : 0; suit.value.set(on, state.sex === 'female' ? on : 0); }
 function place(mesh, person) {
   const g = mesh.geometry, old = g.getAttribute('position'), built = buildBody(bodies[person.sex], person, old?.array);
+  sculptMuscleTone(built.positions, faces, muscle, person);
   sculptBreastCleft(built.positions, person);
   if (old) old.needsUpdate = true; else { g.setAttribute('position', new THREE.BufferAttribute(built.positions, 3)); g.setIndex(new THREE.BufferAttribute(faces, 1)); }
   if (mesh === figure) { shadeCleft(built.positions, person); syncSkinMarks(built.positions); }
   g.computeVertexNormals(); g.computeBoundingSphere();
+  if (mesh === figure) syncBodySkinAttrs(g, built.positions, person);
   return built;
 }
 const cm = (x) => `${(x * 100).toFixed(1)} cm`;
 let person;
 function update() {
   const kind = state.sex === 'female' ? 'woman' : 'man';
-  person = decodePerson(model, state.dna, { kind, age: state.age });
+  person = decodePerson(model, state.dna, { kind, age: state.age, muscleTone: state.muscleTone, bodyFat: state.sex === 'male' ? state.bodyFat : null });
   const built = place(figure, person);
   const both = $('compare').checked;
   if (both) { const flat = new Array(DNA_DIMENSIONS).fill(0); flat[GENE.region] = 1; place(ghost, decodePerson(model, flat, { kind, age: state.age })); }
@@ -170,7 +239,7 @@ function sliders() {
   }).join('')).join('');
   $('sliders').addEventListener('input', (e) => {
     const k = e.target.dataset.gene, v = +e.target.value;
-    if (k === 'age') state.age = v; else state.dna[GENE[k]] = v;
+    if (k === 'age') state.age = v; else { state.dna[GENE[k]] = v; state.bodyFat = null; } // another body: back to the estimate
     show(k); schedule();
   });
 }
@@ -183,12 +252,21 @@ function show(only) {
   if (!only) {
     if ($('mole-density')) { $('mole-density').value = state.moleDensity; $('mole-density-out').textContent = `${state.moleDensity.toFixed(1)}×`; }
     if ($('birthmark-kind')) $('birthmark-kind').value = state.birthmarks;
+    $('muscle-tone').value = state.muscleTone; $('muscle-tone-out').textContent = state.muscleTone.toFixed(2);
   }
 }
 let queued = false;
 function schedule() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; update(); }); } }
 function rebuildMarks() { marksDirty = true; schedule(); }
-function setSex(sex) { state.sex = sex; marksDirty = true; for (const s of ['female', 'male']) $(s).setAttribute('aria-pressed', s === sex); dress(); schedule(); }
+/** The lean, semi-muscular man: his genes, with the two for height and weight set so that the sliders agree with his measures. */
+function athletic() {
+  const b = BUILDS.athletic, solve = (f, goal) => { let lo = -3, hi = 3; for (let i = 0; i < 40; i++) { const x = (lo + hi) / 2; if (f(x) < goal) lo = x; else hi = x; } return +((lo + hi) / 2).toFixed(2); };
+  state.age = 30; state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; for (const [k, v] of Object.entries(b.genes)) state.dna[GENE[k]] = v;
+  const stature = solve((x) => heightAndBmi(model, 'male', state.age, x, 0).height, b.height);
+  state.dna[GENE.stature] = stature; state.dna[GENE.mass] = solve((x) => heightAndBmi(model, 'male', state.age, stature, x).bmi, b.bmi);
+  state.muscleTone = b.muscleTone; state.bodyFat = b.bodyFat; state.markSeed = 17; state.customTone = false; setSex('male'); show();
+}
+function setSex(sex) { state.sex = sex; $('muscle-tone').disabled = sex !== 'male'; marksDirty = true; for (const s of ['female', 'male']) $(s).setAttribute('aria-pressed', s === sex); dress(); schedule(); }
 function look(yaw) {
   const a = (yaw * Math.PI) / 180, d = Math.max(5.1, 5.1 / Math.min(1, camera.aspect * 1.25));
   camera.position.set(Math.sin(a) * d, 1.05, Math.cos(a) * d); controls.target.set(0, 0.88, 0); controls.update();
@@ -199,23 +277,35 @@ function resize() {
 }
 
 try {
-  [model, faces, paint] = await Promise.all([get('model.json', 'json'), get('faces.bin'), get('paint.bin')]);
+  let rigJson, rigBin;
+  [model, rigJson, rigBin, faces, paint, subsurface, muscle] = await Promise.all([
+    get('model.json', 'json'),
+    get('rig.json', 'json'),
+    get('rig.bin'),
+    get('faces.bin'),
+    get('paint.bin'),
+    get('subsurface.bin').then((b) => new Uint8Array(b)).catch(() => null),
+    get('muscle-male.bin').then((b) => new Int8Array(b)).catch(() => null),
+  ]);
+  rig = parseRig(rigJson, rigBin, model.vertices);
   faces = parseFaces(model, faces); paint = new Int8Array(paint);
   await Promise.all(['female', 'male'].map(async (s) => { bodies[s] = parseBody(model, await get(`${s}.bin`)); }));
-  sliders(); show(); paintFigure(); dress(); resize(); look(20); update();
+  $('muscle-tone').disabled = state.sex !== 'male'; sliders(); show(); paintFigure(); dress(); resize(); look(20); update();
   addEventListener('resize', resize);
   $('female').onclick = () => setSex('female'); $('male').onclick = () => setSex('male');
-  $('random').onclick = () => { const s = (Math.random() * 2 ** 31) | 0; state.dna = sampleDNA(s); state.dna[GENE.region] = 1; state.markSeed = s || 1; state.customTone = true; marksDirty = true; state.age = decodePerson(model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age; show(); schedule(); };
-  $('average').onclick = () => { state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; state.age = 35; state.markSeed = 17; state.customTone = false; marksDirty = true; show(); schedule(); };
+  $('random').onclick = () => { state.muscleTone = 0; state.bodyFat = null; const s = (Math.random() * 2 ** 31) | 0; state.dna = sampleDNA(s); state.dna[GENE.region] = 1; state.markSeed = s || 1; state.customTone = true; marksDirty = true; state.age = decodePerson(model, state.dna, { kind: state.sex === 'female' ? 'woman' : 'man' }).age; show(); schedule(); };
+  $('average').onclick = () => { state.muscleTone = 0; state.bodyFat = null; state.dna = new Array(DNA_DIMENSIONS).fill(0); state.dna[GENE.region] = 1; state.age = 35; state.markSeed = 17; state.customTone = false; marksDirty = true; show(); schedule(); };
   if ($('mole-density')) $('mole-density').oninput = (e) => { state.moleDensity = +e.target.value; $('mole-density-out').textContent = `${state.moleDensity.toFixed(1)}×`; rebuildMarks(); };
   if ($('birthmark-kind')) $('birthmark-kind').onchange = (e) => { state.birthmarks = e.target.value; rebuildMarks(); };
   if ($('reroll-marks')) $('reroll-marks').onclick = () => { state.markSeed = ((state.markSeed * 1664525 + 1013904223) >>> 0) || 1; rebuildMarks(); };
   for (const id of ['skeleton', 'compare']) $(id).onchange = schedule;
   $('swimwear').onchange = dress;
+  $('athletic').onclick = athletic;
+  $('muscle-tone').oninput = (e) => { state.muscleTone = +e.target.value; $('muscle-tone-out').textContent = state.muscleTone.toFixed(2); schedule(); };
   for (const b of document.querySelectorAll('[data-yaw]')) b.onclick = () => look(+b.dataset.yaw);
   renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
   $('status').textContent = '';
 } catch (e) {
   $('status').textContent = `The body model could not be loaded (${e.message}). Build it with tools/human-body/export.py.`;
 }
-Object.assign(window, { bodyLab: { state, setSex, look, update, show, rebuildMarks, get person() { return person; }, get skinMarks() { return skinMarks; } } });
+Object.assign(window, { bodyLab: { state, setSex, athletic, look, update, show, rebuildMarks, get person() { return person; }, get skinMarks() { return skinMarks; } } });

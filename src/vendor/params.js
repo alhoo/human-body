@@ -79,8 +79,8 @@ export function paramsFromDNA(dna, {kind, seed, sex: sexOverride} = {}) {
   const eyes = dark > 0.4 ? EYE_COLORS[weighted(r, { brown: 3, darkbrown: 3, hazel: 0.6, amber: 0.4 })]
     : EYE_COLORS[weighted(r, { brown: 2, hazel: 1.3, green: 1, blue: 2, grey: 1, amber: 0.3 })];
   let beard = 'none';
-  if (sex === 'male' && kind === 'man') beard = weighted(r, { none: 4, stubble: 3, goatee: 1, moustache: 0.6, full: 1.4 });
-  if (sex === 'male' && kind === 'senior') beard = weighted(r, { none: 4, moustache: 1.2, full: 1, stubble: 1 });
+  if (sex === 'male' && kind === 'man') beard = weighted(r, { none: 3.8, stubble: 2.4, short: 1.5, goatee: 0.8, moustache: 0.5, vanDyke: 0.3, full: 1.3, long: 0.3 });
+  if (sex === 'male' && kind === 'senior') beard = weighted(r, { none: 3.5, stubble: 0.9, short: 1.1, moustache: 1.1, goatee: 0.6, full: 1.3, long: 0.6 });
   const face = Object.fromEntries(FACE_FEATURES.map(([key], i) => [key, Math.tanh(.2*dna[BODY_AXES.length+i])]));
   const params = {
     ...body, kind, sex, age, height, fat, muscle, seed,

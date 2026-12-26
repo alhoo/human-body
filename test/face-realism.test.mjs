@@ -1,4 +1,4 @@
-// node --test experiments/human-body/face-realism.test.mjs
+// node --test test/face-realism.test.mjs
 // Quantitative verification of realistic skin shading maps, 3D layered clumped hair geometry,
 // facial anatomy/proportions/asymmetry, multi-layer eyes, 3D eyebrows, neck SCM, and dance scene compatibility.
 
@@ -10,7 +10,13 @@ import { people } from './node.mjs';
 import { buildHuman, createHuman, wear } from '../src/character.js';
 import { decodePerson, sampleDNA } from '../src/dna.js';
 import { restBody } from '../src/rig.js';
-import { createRealisticEyeTexture, sculptRealisticFace } from '../src/faceLook.js';
+import {
+  createRealisticEyeTexture,
+  evalFaceMicroAnatomyAt,
+  evalLipChromophoresAt,
+  sculptRealisticFace,
+} from '../src/faceLook.js';
+import { createFaceExpression } from '../src/faceExpression.js';
 import { sculptRealisticHands } from '../src/handLook.js';
 import { hairClumpTexture, partLineAt } from '../src/hairLook.js';
 import { WHO } from '../demo/dance/choreography.js';
@@ -490,4 +496,100 @@ test('shaders & edge cases: GLSL expansion, bald/hat/male/senior actors, dispose
       assert.ok(angleDeg < 0.01, `binocular eye ray hits target within ${angleDeg.toFixed(5)} deg`);
     }
   }
+});
+
+test('lips: 9x58 mucocutaneous manifold, Cupid bow/tubercle/bilobe sculpting, cheiloscopic sulci, skin-adaptive chromophores & incisor display', () => {
+  const headGeo = dancer.character.meshes.head.geometry;
+  const lipC = headGeo.getAttribute('lipCoord');
+  const headPos = headGeo.getAttribute('position');
+  const headSrc = dancer.character.meshes.head.userData.source;
+  assert.ok(lipC && lipC.count === headPos.count && lipC.itemSize === 4, 'head carries vec4 lipCoord attribute');
+
+  // 1. Topological mucocutaneous coordinate: exact vVerm === 0 on all 58 Ring-0 vermilion border vertices
+  let ring0Count = 0, outerNegCount = 0, innerPosCount = 0;
+  for (let i = 0; i < lipC.count; i++) {
+    const vVerm = lipC.getX(i), gate = lipC.getW(i);
+    assert.ok(Number.isFinite(vVerm) && Number.isFinite(lipC.getY(i)) && Number.isFinite(lipC.getZ(i)) && Number.isFinite(gate));
+    if (gate > 0.9 && Math.abs(vVerm) < 1e-6) ring0Count++;
+    else if (gate > 0.2 && vVerm < -0.3) outerNegCount++;
+    else if (gate > 0.9 && vVerm > 0.2) innerPosCount++;
+  }
+  assert.equal(ring0Count, 58, 'exact 58 Ring-0 mucocutaneous vermilion border vertices');
+  assert.ok(outerNegCount >= 116 && innerPosCount >= 232, 'outer cutaneous rings (<0) and inner vermilion/mucosal rings (>0) populated');
+
+  // 2. 3D Lip sculpting: Cupid's bow peaks > central notch, median tubercle M-wave overhang, bilobed lower pillows & face.lips fullness gene
+  const person = decodePerson(people.model, sampleDNA(55), { kind: 'woman', age: 30, bmi: 22 });
+  const baseRest = restBody(people.rig, people.bodies.female, person);
+  const PThin = new Float32Array(baseRest.positions);
+  const PNeut = new Float32Array(baseRest.positions);
+  const PFull = new Float32Array(baseRest.positions);
+  sculptRealisticFace(PThin, people.rig, baseRest.joints, people.paint, { sex: 'female', seed: 55, face: { lips: -0.9 } });
+  sculptRealisticFace(PNeut, people.rig, baseRest.joints, people.paint, { sex: 'female', seed: 55, face: { lips: 0.0 } });
+  sculptRealisticFace(PFull, people.rig, baseRest.joints, people.paint, { sex: 'female', seed: 55, face: { lips: 0.9 } });
+
+  // Cupid's bow peaks (24041 left, 30606 right) stand higher in Y than central notch (24018)
+  const cupidPeakY = 0.5 * (PNeut[24041 * 3 + 1] + PNeut[30606 * 3 + 1]);
+  const cupidValleyY = PNeut[24018 * 3 + 1];
+  assert.ok(cupidPeakY > cupidValleyY + 0.0014, `Cupid's bow peaks stand +${((cupidPeakY - cupidValleyY) * 1000).toFixed(2)} mm above central notch`);
+
+  // Upper median tubercle (26027, Ring 3 midline) overhangs in front (+Z) of lower wet rim (26025, Ring 3 midline)
+  assert.ok(PNeut[26027 * 3 + 2] > PNeut[26025 * 3 + 2] + 0.00015, 'upper median tubercle overhangs lower wet mucosal contact rim');
+
+  // Bilobed lower lip pillows (24077/30642 at x ~ +-5.8 mm) project prouder in +Z than raw lower midline groove
+  const lobeGain = 0.5 * ((PNeut[24077 * 3 + 2] - baseRest.positions[24077 * 3 + 2]) + (PNeut[30642 * 3 + 2] - baseRest.positions[30642 * 3 + 2]));
+  const midGain = PNeut[24005 * 3 + 2] - baseRest.positions[24005 * 3 + 2];
+  assert.ok(lobeGain > midGain + 0.00010, 'lower lip lateral pillows project prouder than central median groove');
+
+  // DNA `face.lips` fullness gene monotonically scales upper & lower vermilion projection
+  assert.ok(PFull[24016 * 3 + 2] > PNeut[24016 * 3 + 2] + 0.0002 && PNeut[24016 * 3 + 2] > PThin[24016 * 3 + 2] + 0.0002, 'face.lips scales upper vermilion');
+  assert.ok(PFull[24005 * 3 + 2] > PNeut[24005 * 3 + 2] + 0.0002 && PNeut[24005 * 3 + 2] > PThin[24005 * 3 + 2] + 0.0002, 'face.lips scales lower vermilion');
+
+  // 3. Sub-pixel white roll strictly outside vermilion + multi-scale radial sulci, convex pillows & moisture occlusion
+  const lm = headGeo.userData.headLandmarks;
+  const atWhiteRoll = evalFaceMicroAnatomyAt([0.004, lm.mouth[1] + 0.0085, lm.mouth[2]], lm, { lipCoord: [-0.095, 1.0, 0.145, 1.0] });
+  const atInnerVerm = evalFaceMicroAnatomyAt([0.004, lm.mouth[1] - 0.0040, lm.mouth[2]], lm, { lipCoord: [0.55, -1.0, 0.18, 1.0] });
+  assert.ok(atWhiteRoll.whiteRoll > 0.75 && atWhiteRoll.vermilion < 0.20, 'cutaneous white roll peaks strictly outside vermilion pigment');
+  assert.ok(atInnerVerm.vermilion > 0.98 && atInnerVerm.whiteRoll < 0.02, 'inner vermilion fully active with zero white-roll bleed');
+
+  let maxSulc = 0, maxPillow = 0, minLipH = 0, maxLipH = 0, sulcMoist = 1, pillowMoist = 0;
+  for (let i = 0; i < 48; i++) {
+    const u = -0.55 + (i / 47) * 1.10;
+    const ev = evalFaceMicroAnatomyAt([u * 0.022, lm.mouth[1] - 0.0042, lm.mouth[2]], lm, { lipCoord: [0.52, -1.0, u, 1.0] });
+    if (ev.lipSulcus > maxSulc) { maxSulc = ev.lipSulcus; sulcMoist = ev.lipMoisture; }
+    if (ev.lipPillow > maxPillow) { maxPillow = ev.lipPillow; pillowMoist = ev.lipMoisture; }
+    minLipH = Math.min(minLipH, ev.hMeso);
+    maxLipH = Math.max(maxLipH, ev.hMeso);
+  }
+  assert.ok(maxSulc > 0.55 && maxPillow > 0.50, `cheiloscopic sulci (${maxSulc.toFixed(2)}) and convex pillows (${maxPillow.toFixed(2)}) both active`);
+  assert.ok(minLipH < -0.000045 && maxLipH > 0.000030, `physical lip sulcus/pillow relief [${(minLipH * 1e6).toFixed(0)}, +${(maxLipH * 1e6).toFixed(0)}] um`);
+  assert.ok(pillowMoist > sulcMoist + 0.30, 'hydrated lower-lip sheen peaks on convex pillows and occludes inside sulci');
+
+  // 4. Skin-adaptive vermilion chromophores: true rose-pink HbO2 shift on fair skin + melanotic two-tone on dark skin
+  const fairBase = [0.78, 0.55, 0.43];
+  const fairLo = evalLipChromophoresAt(fairBase, { vRef: 0.55, archSign: -1.0, sex: 'female' }).color;
+  assert.ok((fairLo[0] / fairLo[1]) > (fairBase[0] / fairBase[1]) + 0.55, 'fair natural lower lip shifts strongly toward rosy HbO2');
+  assert.ok((fairLo[2] / fairLo[1]) > (fairBase[2] / fairBase[1]) + 0.14, 'HbO2 Q-band absorbs green stronger than blue for true rose-pink hue');
+
+  const darkBase = [0.068, 0.035, 0.022];
+  const darkOuterUp = evalLipChromophoresAt(darkBase, { vRef: 0.16, archSign: 1.0, sex: 'female' }).color;
+  const darkInnerLo = evalLipChromophoresAt(darkBase, { vRef: 0.72, archSign: -1.0, sex: 'female' }).color;
+  assert.ok(darkOuterUp[0] < darkBase[0] && darkOuterUp[1] < darkBase[1], 'dark-skin outer upper vermilion is physiologically melanated (zero pastel halo)');
+  assert.ok(darkInnerLo[0] > darkOuterUp[0] * 1.25 && darkInnerLo[0] < darkBase[0] * 1.85, 'dark-skin inner Klein mucosa warms naturally without neon salmon blowout');
+
+  // 5. Gently parted mouth reveals maxillary central incisors above tucked resting tongue
+  const expr = createFaceExpression(people, dancer.character);
+  const POut = new Float32Array(dancer.character.rest.positions);
+  expr.apply({ jawOpen: 0.045, lipPart: 0.34 }, POut);
+  const upMarginY = POut[26027 * 3 + 1];
+  const loMarginY = POut[26025 * 3 + 1];
+  const teethPos = dancer.character.meshes.teeth.geometry.getAttribute('position');
+  const tonguePos = dancer.character.meshes.tongue.geometry.getAttribute('position');
+  let upCentralEdgeY = 9;
+  for (let i = 0; i < expr.teeth.lowerStart; i++) {
+    if (Math.abs(teethPos.getX(i) - expr.mouthMidX) < 0.003) upCentralEdgeY = Math.min(upCentralEdgeY, teethPos.getY(i));
+  }
+  const tongueApexY = tonguePos.getY(tonguePos.count - 1);
+  assert.ok(upCentralEdgeY < upMarginY - 0.0009 && upCentralEdgeY > loMarginY + 0.0004, 'parted lips frame ~1.5 mm of maxillary central incisor edges');
+  assert.ok(tongueApexY < upCentralEdgeY - 0.0015, 'resting tongue apex stays tucked below exposed upper central incisor edges');
+  void headSrc;
 });

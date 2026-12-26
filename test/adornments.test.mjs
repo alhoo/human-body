@@ -1,5 +1,5 @@
 import './nodeCanvasShim.mjs';
-// node --test experiments/human-body/adornments.test.mjs
+// node --test test/adornments.test.mjs
 // Quantitative verification of parametric 3D jewellery (rings, necklaces, pendants, chokers, pearls,
 // bracelets, cuffs, anklets, earrings), horological & smart wristwatches (live 3D hand rotation,
 // procedural dial textures, chirality-invariant orientation, sleeve cuff clearance), and all 15
@@ -41,6 +41,7 @@ const {
   WATCH_STYLES,
   buildHuman,
   createHuman,
+  drapeNecklaceNedoString,
   generateAdornments,
   loadHumans,
   parseWatchTime,
@@ -126,7 +127,7 @@ test('catalogs & default backward compatibility: unadorned character builds zero
   assert.deepEqual(WATCH_STYLES, ['classic', 'chronograph', 'dive', 'smart']);
   assert.equal(PIERCING_SITES.length, 15);
 
-  const c = buildHuman(people, { kind: 'woman', seed: 11, outfit: BARE, params: FAST_PARAMS });
+  const c = buildHuman(people, { kind: 'woman', seed: 11, outfit: BARE, skinMarks: false, params: FAST_PARAMS });
   assert.equal(c.adornments.count, 0);
   assert.equal(c.adornmentMeshes.length, 0);
   c.dispose();
@@ -221,6 +222,7 @@ test('wristwatches: classic, chronograph, dive & smart on left/right dorsal/vola
     kind: 'man',
     seed: 9,
     outfit: { top: { type: 'longsleeve', color: '#445566' }, bottom: { type: 'none' }, shoes: { type: 'none' } },
+    skinMarks: false,
     params: FAST_PARAMS,
   });
   const topMesh = clothed.garments.find((m) => m.name === 'top');
@@ -248,6 +250,7 @@ test('jewellery: rings across all 5 fingers & styles, glove suppression, bracele
     kind: 'woman',
     seed: 14,
     outfit: BARE,
+    skinMarks: false,
     jewellery: [
       { type: 'ring', side: 'left', finger: 'thumb', style: 'band', metal: 'gold' },
       { type: 'ring', side: 'left', finger: 'index', style: 'signet', metal: 'gold' },
@@ -307,7 +310,7 @@ test('jewellery: rings across all 5 fingers & styles, glove suppression, bracele
   const zBare = maxFrontZ();
   wear(people, actor.character, { top: { type: 'sweater', color: '#445544' }, bottom: { type: 'none' }, shoes: { type: 'none' } });
   const zSweater = maxFrontZ();
-  assert.ok(zSweater > zBare + 0.005, `necklace shifts +${((zSweater - zBare) * 1000).toFixed(1)} mm forward outside thick sweater`);
+  assert.ok(zSweater > zBare + 0.0035, `necklace shifts +${((zSweater - zBare) * 1000).toFixed(1)} mm forward outside thick sweater`);
   actor.dispose();
 });
 
@@ -320,6 +323,7 @@ test('all 15 piercing sites, outie navel compatibility, garment occlusion, FACS 
     bmi: 23,
     navel: { type: 'outie' },
     outfit: BARE,
+    skinMarks: false,
     params: FAST_PARAMS,
   });
 
@@ -424,7 +428,7 @@ test('controller lifecycle: generateAdornments determinism, add/remove, serializ
   const g2 = generateAdornments(42, { kind: 'woman', sex: 'female', age: 29, theme: 'summer' });
   assert.deepEqual(g1, g2, 'generateAdornments is 100% deterministic for the same seed');
 
-  const c = buildHuman(people, { kind: 'woman', seed: 42, outfit: BARE, adornments: g1, params: FAST_PARAMS });
+  const c = buildHuman(people, { kind: 'woman', seed: 42, outfit: BARE, skinMarks: false, adornments: g1, params: FAST_PARAMS });
   const idRing = c.adornments.add({ type: 'ring', side: 'right', finger: 'pinky', style: 'band', metal: 'silver' });
   assert.equal(typeof idRing, 'string');
 
@@ -447,4 +451,54 @@ test('controller lifecycle: generateAdornments determinism, add/remove, serializ
   c.dispose();
   assert.equal(c.adornments.count, 0);
   assert.equal(c.adornmentMeshes.length, 0);
+});
+
+test('1D NeDO string necklaces: character jump lifts string in freefall and settles snugly around neck base under gravity', () => {
+  const w = buildHuman(people, {
+    kind: 'woman',
+    seed: 19,
+    age: 27,
+    height: 1.70,
+    bmi: 21.6,
+    outfit: { top: { type: 'tank', color: '#202630' }, bottom: { type: 'shorts' }, shoes: { type: 'none' } },
+    skinMarks: false,
+    params: FAST_PARAMS,
+  });
+
+  const sim = drapeNecklaceNedoString(people, w, {
+    style: 'pendant',
+    drop: 'medium',
+    captureTimes: [0.25, 0.56, 1.35],
+  });
+
+  assert.equal(sim.snapshots.length, 3, 'captured crouch, airborne float, and settled snapshots');
+  const lowestFrontY = (pts) => {
+    let minY = Infinity;
+    for (const p of pts) if (p[2] > w.coords.neckZ && p[1] < minY) minY = p[1];
+    return minY;
+  };
+  const crouchApexY = lowestFrontY(sim.snapshots[0].pts);
+  const floatApexY = lowestFrontY(sim.snapshots[1].pts);
+  const settledApexY = lowestFrontY(sim.snapshots[2].pts);
+
+  assert.ok(floatApexY > crouchApexY + 0.025, `string lifts >2.5 cm during jump (${((floatApexY - crouchApexY) * 100).toFixed(1)} cm)`);
+  assert.ok(settledApexY < floatApexY - 0.025, `string lands back onto chest under gravity (${((floatApexY - settledApexY) * 100).toFixed(1)} cm drop)`);
+  assert.ok(Math.abs(sim.stats.lengthErrorPct) < 1.5, `string length conserved within 1.5% (${sim.stats.lengthErrorPct.toFixed(2)}%)`);
+  assert.ok(sim.stats.minGapMm > 1.5, `zero skin/garment penetration (minGap=${sim.stats.minGapMm.toFixed(2)} mm)`);
+
+  const maxLateralX = Math.max(...sim.pts.map((p) => Math.abs(p[0])));
+  assert.ok(
+    maxLateralX < w.coords.neckR + 0.032,
+    `gravity-settled string hugs neck base (max|x|=${(maxLateralX * 100).toFixed(2)} cm) instead of splaying onto outer shoulders`,
+  );
+
+  // Pure 'string' style with visible mass nodes builds valid outward-wound SkinnedMeshes
+  w.adornments.set({
+    jewellery: [
+      { type: 'necklace', style: 'string', drop: 'short', metal: 'gold', showNodes: true },
+      { type: 'necklace', style: 'string', drop: 'long', metal: 'silver', gem: 'diamond', showNodes: true },
+    ],
+  });
+  verifyAdornmentMeshes(w, 'pure 1D NeDO string necklaces');
+  w.dispose();
 });

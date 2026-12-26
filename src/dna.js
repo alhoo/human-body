@@ -7,6 +7,7 @@
 import { BODY_AXES, decodeBody, sampleDNA as sampleGenes } from './vendor/population.js';
 import { clamp, rng } from './vendor/geometry.js';
 import { decodeBellyButton } from './bellyButton.js';
+import { decodeAxillaHair } from './axillaHair.js';
 
 export const DNA_VERSION = 2;
 export const V1_DIMENSIONS = 22;
@@ -73,9 +74,10 @@ export const bodyFat = (sex, height, waist) => clamp(((sex === 'female' ? 76 : 6
 const ADULTS = ['man', 'woman', 'senior'];
 /**
  * DNA -> person. `shape` is null for children, robots and anyone under 18: this model is built from adults only, so they keep their own bodies.
- * `age`, `height` (m) and `bmi` override what the genes say, for editors.
+ * `age`, `height` (m) and `bmi` override what the genes say, for editors. `muscleTone` (0 to 1.5, men only) lets the muscles show through
+ * the skin, see muscleTone.js; `bodyFat` (share) replaces the estimate from height and waist, which reads strong, lean people as fatter.
  */
-export function decodePerson(model, dna, { kind, sex: sexOverride, age, height, bmi, fatPads = null, navel = null } = {}) {
+export function decodePerson(model, dna, { kind, sex: sexOverride, age, height, bmi, fatPads = null, navel = null, axillaHair = null, muscleTone = 0, bodyFat: statedFat = null } = {}) {
   const version = dna.length === V1_DIMENSIONS ? 1 : 2;
   dna = upgradeDNA(dna).map((x) => clamp(x, -6, 6));
   const old = decodeBody(dna, kind, sexOverride);
@@ -89,7 +91,7 @@ export function decodePerson(model, dna, { kind, sex: sexOverride, age, height, 
   height ??= table.height;
   bmi ??= table.bmi;
   const person = { version, kind: old.kind, sex, age, height, bmi, tone, region: japan ? 'japan' : 'us',
-    pending: Object.fromEntries(PENDING_AXES.map((k) => [k, gene(k)])), shape: null, navel: null };
+    pending: Object.fromEntries(PENDING_AXES.map((k) => [k, gene(k)])), shape: null, navel: null, axillaHair: null };
   if (!adult) return person;
   const axes = Object.fromEntries(model.axes.map((k) => [k, gene(k)]));
   if (japan) axes.leg = clamp(axes.leg + model.sexes[sex].asianLeg, -LIMIT, LIMIT);
@@ -99,9 +101,10 @@ export function decodePerson(model, dna, { kind, sex: sexOverride, age, height, 
   const skew = Array.from({ length: model.skew }, () => amount * clamp(r.normal(), -2.5, 2.5));
   const tape = tapeMeasure(model, sex, person, axes);
   const extraCc = fatPads ? ((sex === 'female' ? 2 * (fatPads.breastCc ?? 0) : 0) + 2 * (fatPads.gluteCc ?? 0) + 2 * (fatPads.thighCc ?? 0) + (fatPads.bellyCc ?? 0)) : 0;
-  const weight = bmi * height * height + (extraCc / 1000) * 0.95, fat = bodyFat(sex, height, tape.waist_girth_iliac);
-  Object.assign(person, { weight, fat, fatPads, leanIndex: (weight * (1 - fat)) / height ** 2, axes, tape, shape: shapeCoefficients(model, sex, person, axes, skew) });
+  const weight = bmi * height * height + (extraCc / 1000) * 0.95, fat = statedFat ?? bodyFat(sex, height, tape.waist_girth_iliac);
+  Object.assign(person, { weight, fat, fatPads, muscleTone: sex === 'male' ? clamp(muscleTone, 0, 1.5) : 0, leanIndex: (weight * (1 - fat)) / height ** 2, axes, tape, shape: shapeCoefficients(model, sex, person, axes, skew) });
   person.navel = decodeBellyButton(person, dna, navel);
+  person.axillaHair = decodeAxillaHair(person, dna, axillaHair);
   return person;
 }
 

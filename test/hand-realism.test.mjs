@@ -1,4 +1,4 @@
-// node --test experiments/human-body/hand-realism.test.mjs
+// node --test test/hand-realism.test.mjs
 // Quantitative verification of realistic hand anatomy sculpting, physiological dorsal/palmar skin
 // color & roughness calibration, C-infinity GLSL hand creases/micro-skin shader, closed solid 3D
 // curved keratin fingernails across diverse DNA/sex/age/BMI, disposal, and dance scene compatibility.

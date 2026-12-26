@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The look &amp; the shy beat</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+  <style>
+    .stage-list { display: grid; gap: 6px; margin-top: 10px; }
+    .stage-list button {
+      display: grid;
+      grid-template-columns: 20px 1fr auto;
+      align-items: center;
+      gap: 8px;
+      text-align: left;
+      min-height: 34px;
+      padding: 4px 10px;
+      font-size: 13px;
+      white-space: normal;
+    }
+    .stage-list button .idx { color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+    .stage-list button .t { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .stage-list button[aria-pressed="true"] .idx,
+    .stage-list button[aria-pressed="true"] .t { color: var(--accent-ink); opacity: 0.9; }
+    .manual-sliders[hidden] { display: none; }
+    .switch.three { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .switch.three button { border-radius: 0; border-left: 0; padding: 0 8px; font-size: 13px; }
+    .switch.three button:first-child { border-left: 1px solid var(--line); border-radius: 6px 0 0 6px; }
+    .switch.three button:last-child { border-radius: 0 6px 6px 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="3D character performing the look and the shy beat">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <div id="hud" class="hud-pill" aria-live="off">Mode: <strong>Look</strong> · Head: <strong>0°</strong> · Blush: <strong>0%</strong></div>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="face">Face</button>
+        <button type="button" data-focus="bust">Bust &amp; Shoulders</button>
+        <button type="button" data-focus="threequarter">Three-Quarter</button>
+        <button type="button" data-focus="full">Full Body</button>
+      </div>
+    </section>
+    <aside>
+      <h1>The look &amp; the shy beat</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="random">Other person</button>
+      </div>
+
+      <div class="pick">
+        <label for="tone">Skin tone</label>
+        <select id="tone"></select>
+      </div>
+
+      <h2>The Look</h2>
+      <div class="switch three" role="group" aria-label="Performance mode">
+        <button type="button" id="mode-idle" aria-pressed="false">Soft-focus</button>
+        <button type="button" id="mode-look" aria-pressed="true">Look</button>
+        <button type="button" id="mode-beat" aria-pressed="false">Shy Beat</button>
+      </div>
+
+      <div class="pick">
+        <label for="target-mode">Tracking target</label>
+        <select id="target-mode">
+          <option value="camera">Camera (orbit around)</option>
+          <option value="pointer">Pointer (move mouse)</option>
+          <option value="manual">Manual sliders</option>
+        </select>
+      </div>
+
+      <div id="manual-sliders" class="manual-sliders" hidden>
+        <div class="gene">
+          <label for="viewer-x">Viewer X (left / right)</label>
+          <input type="range" id="viewer-x" min="-1.6" max="1.6" step="0.02" value="0">
+          <output id="viewer-x-out" for="viewer-x">0.00 m</output>
+        </div>
+        <div class="gene">
+          <label for="viewer-y">Viewer Y (down / up)</label>
+          <input type="range" id="viewer-y" min="0.8" max="2.1" step="0.02" value="1.55">
+          <output id="viewer-y-out" for="viewer-y">1.55 m</output>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button type="button" id="notice">Notice again</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:14px">
+          <input type="checkbox" id="face-channels" checked> Face channels (FACS)
+        </label>
+      </div>
+
+      <h2>The Shy Beat</h2>
+      <div class="row">
+        <button type="button" id="play-beat">Play Shy Beat</button>
+        <button type="button" id="pause-beat">Pause</button>
+        <button type="button" id="reset">Reset Neutral</button>
+      </div>
+      <div class="row" style="margin-top:8px;align-items:center">
+        <div class="switch" role="group" aria-label="Look away side">
+          <button type="button" id="side-right" aria-pressed="true">Look away right</button>
+          <button type="button" id="side-left" aria-pressed="false">Look away left</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:14px">
+          <input type="checkbox" id="loop-beat"> Loop
+        </label>
+      </div>
+
+      <div class="gene" style="margin-top:8px">
+        <label for="timeline">Timeline scrub</label>
+        <input type="range" id="timeline" min="0" max="7.6" step="0.01" value="0">
+        <output id="timeline-out" for="timeline">0.00 s</output>
+      </div>
+
+      <div id="stages" class="stage-list" role="group" aria-label="Shy beat stages"></div>
+
+      <p class="note">Disable <strong>Face channels (FACS)</strong> to preview the head, eyes, shoulders, and torso posture fallback when a rig has no face bones.</p>
+    </aside>
+  </main>
+  <script type="module" src="shyPage.js"></script>
+</body>
+</html>

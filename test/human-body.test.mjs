@@ -1,4 +1,4 @@
-// node --test experiments/human-body/human-body.test.mjs
+// node --test test/human-body.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

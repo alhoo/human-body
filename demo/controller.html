@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movement Lab</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    textarea#source { min-height: 230px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; overflow-wrap: normal; }
+    #result { margin: 12px 0 0; white-space: pre-wrap; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    #result[data-failed="true"] { color: #c2410c; }
+    #missing { margin: 0; padding-left: 18px; }
+    #timeline td:first-child { width: 58px; text-align: left; color: var(--muted); }
+    #timeline td:last-child { text-align: left; }
+    #timeline tr[data-now="true"] td { color: var(--accent); }
+  </style>
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="A generated person performing a movement program">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body…</p>
+      <div class="views" role="group" aria-label="Camera">
+        <button type="button" data-view="front">Front</button>
+        <button type="button" data-view="side">Side</button>
+        <button type="button" data-view="three">Three-quarter</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Movement Lab</h1>
+      <p class="note">Early stage. The body moves into positions and holds them: it steps there, puts its weight over what carries it and keeps what touches the floor on it. Walking, grasping, jumps and strikes are not built yet, and the blocks are not felt. The orange mark is the balance point.</p>
+      <div class="pick">
+        <label for="example">Example from the language document</label>
+        <select id="example"></select>
+      </div>
+      <div class="pick">
+        <label for="source">Program</label>
+        <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </div>
+      <div class="row">
+        <button type="button" id="play" disabled>Play (⌘/Ctrl + Enter)</button>
+        <button type="button" id="stop" disabled>Stand</button>
+        <button type="button" id="loop" aria-pressed="false">Loop</button>
+        <button type="button" id="sex" disabled>Switch body</button>
+      </div>
+      <div class="gene">
+        <label for="speed">Speed</label>
+        <input type="range" id="speed" min="0.1" max="2" step="0.1" value="1">
+        <output id="speed-out" for="speed">1.0×</output>
+      </div>
+      <pre id="result" role="status"></pre>
+      <dl id="facts"></dl>
+      <h2>Not performed yet</h2>
+      <ul id="missing"><li>nothing</li></ul>
+      <h2>Timeline</h2>
+      <table id="timeline"><tbody></tbody></table>
+    </aside>
+  </main>
+  <script type="module" src="controllerPage.js"></script>
+</body>
+</html>

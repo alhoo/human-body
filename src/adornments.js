@@ -22,6 +22,25 @@ import { skinned } from './vendor/meshUtils.js';
 import { clamp, rng, smoothstep } from './vendor/geometry.js';
 import { computeInnerCavityMask } from './damage.js';
 import { measureHands } from './handLook.js';
+import {
+  buildNeckChestCollider,
+  createNecklaceStringSim,
+  drapeNecklaceNedoString,
+  getNedoStringNetwork,
+  jumpTrajectoryAt,
+  resolveNecklaceLength,
+  setNedoStringNetwork,
+} from './necklaceString.js';
+
+export {
+  buildNeckChestCollider,
+  createNecklaceStringSim,
+  drapeNecklaceNedoString,
+  getNedoStringNetwork,
+  jumpTrajectoryAt,
+  resolveNecklaceLength,
+  setNedoStringNetwork,
+};
 
 const TAU = Math.PI * 2;
 const DEG = Math.PI / 180;
@@ -1445,22 +1464,67 @@ function measureAnkleSection(people, character, side) {
 
 /**
  * Measure closed 3D necklace / choker / pearl drape loop clearing skin, clavicles, sternum & garments.
+ * Uses 1D NeDO string physics + vertical character jump & gravitational settling for hanging necklaces.
  */
 function measureNecklacePath(people, character, {
   style = 'chain',
   drop = 'medium',
+  length = null,
   clearance = 0.0018,
+  jump = true,
+  solver = 'auto',
+  collider = null,
+  customPts = null,
 } = {}) {
+  if (style !== 'choker') {
+    if (Array.isArray(customPts) && customPts.length >= 8) {
+      const col = collider ?? buildNeckChestCollider(people, character);
+      const { rig } = people;
+      const neckZ = character.coords.neckZ;
+      const qOut = new Float64Array(7);
+      const normals = customPts.map((p) => {
+        if (col.queryLocal(p[0], p[1], p[2], qOut)) return [qOut[3], qOut[4], qOut[5]];
+        return norm3([p[0], 0.15, p[2] - neckZ]);
+      });
+      let apexIdx = 0, low = Infinity;
+      for (let i = 0; i < customPts.length; i++) {
+        if (customPts[i][2] < neckZ) continue;
+        const sc = customPts[i][1] + Math.abs(customPts[i][0]) * 0.18;
+        if (sc < low) { low = sc; apexIdx = i; }
+      }
+      const weightAt = (p) => skinWeightsOfVertex(rig, col.nearestNeckSkinVertex(p[0], p[1], p[2]));
+      const apexPt = customPts[apexIdx];
+      const apexAnchorV = col.nearestNeckSkinVertex(apexPt[0], apexPt[1], apexPt[2]);
+      return {
+        pts: customPts,
+        normals,
+        weightAt,
+        apexPt,
+        apexNormal: normals[apexIdx],
+        apexWeights: skinWeightsOfVertex(rig, apexAnchorV),
+        apexAnchorV,
+      };
+    }
+    return drapeNecklaceNedoString(people, character, {
+      style,
+      drop,
+      length,
+      clearance,
+      jump,
+      solver,
+      collider,
+    });
+  }
+
   const { coords: c, rest, host } = character;
   const { rig, paint } = people;
   const s = c.s;
   const neckZ = c.neckZ;
   const P = rest.positions;
 
-  // Pre-filter neck, shoulder & upper-chest vertices once (~1,100 verts instead of 32,520 x 48)
-  const yMinChest = c.collarY - 0.24 * s;
+  const yMinChest = c.collarY - 0.10 * s;
   const yMaxNeck = host.landmarks.chinY + 0.025 * s;
-  const xMaxNeck = 0.22 * s;
+  const xMaxNeck = 0.16 * s;
   const neckSkinVerts = [];
   const neckSkinCoords = [];
   for (let v = 0; v < rig.vertices; v++) {
@@ -1469,19 +1533,6 @@ function measureNecklacePath(people, character, {
     if (y < yMinChest || y > yMaxNeck || Math.abs(x) > xMaxNeck) continue;
     neckSkinVerts.push(v);
     neckSkinCoords.push(x, y, z);
-  }
-  const surfaces = [new Float32Array(neckSkinCoords)];
-  for (const m of character.garments ?? []) {
-    if (!m.visible || (m.name !== 'top' && m.name !== 'inner')) continue;
-    const pos = m.geometry?.getAttribute('position');
-    if (!pos) continue;
-    const arr = pos.array, sub = [];
-    for (let q = 0; q < arr.length; q += 3) {
-      if (arr[q + 1] >= yMinChest && arr[q + 1] <= yMaxNeck && Math.abs(arr[q]) <= xMaxNeck) {
-        sub.push(arr[q], arr[q + 1], arr[q + 2]);
-      }
-    }
-    if (sub.length) surfaces.push(new Float32Array(sub));
   }
 
   const nearestNeckSkinVertex = (x, y, z) => {
@@ -1499,120 +1550,32 @@ function measureNecklacePath(people, character, {
   const N = 48;
   const pts = [];
   const normals = [];
-
-  if (style === 'choker') {
-    const yBase = host.landmarks.chinY - 0.105 * host.landmarks.H;
-    const rawR = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const th = (TAU * i) / N; // 0 = +Z front, PI/2 = +X left, PI = -Z nape
-      const yTh = yBase - 0.004 * s * Math.cos(th);
-      let bestR = c.neckR * 0.88;
-      for (let k = 0; k < neckSkinVerts.length; k++) {
-        const y = neckSkinCoords[k * 3 + 1];
-        if (Math.abs(y - yTh) > 0.008 * s) continue;
-        const dx = neckSkinCoords[k * 3], dz = neckSkinCoords[k * 3 + 2] - neckZ;
-        const r = Math.hypot(dx, dz);
-        if (r > c.neckR * 1.42) continue;
-        let dTh = Math.atan2(dx, dz) - th;
-        while (dTh > Math.PI) dTh -= TAU;
-        while (dTh < -Math.PI) dTh += TAU;
-        if (Math.abs(dTh) < 0.24 && r > bestR) bestR = r;
-      }
-      rawR[i] = bestR + clearance;
+  const yBase = host.landmarks.chinY - 0.105 * host.landmarks.H;
+  const rawR = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const th = (TAU * i) / N;
+    const yTh = yBase - 0.004 * s * Math.cos(th);
+    let bestR = c.neckR * 0.88;
+    for (let k = 0; k < neckSkinVerts.length; k++) {
+      const y = neckSkinCoords[k * 3 + 1];
+      if (Math.abs(y - yTh) > 0.008 * s) continue;
+      const dx = neckSkinCoords[k * 3], dz = neckSkinCoords[k * 3 + 2] - neckZ;
+      const r = Math.hypot(dx, dz);
+      if (r > c.neckR * 1.42) continue;
+      let dTh = Math.atan2(dx, dz) - th;
+      while (dTh > Math.PI) dTh -= TAU;
+      while (dTh < -Math.PI) dTh += TAU;
+      if (Math.abs(dTh) < 0.24 && r > bestR) bestR = r;
     }
-    const smR = smoothPeriodic(rawR, 4);
-    for (let i = 0; i < N; i++) {
-      const th = (TAU * i) / N;
-      const yTh = yBase - 0.004 * s * Math.cos(th);
-      const r = smR[i];
-      pts.push([Math.sin(th) * r, yTh, neckZ + Math.cos(th) * r]);
-      normals.push([Math.sin(th), 0, Math.cos(th)]);
-    }
-  } else {
-    const dropMeters = (typeof drop === 'number'
-      ? drop
-      : ({ short: 0.046, medium: 0.082, long: 0.122 }[drop] ?? 0.082)) * s;
-    const yBack = c.collarY + 0.014 * s;
-    const isPendant = style === 'pendant';
-
-    // Plan view oval (x(th), yTarget(th), z(th)) draped from nape -> lateral neck/clavicle -> front sternum
-    const rawPts = [];
-    for (let i = 0; i < N; i++) {
-      // th in [-PI, PI), 0 = front sternum midline
-      const th = ((TAU * i) / N + Math.PI) % TAU - Math.PI;
-      const ath = Math.abs(th);
-      const lateralW = (c.neckR + 0.012 * s) * (1 + 0.08 * Math.sin(ath));
-      const x = Math.sin(th) * lateralW * (isPendant && ath < 1.2 ? mix(0.84, 1.0, ath / 1.2) : 1.0);
-
-      if (ath >= Math.PI * 0.48) {
-        // Back half around neck base & trapezius crest
-        const backU = (ath - Math.PI * 0.48) / (Math.PI * 0.52);
-        const yWant = mix(c.collarY + 0.004 * s, yBack, backU);
-        let bestR = c.neckR + 0.004 * s;
-        for (const S of surfaces) {
-          for (let q = 0; q < S.length; q += 3) {
-            if (Math.abs(S[q + 1] - yWant) > 0.012 * s) continue;
-            const dx = S[q], dz = S[q + 2] - neckZ;
-            const r = Math.hypot(dx, dz);
-            if (r > 0.125 * s) continue;
-            let dTh = Math.atan2(dx, dz) - th;
-            while (dTh > Math.PI) dTh -= TAU;
-            while (dTh < -Math.PI) dTh += TAU;
-            if (Math.abs(dTh) < 0.25 && r > bestR) bestR = r;
-          }
-        }
-        const r = bestR + clearance;
-        // Also ensure y clears trapezius shoulder ridge at lateral neck
-        let maxY = yWant;
-        if (ath < Math.PI * 0.68) {
-          const px = Math.sin(th) * r, pz = neckZ + Math.cos(th) * r;
-          for (const S of surfaces) {
-            for (let q = 0; q < S.length; q += 3) {
-              if (Math.abs(S[q] - px) < 0.014 * s && Math.abs(S[q + 2] - pz) < 0.016 * s && S[q + 1] < yBack + 0.03 * s) {
-                if (S[q + 1] + clearance > maxY) maxY = S[q + 1] + clearance;
-              }
-            }
-          }
-        }
-        rawPts.push([Math.sin(th) * r, maxY, neckZ + Math.cos(th) * r]);
-      } else {
-        // Front chest catenary (smooth U-curve or tensioned V-catenary for pendant)
-        const uFront = ath / (Math.PI * 0.48); // 0 at front sternum, 1 at lateral clavicle
-        const sagShape = isPendant ? (1 - (uFront ** 1.18)) : Math.cos(uFront * Math.PI * 0.5);
-        const y = (c.collarY + 0.004 * s) - dropMeters * sagShape;
-
-        // Query outermost anterior Z of skin & active shirt/sweater at (x, y)
-        let bestZ = neckZ + c.neckR * 0.7;
-        for (const S of surfaces) {
-          for (let q = 0; q < S.length; q += 3) {
-            if (S[q + 2] < neckZ - 0.01) continue;
-            if (Math.abs(S[q] - x) < 0.016 * s && Math.abs(S[q + 1] - y) < 0.015 * s) {
-              if (S[q + 2] > bestZ) bestZ = S[q + 2];
-            }
-          }
-        }
-        rawPts.push([x, y, bestZ + clearance]);
-      }
-    }
-
-    // Smooth 3D loop while strictly preserving anterior/radial skin & garment clearance
-    for (let pass = 0; pass < 3; pass++) {
-      const prev = rawPts.map((p) => [...p]);
-      for (let i = 0; i < N; i++) {
-        const p0 = prev[(i - 1 + N) % N], p1 = prev[i], p2 = prev[(i + 1) % N];
-        const keepV = isPendant && i === 0 ? 0.80 : 0.52;
-        const sideW = 0.5 * (1 - keepV);
-        rawPts[i][0] = sideW * p0[0] + keepV * p1[0] + sideW * p2[0];
-        rawPts[i][1] = sideW * p0[1] + keepV * p1[1] + sideW * p2[1];
-        rawPts[i][2] = Math.max(p1[2] - 0.0004, sideW * p0[2] + keepV * p1[2] + sideW * p2[2]);
-      }
-    }
-
-    for (let i = 0; i < N; i++) {
-      pts.push(rawPts[i]);
-      const dx = rawPts[i][0], dz = rawPts[i][2] - neckZ;
-      normals.push(norm3([dx, 0.15, dz]));
-    }
+    rawR[i] = bestR + clearance;
+  }
+  const smR = smoothPeriodic(rawR, 4);
+  for (let i = 0; i < N; i++) {
+    const th = (TAU * i) / N;
+    const yTh = yBase - 0.004 * s * Math.cos(th);
+    const r = smR[i];
+    pts.push([Math.sin(th) * r, yTh, neckZ + Math.cos(th) * r]);
+    normals.push([Math.sin(th), 0, Math.cos(th)]);
   }
 
   const weightAt = (p) => skinWeightsOfVertex(rig, nearestNeckSkinVertex(p[0], p[1], p[2]));
@@ -2022,15 +1985,59 @@ function buildNecklace(layers, people, character, spec) {
   const style = spec.style ?? 'pendant';
   const metal = resolveMetal(spec.metal);
   const gem = resolveGem(spec.gem ?? (style === 'pearls' ? 'pearl' : 'diamond'));
-  const clearance = style === 'pearls' ? 0.0040 : style === 'choker' ? 0.0015 : 0.0019;
-  const path = measureNecklacePath(people, character, { style, drop: spec.drop ?? 'medium', clearance });
+  const clearance = style === 'pearls' ? 0.0038 : style === 'choker' ? 0.0015 : 0.0019;
+  if (style !== 'choker') {
+    layers.neckCollider ??= buildNeckChestCollider(people, character);
+  }
+  const path = measureNecklacePath(people, character, {
+    style,
+    drop: spec.drop ?? 'medium',
+    length: spec.length ?? null,
+    clearance,
+    jump: spec.jump !== false,
+    solver: spec.solver ?? 'auto',
+    collider: layers.neckCollider ?? null,
+    customPts: spec.pts ?? null,
+  });
   const s = character.coords.s;
 
   const vStartM = layers.metal.count;
   const vStartG = layers.gem.count;
   const vStartS = layers.strap.count;
 
-  if (style === 'choker') {
+  if (style === 'string' || style === 'cord') {
+    // Pure 1D NeDO string tube (+ optional discrete mass-node beads for physical string inspection)
+    const useCord = Boolean(spec.stringColor);
+    const builder = useCord ? layers.strap : layers.metal;
+    const col = useCord ? parseLinearColor(spec.stringColor, metal.color) : metal.color;
+    const rTube = (spec.radius ?? 0.00095) * s;
+    addTube(builder, path.pts, {
+      rN: rTube,
+      rB: rTube,
+      radialSegs: 10,
+      closed: true,
+      color: col,
+      weights: (p) => path.weightAt(p),
+      normalsHint: path.normals,
+    });
+    if (spec.showNodes) {
+      const stride = Math.max(1, spec.nodeStride ?? 2);
+      for (let i = 0; i < path.pts.length; i += stride) {
+        const p = path.pts[i];
+        const isApex = i === 0;
+        addSphere(
+          isApex && spec.gem ? layers.gem : layers.metal,
+          p,
+          rTube * (isApex ? 2.3 : 1.65),
+          10,
+          8,
+          isApex && spec.gem ? gem.color : metal.color,
+          path.weightAt(p),
+          path.normals[i],
+        );
+      }
+    }
+  } else if (style === 'choker') {
     const useVelvet = Boolean(spec.bandColor);
     const bandBuilder = useVelvet ? layers.strap : layers.metal;
     const bandCol = useVelvet ? parseLinearColor(spec.bandColor, [0.07, 0.07, 0.09]) : metal.color;

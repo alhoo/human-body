@@ -11,18 +11,18 @@ const PAGES = +(process.env.PAGES || 3);
 // 0.25x - 0.35x slow-motion zoomed shots
 const SLOWMO_SHOTS = [
   {
-    name: 'SlowMo 1 (0.30x): 3/4 Front Bust (+260cc), Cleavage, Toned Tummy & Hair Shimmy-Bounce',
+    name: 'SlowMo 1 (0.30x): 3/4 Front Bust (+460cc), Cleavage, Toned Tummy & Hair Shimmy-Bounce (White Bikini)',
     from: 1.10,
     to: 2.48,
     speed: 0.30,
-    opts: { dress: 'fitted', only: 'body', cut: 'cor', cam: [-0.62, 1.32, 1.58], target: [0.0, 1.26, 0.03], fov: 28, trackHip: 0.45 },
+    opts: { dress: 'bikini', only: 'body', cut: 'cor', cam: [-0.62, 1.32, 1.58], target: [0.0, 1.26, 0.03], fov: 28, trackHip: 0.45 },
   },
   {
-    name: 'SlowMo 2 (0.30x): 3/4 Rear Glutes (+285cc), Intergluteal Groove & Bare Thighs (+240cc) Hip-Shake',
+    name: 'SlowMo 2 (0.30x): 3/4 Rear Gluteus Maximus (+285cc) Shake & Bare Thighs (+240cc) in White Bikini',
     from: 4.30,
     to: 5.80,
     speed: 0.30,
-    opts: { dress: 'fitted', only: 'body', cut: 'cor', cam: [-0.52, 0.88, -1.26], target: [0.0, 0.85, -0.03], fov: 26, trackHip: 0.50 },
+    opts: { dress: 'bikini', only: 'body', cut: 'cor', cam: [-0.46, 0.90, -1.24], target: [0.0, 0.88, -0.04], fov: 26, trackHip: 0.50 },
   },
   {
     name: 'SlowMo 3 (0.25x): Split Zoom — Sheer Body + Parasagittal Breast/Tummy/Glute Slice Freeze-Rebound',
@@ -50,18 +50,18 @@ const SLOWMO_SHOTS = [
 // Continuous 0.0 -> 15.0 s at 1.0x real-time speed across the zoomed & full-spin camera cuts
 const REALTIME_SHOTS = [
   {
-    name: '1x Realtime 1 (0.00-3.85s): 3/4 Front Bust, Toned Tummy & Hair Shimmy-Bounce',
+    name: '1x Realtime 1 (0.00-3.85s): 3/4 Front Bust (+460cc), Toned Tummy & Hair Shimmy-Bounce (White Bikini)',
     from: 0.00,
     to: 3.85,
     speed: 1.0,
-    opts: { dress: 'fitted', only: 'body', cut: 'cor', cam: [-0.62, 1.32, 1.58], target: [0.0, 1.26, 0.03], fov: 28, trackHip: 0.45 },
+    opts: { dress: 'bikini', only: 'body', cut: 'cor', cam: [-0.62, 1.32, 1.58], target: [0.0, 1.26, 0.03], fov: 28, trackHip: 0.45 },
   },
   {
-    name: '1x Realtime 2 (3.85-6.55s): 3/4 Rear Glutes, Intergluteal Groove & Bare Thighs Hip-Shake',
+    name: '1x Realtime 2 (3.85-6.55s): 3/4 Rear Gluteus Maximus Shake & Bare Thighs in White Bikini',
     from: 3.85,
     to: 6.55,
     speed: 1.0,
-    opts: { dress: 'fitted', only: 'body', cut: 'cor', cam: [-0.52, 0.88, -1.26], target: [0.0, 0.85, -0.03], fov: 26, trackHip: 0.50 },
+    opts: { dress: 'bikini', only: 'body', cut: 'cor', cam: [-0.46, 0.90, -1.24], target: [0.0, 0.88, -0.04], fov: 26, trackHip: 0.50 },
   },
   {
     name: '1x Realtime 3 (6.55-7.85s): Split Zoom — Sheer Body + Parasagittal Slice Freeze-Rebound',
@@ -94,7 +94,7 @@ console.log(`Launching ${PAGES} Metal-GPU Chrome tabs and loading 100fps scene/t
 const openTab = async (idx) => {
   const p = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   p.on('pageerror', (e) => console.error(`[tab ${idx}] pageerror:`, e.message));
-  await p.goto('http://localhost:8833/experiments/human-body/dance/index.html?ratio=1&t=0');
+  await p.goto(`${process.env.BASE_URL ?? 'http://127.0.0.1:8833'}/demo/dance/index.html?ratio=1&t=0`);
   await p.waitForFunction(() => document.title === 'ready', null, { timeout: 240000 });
   console.log(`  Tab ${idx + 1}/${PAGES} ready`);
   return p;
@@ -102,6 +102,7 @@ const openTab = async (idx) => {
 const tabs = await Promise.all(Array.from({ length: PAGES }, (_, i) => openTab(i)));
 
 async function renderSequence(shots, outFile) {
+  fs.mkdirSync('out', { recursive: true });
   const t0 = Date.now();
   const shotFrames = shots.map((shot) => {
     const count = Math.round(((shot.to - shot.from) / shot.speed) * fps);

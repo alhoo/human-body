@@ -487,7 +487,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
         const pHalf = i / N;
         let a = legsLift[i];
         for (let k = 0; k < 5; k++) { const [ck, sk] = hipTerm(x, k), w = (2 * TAU * (k + 1)) / period, ang = 2 * TAU * (k + 1) * pHalf; a -= (w * w * (ck * Math.cos(ang) + sk * Math.sin(ang))) / G; }
-        r.push((a - (grfAim(pHalf) - 1)) / (pHalf >= down ? 0.055 : 0.095));
+        r.push((a - (grfAim(pHalf) - 1)) / (pHalf >= down ? 0.035 : 0.095));
       }
       x.forEach((a, k) => { if (around[k] !== null && loose[k]) r.push((2 * (a - around[k])) / loose[k]); });
       return r;
@@ -593,12 +593,13 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       });
       const ATb = [new Float64Array(23), new Float64Array(23)], qRow = new Float64Array(23);
       for (let i = 0; i < N; i++) {
-        const phi = PHI[i], nl = nLoad[i];
-        for (let j = 0; j < 23; j++) qRow[j] = (nl + mu[j]) * phi[j];
+        // The feet can only correct the balance while they carry it, so stance counts for more than flight.
+        const phi = PHI[i], nl = nLoad[i], weight = nl > 0 ? 2.5 : 1;
+        for (let j = 0; j < 23; j++) qRow[j] = weight * (nl + mu[j]) * phi[j];
         for (let r = 0; r < 23; r++) {
-          const qr = qRow[r];
-          ATb[0][r] += qr * err[0][i];
-          ATb[1][r] += qr * err[1][i];
+          const qr = qRow[r], qe = weight * qr;
+          ATb[0][r] += qe * err[0][i];
+          ATb[1][r] += qe * err[1][i];
           for (let col = r; col < 23; col++) ATA[r][col] += qr * qRow[col];
         }
       }
@@ -722,8 +723,12 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       let w = solveRun(key);
       const cap = 2.05 * strength, use = w.moment.ankle / cap, quicker = 1 + clamp(0.45 * (use - 0.9), 0, 0.1);
       if (quicker > 1.01) w = solveRun(key, quicker);
+      if (!armedRun) {
+        armedRun = true; clearArms(w);
+        // Arms held further out move the mass, so this first speed is balanced again; otherwise it would keep the arms-in solution.
+        if (armOutRun.L > 0) w = solveRun(key, quicker > 1.01 ? quicker : 1);
+      }
       w.strain = use;
-      if (!armedRun) { armedRun = true; clearArms(w); }
       solvedRun.set(key, w);
       return w;
     }

@@ -2,6 +2,10 @@
 
 Part of the [human body generator plan](../../docs/human-body-generator-plan.md). Phase 0 compared three body models, Phase 1 turned the winner into a generator of women and men, Phase 2 gave them a skeleton that moves, Phase 3 bones, muscles, organs and fat, Phase 4 flesh at the joints and moving hair, and Phase 5 a walk of their own. The result runs in [`experiments/human-body`](../../experiments/human-body/README.md). Nothing here is used by the game. Needs numpy, scipy and pandas; Node with Chrome for one export, and macOS for the photo joints.
 
+<!-- muscle tone -->
+**Muscle relief.** `node --no-warnings tools/export_muscle.mjs` bakes `model/muscle-male.bin` for `src/muscleTone.js`: it fits the male atlas in a lean man, measures how deep the first muscle lies under every skin vertex, and keeps the result in `tools/work`, so a second run takes a second. Delete `tools/work/muscle-depth.json` to fit again. The lines across the abdominal muscles are drawn by hand, as the atlas has none.
+<!-- /muscle tone -->
+
 <!-- phase 5 -->
 # Phase 5: a walk of their own (2026-12-24)
 

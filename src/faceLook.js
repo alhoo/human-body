@@ -9,14 +9,91 @@ import { NOISE_GLSL, skinned } from './vendor/meshUtils.js';
 import { clamp, computeNormals, noise3, rng, smoothstep } from './vendor/geometry.js';
 import { HAIR_STYLES } from './vendor/hair.js';
 import { calmHair } from './vendor/hairline.js';
-import { partLineAt, realisticHairlineField } from './hairLook.js';
+import {
+  evaluateScalpCoverage,
+  partLineAt,
+  realisticHairlineField,
+  resolveHairStyleSpec,
+} from './hairLook.js';
 import { HAND_SKIN_GLSL } from './handLook.js';
 import { BELLY_BUTTON_SKIN_GLSL } from './bellyButton.js';
+import { AXILLA_SKIN_GLSL } from './axillaHair.js';
 import { DAMAGE_SKIN_GLSL, getEmptyDamageTexture } from './damage.js';
 import { SKIN_MARK_GLSL, emptySkinMarksTexture } from './skinMarks.js';
+import { skinChromophoreProfile } from './vendor/skinColor.js';
 
 const gauss = (x, s) => Math.exp(-0.5 * (x / s) ** 2);
 const mix = (a, b, t) => a + (b - a) * t;
+
+const GNM_HEAD_VERTICES = 32520;
+
+// Exact 9 x 58 structured topological perioral & lip manifold on the canonical 32,520-vertex GNM mesh.
+// Each 58-vertex simple closed cycle starts at 12 o'clock (col 0 = upper Cupid's bow midline), walks
+// clockwise through left Cupid's bow peak (col 2), left oral commissure (col 14..15), 6 o'clock lower
+// midline (col 29), right oral commissure (col 43..44), and right Cupid's bow peak (col 56):
+//   - Rings -3..-1 : outer cutaneous philtrum, perioral & mentolabial skin rings
+//   - Ring   0     : exact mucocutaneous vermilion border (cutaneous white-roll crest)
+//   - Ring   1     : outer/mid dry vermilion dome & lower-lip bilobed pillows
+//   - Ring   2     : inner vermilion crest & Klein's wet-dry junction (Red Line)
+//   - Ring   3     : stomion contact free margin & wet mucosal rim
+//   - Ring   4     : inner vestibular mucosa
+//   - Ring   5     : anterior inner oral-cavity (mouth_sock) boundary
+const CANONICAL_LIP_RINGS = [
+  [-3, [23934, 23931, 23940, 23925, 23922, 23921, 23928, 23927, 23941, 20950, 20951, 23953, 23951, 23947, 23948, 24591, 23962, 23960, 23946, 23944, 23938, 23936, 23916, 23913, 23917, 23920, 23912, 23909, 23958, 23955, 30531, 30486, 30489, 30497, 30494, 30490, 30493, 30511, 30513, 30519, 30521, 30533, 30535, 31152, 30523, 30522, 30526, 30528, 27600, 27599, 30516, 30504, 30505, 30498, 30499, 30502, 30515, 30508]],
+  [-2, [23933, 23932, 23939, 23926, 23924, 23923, 23930, 23929, 23942, 20916, 20917, 23954, 23952, 23950, 23949, 24592, 23961, 23959, 23945, 23943, 23937, 23935, 23915, 23914, 23918, 23919, 23911, 23910, 23957, 23956, 30530, 30487, 30488, 30496, 30495, 30491, 30492, 30510, 30512, 30518, 30520, 30532, 30534, 31153, 30524, 30525, 30527, 30529, 27568, 27567, 30517, 30506, 30507, 30500, 30501, 30503, 30514, 30509]],
+  [-1, [26024, 23974, 23977, 23971, 23970, 23969, 23973, 23972, 23978, 20915, 20914, 23984, 23983, 23982, 23981, 24593, 23988, 23987, 23980, 23979, 23976, 23975, 23966, 23965, 23967, 23968, 23964, 23963, 23986, 23985, 30558, 30536, 30537, 30541, 30540, 30538, 30539, 30548, 30549, 30552, 30553, 30559, 30560, 31154, 30554, 30555, 30556, 30557, 27565, 27566, 30551, 30545, 30546, 30542, 30543, 30544, 30550, 30547]],
+  [0, [24018, 24017, 24041, 24038, 24039, 24040, 24025, 24026, 24027, 24024, 24023, 24022, 24021, 24000, 24001, 24594, 24037, 24032, 24031, 24036, 24035, 24034, 24033, 24030, 24029, 24028, 24020, 24019, 24002, 24003, 30574, 30584, 30585, 30593, 30594, 30595, 30598, 30599, 30600, 30601, 30596, 30597, 30602, 31155, 30573, 30572, 30586, 30587, 30588, 30589, 30592, 30591, 30590, 30605, 30604, 30603, 30606, 30583]],
+  [1, [24016, 24015, 24085, 24086, 24114, 24113, 24108, 24107, 24106, 24098, 24097, 24099, 24100, 23998, 23999, 24595, 24134, 24131, 24130, 24132, 24117, 24118, 24120, 24122, 24125, 24126, 24078, 24077, 24004, 24005, 30575, 30642, 30643, 30691, 30690, 30687, 30685, 30683, 30682, 30697, 30695, 30696, 30699, 31156, 30571, 30570, 30665, 30664, 30662, 30663, 30671, 30672, 30673, 30678, 30679, 30651, 30650, 30582]],
+  [2, [24014, 24013, 24083, 24084, 24111, 24112, 24110, 24109, 24105, 24104, 24103, 24102, 24101, 23996, 23997, 24596, 24128, 24129, 24133, 24115, 24116, 24119, 24121, 24123, 24124, 24127, 24080, 24079, 24006, 24007, 30576, 30644, 30645, 30692, 30689, 30688, 30686, 30684, 30681, 30680, 30698, 30694, 30693, 31157, 30569, 30568, 30666, 30667, 30668, 30669, 30670, 30674, 30675, 30677, 30676, 30649, 30648, 30581]],
+  [3, [26027, 24012, 24062, 24059, 24065, 24069, 24072, 24074, 24057, 24053, 24051, 24047, 24045, 23993, 23994, 24597, 24088, 24087, 24089, 24090, 24091, 24092, 24093, 24094, 24095, 24096, 24082, 24081, 24008, 26025, 30577, 30646, 30647, 30661, 30660, 30659, 30658, 30657, 30656, 30655, 30654, 30652, 30653, 31158, 30566, 30565, 30610, 30612, 30616, 30618, 30622, 30639, 30637, 30634, 30630, 30624, 30627, 30580]],
+  [4, [24011, 24010, 24061, 24060, 24066, 24068, 24071, 24075, 24056, 24054, 24050, 24048, 24044, 23992, 23995, 24043, 24042, 24046, 24049, 24052, 24055, 24058, 24076, 24073, 24070, 24067, 24063, 24064, 24009, 26026, 30578, 30629, 30628, 30632, 30635, 30638, 30641, 30623, 30620, 30617, 30614, 30611, 30607, 30608, 30567, 30564, 30609, 30613, 30615, 30619, 30621, 30640, 30636, 30633, 30631, 30625, 30626, 30579]],
+  [5, [25188, 25189, 25206, 25207, 25210, 25212, 25214, 25216, 25204, 25202, 25200, 25198, 25197, 25195, 25194, 25192, 25193, 25196, 25199, 25201, 25203, 25205, 25217, 25215, 25213, 25211, 25208, 25209, 25190, 25191, 31321, 31339, 31338, 31341, 31343, 31345, 31347, 31335, 31333, 31331, 31329, 31326, 31323, 31322, 31324, 31325, 31327, 31328, 31330, 31332, 31334, 31346, 31344, 31342, 31340, 31337, 31336, 31320]],
+];
+
+const LIP_RING_VVERM = {
+  '-3': -1.15,
+  '-2': -0.82,
+  '-1': -0.44,
+  '0': 0.00,
+  '1': 0.34,
+  '2': 0.68,
+  '3': 1.00,
+  '4': 1.28,
+  '5': 1.58,
+};
+
+let _canonicalLipTable = null;
+function getCanonicalLipTable() {
+  if (_canonicalLipTable) return _canonicalLipTable;
+  const ringOf = new Int8Array(GNM_HEAD_VERTICES).fill(-9);
+  const colOf = new Int8Array(GNM_HEAD_VERTICES).fill(-1);
+  const uArch = new Float32Array(58);
+  const archSign = new Float32Array(58);
+  for (let k = 0; k < 58; k++) {
+    if (k <= 14) {
+      uArch[k] = k / 14.5;
+      archSign[k] = smoothstep(14.5, 12.6, k);
+    } else if (k <= 29) {
+      uArch[k] = (29 - k) / 14.5;
+      archSign[k] = -smoothstep(14.5, 16.4, k);
+    } else if (k <= 43) {
+      uArch[k] = -(k - 29) / 14.5;
+      archSign[k] = -smoothstep(43.5, 41.6, k);
+    } else {
+      uArch[k] = -(58 - k) / 14.5;
+      archSign[k] = smoothstep(43.5, 45.4, k);
+    }
+  }
+  for (const [r, verts] of CANONICAL_LIP_RINGS) {
+    for (let k = 0; k < verts.length; k++) {
+      const v = verts[k];
+      ringOf[v] = r;
+      colOf[v] = k;
+    }
+  }
+  _canonicalLipTable = { ringOf, colOf, uArch, archSign };
+  return _canonicalLipTable;
+}
 
 function segDist3(px, py, pz, ax, ay, az, bx, by, bz) {
   const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -230,7 +307,7 @@ export function sculptRealisticFace(positions, rig, joints, paint, params = {}) 
   const seed = params.seed ?? 55;
   const asym = seed % 2 === 0 ? -1 : 1; // +1 for WHO seed 55
 
-  // Identify lip vertices & outer lip boundary ring for crisp vermilion border roll
+  // Identify lip vertices & canonical 9x58 lip manifold for anatomical vermilion sculpting
   const lipsSet = new Set(rig.lips);
   let lipMinX = 9, lipMaxX = -9;
   for (const v of rig.lips) {
@@ -239,8 +316,12 @@ export function sculptRealisticFace(positions, rig, joints, paint, params = {}) 
   }
   const mouthMidX = 0.5 * (lipMinX + lipMaxX);
   const mouthHalfW = Math.max(0.019 * s, 0.5 * (lipMaxX - lipMinX));
+  const lipFullGene = clamp(params.face?.lips ?? 0, -1, 1);
+  const lipAgeThin = smoothstep(44, 82, params.age ?? 34) * 0.20;
+  const lipFullMul = clamp(1.0 + 0.36 * lipFullGene - lipAgeThin, 0.65, 1.40);
 
   const nVerts = positions.length / 3;
+  const lipTable = nVerts === GNM_HEAD_VERTICES ? getCanonicalLipTable() : null;
   const yNeckLo = chinY - 0.135 * s;
   const yTopHi = top[1] + 0.01 * s;
 
@@ -462,61 +543,124 @@ export function sculptRealisticFace(positions, rig, joints, paint, params = {}) 
     }
 
     // -----------------------------------------------------------------------
-    // 6. LIPS, PHILTRUM, VERMILION ROLL & ORAL CORNERS (+ MICRO-EXPRESSION)
+    // 6. LIPS, PHILTRUM, VERMILION ROLL, TUBERCLE, BILOBED PILLOWS & ORAL CORNERS
     // -----------------------------------------------------------------------
-    if (y > chinY + 0.016 * s && y < noseY - 0.002 * s && Math.abs(x - mouthMidX) < 0.036 * s && z > mouthZ - 0.022 * s) {
+    if (y > chinY + 0.014 * s && y < noseY - 0.002 * s && Math.abs(x - mouthMidX) < 0.038 * s && z > mouthZ - 0.024 * s) {
       const mx = x - mouthMidX;
       const amx = Math.abs(mx);
       const mSide = mx >= 0 ? 1 : -1;
       // Follow cylindrical curvature of the maxilla/mandible out to the lateral oral commissures
       const barrelZ = mouthZ - 0.014 * s * Math.min(1.6, (amx / mouthHalfW) ** 2);
-      const outerMouth = smoothstep(barrelZ - 0.0055 * s, barrelZ - 0.0008 * s, z);
+      const outerMouth = smoothstep(barrelZ - 0.0058 * s, barrelZ - 0.0008 * s, z);
 
-      // A. Philtrum central groove & twin philtral columns + Cupid's bow peaks (tracks Cupid's bow -> columella)
-      if (y > mouthY + 0.0055 * s && y < noseY - 0.0035 * s) {
-        const uPhil = clamp((y - (mouthY + 0.0065 * s)) / Math.max(0.008 * s, noseY - 0.004 * s - (mouthY + 0.0065 * s)), 0, 1);
+      // A. Philtrum central dimple & twin philtral columns landing directly onto Cupid's bow peaks
+      if (y > mouthY + 0.0052 * s && y < noseY - 0.0032 * s) {
+        const uPhil = clamp((y - (mouthY + 0.0062 * s)) / Math.max(0.008 * s, noseY - 0.004 * s - (mouthY + 0.0062 * s)), 0, 1);
         const philX = Math.abs(x - mix(mouthMidX, nose[0], uPhil));
-        const envPhil = Math.sin(Math.PI * clamp(uPhil * 0.92 + 0.06, 0, 1)) ** 0.75 * outerMouth;
-        const colX = mix(0.0048, 0.0033, uPhil) * s;
-        const groove = gauss(philX, 0.0020 * s) * envPhil;
+        const envPhil = Math.sin(Math.PI * clamp(uPhil * 0.92 + 0.06, 0, 1)) ** 0.72 * outerMouth;
+        const colX = mix(0.0055, 0.0033, uPhil) * s;
+        const groove = gauss(philX, 0.0021 * s) * envPhil;
         const column = gauss(philX - colX, 0.00155 * s) * envPhil;
-        z += (-0.00155 * groove + 0.00128 * column) * s;
+        z += (-0.00162 * groove + 0.00136 * column) * s;
       }
 
-      // B. Crisp vermilion border ridge ("white roll") along upper Cupid's bow & lower lip edge
-      const lipSpan = clamp(1 - (amx / (mouthHalfW * 1.02)) ** 2, 0, 1);
-      if (lipSpan > 0) {
-        const cupidDip = 0.0011 * s * gauss(amx, 0.0024 * s);
-        const upBorderY = mouthY + (0.0074 * (lipSpan ** 0.45)) * s - cupidDip;
-        const loBorderY = mouthY - (0.0078 * (lipSpan ** 0.55)) * s;
-        const wUpRoll = gauss(y - upBorderY, 0.00095 * s) * (lipSpan ** 0.4) * outerMouth;
-        const wLoRoll = gauss(y - loBorderY, 0.00105 * s) * (lipSpan ** 0.4) * outerMouth;
-        z += (0.00062 * wUpRoll + 0.00052 * wLoRoll) * s;
-        y += (0.00022 * wUpRoll - 0.00018 * wLoRoll) * s;
+      // B. Concave mentolabial sulcus beneath lower lip cushion so lower vermilion rolls cleanly above chin
+      if (y > chinY + 0.015 * s && y < mouthY - 0.006 * s) {
+        const wMento = gauss(amx, 0.0135 * s) * gauss(y - (mouthY - 0.0112 * s), 0.0028 * s) * outerMouth;
+        z -= 0.00062 * s * wMento;
+        y += 0.00014 * s * wMento;
+      }
 
-        // Pillowed fuller feminine lips + tucked parting seam so upper lip overhangs
-        if (lipsSet.has(v)) {
-          const wUpperBody = gauss(y - (mouthY + 0.0034 * s), 0.0024 * s) * (lipSpan ** 0.45) * outerMouth;
-          const wLowerPillow = gauss(y - (mouthY - 0.0040 * s), 0.0025 * s)
-            * gauss(amx - 0.0052 * s, 0.0068 * s) * outerMouth;
-          const wSeam = gauss(y - mouthY, 0.0009 * s) * outerMouth;
-          if (female) {
-            z += (0.00055 * wUpperBody + 0.00095 * wLowerPillow - 0.00055 * wSeam) * s;
-            y += (0.00040 * wUpperBody - 0.00038 * wLowerPillow) * s;
-            x += mSide * 0.00095 * s * smoothstep(0.004 * s, mouthHalfW * 0.92, amx) * (lipSpan ** 0.35) * outerMouth;
-          } else {
-            z += (0.00072 * wLowerPillow - 0.00055 * wSeam) * s;
+      // C. Structured 9x58 topological lip sculpting (Cupid's bow, white roll, median tubercle, bilobed pillows & stomion seal)
+      const lipRing = lipTable ? lipTable.ringOf[v] : -9;
+      if (lipTable && lipRing >= -1 && lipRing <= 4) {
+        const kCol = lipTable.colOf[v];
+        const u = lipTable.uArch[kCol];
+        const au = Math.abs(u);
+        const arch = lipTable.archSign[kCol];
+        const span = Math.max(0, 1 - u * u);
+        const isUp = clamp(0.5 + 0.5 * arch, 0, 1);
+        const isLo = 1 - isUp;
+
+        // 1. Cutaneous white-roll ridge & M-shaped Cupid's bow along exact mucocutaneous border (Ring 0 & Ring -1)
+        const wRollRing = lipRing === 0 ? 1.0 : (lipRing === -1 ? 0.34 : 0.0);
+        if (wRollRing > 0) {
+          const cupidPeak = gauss(au - 0.145, 0.072);
+          const cupidNotch = gauss(u, 0.056);
+          const latSlopeTuck = gauss(au - 0.58, 0.21);
+          const loCornerTuck = gauss(au - 0.80, 0.13);
+
+          // Upper M-arch Cupid's bow peaks, central philtral dip & graceful concave-to-convex lateral wing
+          y += isUp * wRollRing * (0.00054 * cupidPeak - 0.00056 * cupidNotch - 0.00034 * latSlopeTuck + 0.00022 * (span ** 0.45) * lipFullMul) * s;
+          z += isUp * wRollRing * (0.00062 * (span ** 0.40) + 0.00040 * cupidPeak - 0.00018 * cupidNotch) * s;
+
+          // Lower white roll + natural medial taper before oral commissures
+          y += isLo * wRollRing * (-0.00026 * (span ** 0.55) * lipFullMul + 0.00052 * loCornerTuck) * s;
+          z += isLo * wRollRing * (0.00050 * (span ** 0.50) - 0.00030 * loCornerTuck) * s;
+        }
+
+        // 2. Upper vermilion dome, median tubercle (tuberculum), central raphe cleft & M-wave free margin
+        if (isUp > 0.02 && lipRing >= 1 && lipRing <= 3) {
+          const wDomeU = lipRing === 1 ? 0.92 : (lipRing === 2 ? 1.0 : 0.48);
+          const wMarginU = lipRing === 2 ? 0.72 : (lipRing === 3 ? 1.0 : 0.24);
+          const wTubercle = gauss(u, 0.165);
+          const wMidRaphe = gauss(u, 0.036);
+          const wParaArch = gauss(au - 0.34, 0.145);
+          const femGainU = female ? 1.0 : 0.72;
+
+          z += isUp * wDomeU * ((0.00046 + 0.00026 * femGainU) * (span ** 0.46) + 0.00062 * wTubercle - 0.00018 * wMidRaphe) * lipFullMul * s;
+          y += isUp * (wDomeU * 0.00028 * (lipFullMul - 0.85) - wMarginU * 0.00046 * wTubercle * lipFullMul + wMarginU * 0.00032 * wParaArch) * s;
+        }
+
+        // 3. Fuller bilobed lower-lip pillows separated by a subtle median vertical groove
+        if (isLo > 0.02 && lipRing >= 1 && lipRing <= 2) {
+          const wDomeL = lipRing === 1 ? 1.0 : 0.82;
+          const wBilobe = gauss(au - 0.22, 0.235) * (1 - 0.24 * gauss(u, 0.052));
+          const wLoBody = (span ** 0.56) * (1 - 0.35 * smoothstep(0.66, 0.96, au));
+          const femGainL = female ? 1.0 : 0.76;
+
+          z += isLo * wDomeL * ((0.00052 * wLoBody + 0.00068 * wBilobe) * femGainL * lipFullMul) * s;
+          y -= isLo * (lipRing === 1 ? 1.0 : 0.45) * (0.00034 * wBilobe + 0.00016 * wLoBody) * femGainL * lipFullMul * s;
+        }
+
+        // 4. Clean stomion overhang & anti-underbite mucosal seating (tucks lower wet rim behind upper tubercle)
+        if (lipRing >= 3) {
+          const wContact = lipRing === 3 ? 1.0 : 0.78;
+          y -= isLo * wContact * 0.00056 * (span ** 0.42) * s;
+          z -= isLo * wContact * 0.00048 * (span ** 0.38) * s;
+          if (lipRing === 4) z -= isUp * 0.00042 * (span ** 0.40) * s;
+        }
+
+        if (female && lipRing >= 0 && lipRing <= 2) {
+          x += mSide * 0.00088 * s * smoothstep(0.16, 0.90, au) * (span ** 0.35) * outerMouth;
+        }
+      } else {
+        // Analytic fallback for non-canonical vertex counts
+        const lipSpan = clamp(1 - (amx / (mouthHalfW * 1.02)) ** 2, 0, 1);
+        if (lipSpan > 0) {
+          const cupidDip = 0.0011 * s * gauss(amx, 0.0024 * s);
+          const upBorderY = mouthY + (0.0086 * (lipSpan ** 0.45)) * s - cupidDip;
+          const loBorderY = mouthY - (0.0078 * (lipSpan ** 0.55)) * s;
+          const wUpRoll = gauss(y - upBorderY, 0.00095 * s) * (lipSpan ** 0.4) * outerMouth;
+          const wLoRoll = gauss(y - loBorderY, 0.00105 * s) * (lipSpan ** 0.4) * outerMouth;
+          z += (0.00062 * wUpRoll + 0.00052 * wLoRoll) * s;
+          y += (0.00022 * wUpRoll - 0.00018 * wLoRoll) * s;
+          if (lipsSet.has(v)) {
+            const wUpperBody = gauss(y - (mouthY + 0.0038 * s), 0.0024 * s) * (lipSpan ** 0.45) * outerMouth;
+            const wLowerPillow = gauss(y - (mouthY - 0.0042 * s), 0.0025 * s) * gauss(amx - 0.0052 * s, 0.0068 * s) * outerMouth;
+            const wSeam = gauss(y - mouthY, 0.0009 * s) * outerMouth;
+            z += ((female ? 0.00055 : 0.00025) * wUpperBody + (female ? 0.00095 : 0.00072) * wLowerPillow - 0.00055 * wSeam) * lipFullMul * s;
           }
         }
       }
 
-      // C. Defined oral corners (commissures) + subtle asymmetrical half-smile micro-expression
-      const dCorner = Math.hypot((amx - mouthHalfW * 0.96) / (0.0042 * s), (y - mouthY) / (0.0034 * s));
+      // D. Defined oral corners (commissures) + subtle asymmetrical half-smile micro-expression
+      const dCorner = Math.hypot((amx - mouthHalfW * 0.96) / (0.0040 * s), (y - mouthY) / (0.0032 * s));
       const wCorner = Math.exp(-0.5 * dCorner * dCorner) * outerMouth;
-      z -= 0.00185 * s * wCorner;
-      // Lateral commissure pillar/node right outside the corner pocket
+      z -= 0.00192 * s * wCorner;
+      // Lateral commissure modiolus pillar/node right outside the corner pocket
       const wNode = gauss(amx - (mouthHalfW + 0.0036 * s), 0.0026 * s) * gauss(y - mouthY, 0.0042 * s) * outerMouth;
-      z += 0.00045 * s * wNode;
+      z += 0.00048 * s * wNode;
 
       // Asymmetrical corner height & poised micro-expression (+1.45 mm on one side)
       const wCornerZone = smoothstep(0.006 * s, mouthHalfW * 1.15, amx) * gauss(y - mouthY, 0.0095 * s) * outerMouth;
@@ -609,139 +753,796 @@ export const sculptFeminineFace = sculptRealisticFace;
 // Anatomical Roughness Zones + Tight/Wide Dual-Lobe Specular + 3D Cellular Pores
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Realistic Skin Shader: Five-Scale Procedural Relief (Macro Chromophores,
+// Freckles, Veins, Striae & Stubble -> Meso Wrinkles -> Two-Scale Langer-Aligned
+// Voronoi Glyphic Network + Furrow-Seated Raised-Lip Pores -> Cavity AO &
+// Normal-Variance-to-Roughness -> Curvature-Scaled Chromatic SSS + Dual-Lobe
+// Stratum-Corneum/Dermal Specular BRDF)
+// ---------------------------------------------------------------------------
+
+// Exact JS mirrors of NOISE_GLSL (cgHash / cgNoise / cgFbm) for CPU skin evaluation & unit tests.
+const _fract = (x) => x - Math.floor(x);
+const _cgHash = (x, y, z) => {
+  const px = _fract(x * 0.3183099 + 0.1) * 17.0;
+  const py = _fract(y * 0.3183099 + 0.1) * 17.0;
+  const pz = _fract(z * 0.3183099 + 0.1) * 17.0;
+  return _fract(px * py * pz * (px + py + pz));
+};
+const _cgNoise = (x, y, z) => {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  let fx = x - ix, fy = y - iy, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx);
+  fy = fy * fy * (3 - 2 * fy);
+  fz = fz * fz * (3 - 2 * fz);
+  const n000 = _cgHash(ix, iy, iz), n100 = _cgHash(ix + 1, iy, iz);
+  const n010 = _cgHash(ix, iy + 1, iz), n110 = _cgHash(ix + 1, iy + 1, iz);
+  const n001 = _cgHash(ix, iy, iz + 1), n101 = _cgHash(ix + 1, iy, iz + 1);
+  const n011 = _cgHash(ix, iy + 1, iz + 1), n111 = _cgHash(ix + 1, iy + 1, iz + 1);
+  const nx00 = mix(n000, n100, fx), nx10 = mix(n010, n110, fx);
+  const nx01 = mix(n001, n101, fx), nx11 = mix(n011, n111, fx);
+  return mix(mix(nx00, nx10, fy), mix(nx01, nx11, fy), fz);
+};
+const _cgFbm = (x, y, z) => {
+  let s = 0, a = 0.5;
+  for (let i = 0; i < 4; i++) {
+    s += a * _cgNoise(x, y, z);
+    x *= 2.03; y *= 2.03; z *= 2.03;
+    a *= 0.5;
+  }
+  return s;
+};
+const _normVec3 = (x, y, z) => {
+  const l = Math.hypot(x, y, z) || 1;
+  return [x / l, y / l, z / l];
+};
+const _cross3 = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const _dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/**
+ * Pure CPU mirror of `hbLangerDir` in `REALISTIC_SKIN_GLSL`.
+ * Returns an orthonormal tangent triad `{ T, B, N }` aligned with anatomical Langer cleavage lines.
+ */
+function _langerFrame(restP, restN, isHead = false) {
+  const N = _normVec3(restN[0], restN[1], restN[2]);
+  let dir = [1, 0, 0];
+  if (isHead) {
+    const side = restP[0] >= 0 ? 1 : -1;
+    dir = [1.0, 0.28 * side * Math.sin((restP[1] - 1.46) * 26.0), 0.14 * side];
+  } else if (Math.abs(restP[0]) > 0.155 && restP[1] > 0.72) {
+    dir = [0.18 * Math.sign(restP[0] || 1), 1.0, 0.22];
+  } else if (restP[1] < 0.84) {
+    dir = [0.16 * Math.sign(restP[0] || 1), 1.0, 0.18];
+  } else {
+    dir = [1.0, 0.24 * Math.sign(restP[0] || 1) * (restP[2] >= 0 ? 1 : -1), 0.15];
+  }
+  const d = _dot3(dir, N);
+  const T = _normVec3(dir[0] - N[0] * d, dir[1] - N[1] * d, dir[2] - N[2] * d);
+  const B = _normVec3(..._cross3(N, T));
+  return { T, B, N };
+}
+
+function _voronoi3(px, py, pz) {
+  const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+  const fx = px - ix, fy = py - iy, fz = pz - iz;
+  let d1 = 9, d2 = 9, d3 = 9;
+  let h1 = 0, h2 = 0, h3 = 0;
+  let r1x = 0, r1y = 0, r1z = 0;
+  let r2x = 0, r2y = 0, r2z = 0;
+  let r3x = 0, r3y = 0, r3z = 0;
+  for (let oz = -1; oz <= 1; oz++) {
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = ix + ox, cy = iy + oy, cz = iz + oz;
+        const jx = 0.16 + 0.68 * _cgHash(cx, cy, cz);
+        const jy = 0.16 + 0.68 * _cgHash(cx + 17.3, cy + 5.1, cz + 9.7);
+        const jz = 0.16 + 0.68 * _cgHash(cx + 3.9, cy + 23.7, cz + 13.1);
+        const rx = ox + jx - fx, ry = oy + jy - fy, rz = oz + jz - fz;
+        const dist2 = rx * rx + ry * ry + rz * rz;
+        if (dist2 < d1) {
+          d3 = d2; h3 = h2; r3x = r2x; r3y = r2y; r3z = r2z;
+          d2 = d1; h2 = h1; r2x = r1x; r2y = r1y; r2z = r1z;
+          d1 = dist2; h1 = jx; r1x = rx; r1y = ry; r1z = rz;
+        } else if (dist2 < d2) {
+          d3 = d2; h3 = h2; r3x = r2x; r3y = r2y; r3z = r2z;
+          d2 = dist2; h2 = jx; r2x = rx; r2y = ry; r2z = rz;
+        } else if (dist2 < d3) {
+          d3 = dist2; h3 = jx; r3x = rx; r3y = ry; r3z = rz;
+        }
+      }
+    }
+  }
+  const r1 = Math.sqrt(d1), r2 = Math.sqrt(d2), r3 = Math.sqrt(d3);
+  const i1 = 1 / Math.max(r1, 1e-5), i2 = 1 / Math.max(r2, 1e-5), i3 = 1 / Math.max(r3, 1e-5);
+  return {
+    r1, r2, r3, edge: r2 - r1, h1, h2, h3,
+    g1: [-r1x * i1, -r1y * i1, -r1z * i1],
+    g2: [-r2x * i2, -r2y * i2, -r2z * i2],
+    g3: [-r3x * i3, -r3y * i3, -r3z * i3],
+  };
+}
+
+function _dss(a, b, x) {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return (6 * t * (1 - t)) / (b - a);
+}
+
+/**
+ * Pure CPU mirror of the two-scale Langer-aligned domain-warped Voronoi glyphic micro-relief,
+ * furrow-junction raised-lip pores, Nyquist passband, and normal-variance-to-roughness step.
+ */
+export function evalSkinGlyphicAt(restP, {
+  restN = [0, 0, 1],
+  isHead = false,
+  poreSize = 0.65,
+  poreMask = 0.85,
+  age = 0,
+  pixFoot = 0.00015,
+  viewDist = 0.55,
+  baseRoughness = 0.56,
+  seed = 55,
+} = {}) {
+  const skinSeed = ((Math.abs(seed | 0) * 1.6180339) % 97) + 1.13;
+  // Nyquist passbands calibrated so 75 cm portrait close-ups (pixFoot ~ 0.48 mm) stay crisp.
+  const aaPrimary = (1 - smoothstep(0.00030, 0.00120, pixFoot)) * (1 - smoothstep(1.1, 2.8, viewDist));
+  const aaSecondary = (1 - smoothstep(0.00018, 0.00062, pixFoot)) * (1 - smoothstep(0.75, 1.8, viewDist));
+  const aaPore = (1 - smoothstep(0.00028, 0.00110, pixFoot)) * (1 - smoothstep(1.0, 2.6, viewDist));
+
+  // Stable constant orthonormal frame avoids restP * dT/dy distortion on tall regions (e.g. y ~ 1.5 m).
+  const T = [1, 0, 0];
+  const B = [0, 1, 0];
+  const N = [0, 0, 1];
+  const anisoX = isHead ? 1.24 : 1.12;
+  const u = restP[0];
+  const v = restP[1];
+  const w = restP[2];
+  const sx = u / anisoX;
+  const sy = v;
+  const sz = w;
+
+  // Low-amplitude 3D fBm domain warp breaks Voronoi regularity without creating spaghetti.
+  const warpScale = 920.0;
+  const warpAmp = 0.00019;
+  const wx = (_cgFbm(restP[0] * warpScale + skinSeed, restP[1] * warpScale, restP[2] * warpScale) - 0.5) * warpAmp;
+  const wy = (_cgFbm(restP[0] * warpScale, restP[1] * warpScale + skinSeed * 1.7, restP[2] * warpScale + 4.3) - 0.5) * warpAmp;
+  const wz = (_cgNoise(restP[0] * warpScale + 7.1, restP[1] * warpScale, restP[2] * warpScale + skinSeed) - 0.5) * warpAmp;
+
+  const p1Freq = 1580.0; // ~0.63 mm primary cristae pitch
+  const q1 = _voronoi3((sx + wx) * p1Freq, (sy + wy) * p1Freq, (sz + wz) * p1Freq);
+  const furrow1 = (1 - smoothstep(0.02, 0.19, q1.edge)) * aaPrimary;
+  const plateau1 = smoothstep(0.08, 0.34, q1.edge) * (1 - 0.35 * q1.r1 * q1.r1) * aaPrimary;
+
+  // Secondary rotated (~32 deg) finer cross-network (~0.34 mm pitch).
+  const ca = 0.848, sa = 0.530;
+  const u2 = (u * ca - v * sa) * 1.08;
+  const v2 = u * sa + v * ca;
+  const p2Freq = 2940.0;
+  const q2 = _voronoi3((u2 + wx * 1.1) * p2Freq, (v2 + wy * 1.1) * p2Freq, (w + wz) * p2Freq);
+  const furrow2 = (1 - smoothstep(0.02, 0.21, q2.edge)) * aaSecondary;
+
+  // Exact isotropic Voronoi triple-junction distance for furrow-seated raised-lip pores.
+  const rhoJ = Math.sqrt((2 / 9) * ((q1.r2 - q1.r1) ** 2 + (q1.r3 - q1.r2) ** 2 + (q1.r3 - q1.r1) ** 2));
+  const jKeyA = _fract((q1.h1 + q1.h2 + q1.h3) * 13.37 + skinSeed * 0.37);
+  const jKeyB = _fract((q1.h1 * q1.h2 + q1.h2 * q1.h3 + q1.h3 * q1.h1) * 41.91 + skinSeed * 0.71);
+  const poreCluster = 0.38 + 0.62 * smoothstep(0.32, 0.72, _cgFbm(restP[0] * 34.0 + skinSeed, restP[1] * 34.0, restP[2] * 34.0));
+  const effPoreSize = clamp(poreSize, 0, 1);
+  const pRad = (0.095 + 0.145 * effPoreSize) * (0.78 + 0.44 * jKeyA);
+  const pPresent = smoothstep(0.18, 0.32, jKeyB + 0.52 * effPoreSize + 0.28 * poreCluster - 0.15);
+
+  const uP = rhoJ / Math.max(0.04, pRad);
+  const uP2 = uP * uP;
+  // Crisp pit depression (-1.0) surrounded by a raised follicular ostium lip (+0.27).
+  const poreProfile = 0.27 * Math.exp(-0.30 * uP2) - Math.exp(-uP2);
+  const porePit = Math.exp(-uP2);
+  const poreLip = Math.max(0, poreProfile);
+  const poreDepthScale = (0.000032 + 0.000028 * effPoreSize) * (0.76 + 0.48 * jKeyA) * pPresent * poreMask;
+
+  // High-sebum nose/cheek intra-cell ostia add natural clustering where poreSize > 0.58.
+  let cellOstia = 0;
+  if (effPoreSize > 0.58 && poreMask > 0.05) {
+    const intraR = q1.r1 / Math.max(0.05, 0.075 + 0.11 * (effPoreSize - 0.50));
+    const intraOn = smoothstep(0.58, 0.85, effPoreSize) * smoothstep(0.35, 0.65, q1.h1);
+    const i2 = intraR * intraR;
+    cellOstia = (0.24 * Math.exp(-0.32 * i2) - Math.exp(-i2)) * intraOn * 0.68 * poreMask;
+  }
+
+  const hGlyphic =
+    (0.0000085 * plateau1) -
+    ((0.000028 + 0.000014 * age) * furrow1) -
+    ((0.000011 + 0.000006 * age) * furrow2);
+  const hPore = (poreProfile * poreDepthScale + cellOstia * 0.000038) * aaPore || 0;
+  const heightMeters = (hGlyphic + hPore) || 0;
+  const cavityAO = clamp((furrow1 * 0.42 + furrow2 * 0.22 + porePit * pPresent * poreMask * aaPore * 0.62) * (0.78 + 0.35 * age), 0, 0.85);
+
+  // Analytical 3D rest-space gradient of hGlyphic + hPore (ignoring negligible warp Jacobian).
+  const gEdge1 = [q1.g2[0] - q1.g1[0], q1.g2[1] - q1.g1[1], q1.g2[2] - q1.g1[2]];
+  const dF1 = -_dss(0.02, 0.19, q1.edge) * aaPrimary;
+  const dP1 = (_dss(0.08, 0.34, q1.edge) * (1 - 0.35 * q1.r1 * q1.r1)) * aaPrimary;
+  const dP1r = (-0.70 * q1.r1 * smoothstep(0.08, 0.34, q1.edge)) * aaPrimary;
+  const gH1c = [
+    (0.0000085 * dP1 - (0.000028 + 0.000014 * age) * dF1) * gEdge1[0] + 0.0000085 * dP1r * q1.g1[0],
+    (0.0000085 * dP1 - (0.000028 + 0.000014 * age) * dF1) * gEdge1[1] + 0.0000085 * dP1r * q1.g1[1],
+    (0.0000085 * dP1 - (0.000028 + 0.000014 * age) * dF1) * gEdge1[2] + 0.0000085 * dP1r * q1.g1[2],
+  ];
+
+  // Triple-junction pore + intra-cell ostia gradient in q1 coordinate space.
+  const d12 = q1.r2 - q1.r1, d23 = q1.r3 - q1.r2, d31 = q1.r3 - q1.r1;
+  const invRho = 1 / Math.max(rhoJ, 1e-4);
+  const gRho = [0, 1, 2].map((k) => (2 / 9) * invRho * (
+    d12 * (q1.g2[k] - q1.g1[k]) +
+    d23 * (q1.g3[k] - q1.g2[k]) +
+    d31 * (q1.g3[k] - q1.g1[k])
+  ));
+  const dProfDU = (2 * uP) * (Math.exp(-uP2) - 0.27 * 0.30 * Math.exp(-0.30 * uP2));
+  const dPoreDRho = dProfDU * (poreDepthScale / Math.max(0.04, pRad)) * aaPore;
+  let gPoreC = [gRho[0] * dPoreDRho, gRho[1] * dPoreDRho, gRho[2] * dPoreDRho];
+  if (effPoreSize > 0.58 && poreMask > 0.05) {
+    const intraScale = Math.max(0.05, 0.075 + 0.11 * (effPoreSize - 0.50));
+    const intraR = q1.r1 / intraScale;
+    const intraOn = smoothstep(0.58, 0.85, effPoreSize) * smoothstep(0.35, 0.65, q1.h1);
+    const i2 = intraR * intraR;
+    const dIntra = (2 * intraR) * (Math.exp(-i2) - 0.24 * 0.32 * Math.exp(-0.32 * i2))
+      * (0.68 * poreMask * intraOn * 0.000038 / intraScale) * aaPore;
+    gPoreC = [gPoreC[0] + q1.g1[0] * dIntra, gPoreC[1] + q1.g1[1] * dIntra, gPoreC[2] + q1.g1[2] * dIntra];
+  }
+
+  const s1x = p1Freq / anisoX, s1y = p1Freq, s1z = p1Freq;
+  const gx1 = gH1c[0] + gPoreC[0], gy1 = gH1c[1] + gPoreC[1], gz1 = gH1c[2] + gPoreC[2];
+  let gradX = gx1 * s1x * T[0] + gy1 * s1y * B[0] + gz1 * s1z * N[0];
+  let gradY = gx1 * s1x * T[1] + gy1 * s1y * B[1] + gz1 * s1z * N[1];
+  let gradZ = gx1 * s1x * T[2] + gy1 * s1y * B[2] + gz1 * s1z * N[2];
+
+  if (aaSecondary > 0.008) {
+    const dF2 = -_dss(0.02, 0.21, q2.edge) * aaSecondary * -(0.000011 + 0.000006 * age);
+    const gH2x = dF2 * (q2.g2[0] - q2.g1[0]);
+    const gH2y = dF2 * (q2.g2[1] - q2.g1[1]);
+    const gH2z = dF2 * (q2.g2[2] - q2.g1[2]);
+    const t2x = (ca * T[0] - sa * B[0]) * 1.08, t2y = (ca * T[1] - sa * B[1]) * 1.08, t2z = (ca * T[2] - sa * B[2]) * 1.08;
+    const b2x = sa * T[0] + ca * B[0], b2y = sa * T[1] + ca * B[1], b2z = sa * T[2] + ca * B[2];
+    gradX += (gH2x * t2x + gH2y * b2x + gH2z * N[0]) * p2Freq;
+    gradY += (gH2x * t2y + gH2y * b2y + gH2z * N[1]) * p2Freq;
+    gradZ += (gH2x * t2z + gH2y * b2z + gH2z * N[2]) * p2Freq;
+  }
+
+  // Unresolved micro-normal slope variance folds into microfacet roughness (Toksvig / LEAN).
+  const unresolvedVar =
+    0.0115 * (1 - aaPrimary * aaPrimary) +
+    0.0038 * (1 - aaSecondary * aaSecondary) +
+    (0.0085 * effPoreSize * poreMask) * (1 - aaPore * aaPore);
+  const effectiveRoughness = clamp(Math.sqrt(baseRoughness * baseRoughness + unresolvedVar), 0.16, 0.94);
+
+  return {
+    heightMeters,
+    gradRest: [gradX || 0, gradY || 0, gradZ || 0],
+    hGlyphic,
+    hPore,
+    furrow1,
+    furrow2,
+    plateau1,
+    rhoJ,
+    poreProfile,
+    porePit: porePit * pPresent * poreMask * aaPore,
+    poreLip: poreLip * pPresent * poreMask * aaPore,
+    porePresent: pPresent,
+    cavityAO,
+    aaPrimary,
+    aaSecondary,
+    aaPore,
+    unresolvedVar,
+    effectiveRoughness,
+  };
+}
+
+/**
+ * Pure CPU mirror of the macro chromophore pass in `createRealisticSkinMaterial`:
+ * Beer-Lambert eumelanin/hemoglobin mottling, solar-convexity clustered cellular freckles,
+ * subcutaneous blue-green venous mottling, striae cutis, and male follicular beard shadow.
+ */
+export function evalSkinMacroChromophoresAt(restP, baseSkinLinear, skinAnat = [0.5, 0.0, 0.0, 0.5], {
+  age = 0,
+  seed = 55,
+  freckles = null,
+  stubble = 0,
+  pixFoot = 0.0002,
+} = {}) {
+  const skinSeed = ((Math.abs(seed | 0) * 1.6180339) % 97) + 1.13;
+  const prof = skinChromophoreProfile(baseSkinLinear);
+  const solarConvexity = clamp(skinAnat[0] ?? 0, 0, 1);
+  const veinMask = clamp(skinAnat[1] ?? 0, 0, 1);
+  const fibrousAniso = clamp(skinAnat[2] ?? 0, -1, 1);
+  const isBeardZone = (skinAnat[3] ?? 0) < -0.01 ? 1 : 0;
+
+  const freckleAmt = freckles != null
+    ? clamp(freckles, 0, 1.5)
+    : (0.18 + 0.62 * _cgHash(skinSeed, 3.7, 9.1)) * prof.freckleBase;
+
+  // 1. Low-frequency warped Beer-Lambert melanin & hemoglobin mottling (never flat grey clouds).
+  const warpX = (_cgNoise(restP[0] * 14 + skinSeed, restP[1] * 14, restP[2] * 14) - 0.5) * 0.06;
+  const warpZ = (_cgNoise(restP[0] * 14, restP[1] * 14 + 9.2, restP[2] * 14 + skinSeed) - 0.5) * 0.06;
+  const mBroad = _cgFbm((restP[0] + warpX) * 11 + skinSeed, restP[1] * 11, (restP[2] + warpZ) * 11) - 0.5;
+  const mMid = _cgFbm(restP[0] * 28 + 5.1, restP[1] * 28 + skinSeed, restP[2] * 28) - 0.5;
+  const capFine = _cgFbm(restP[0] * 82 + 11.7, restP[1] * 82, restP[2] * 82 + 4.3) - 0.5;
+
+  const dMel = mBroad * 0.095 + mMid * 0.045 + 0.045 * solarConvexity * (0.4 + 0.6 * prof.melaninShield);
+  const dHeme = (mBroad * 0.055 + capFine * 0.065) * prof.melaninShield;
+
+  let r = baseSkinLinear[0] * Math.exp(-dMel * 0.58 - dHeme * 0.08);
+  let g = baseSkinLinear[1] * Math.exp(-dMel * 0.96 - dHeme * 0.80);
+  let b = baseSkinLinear[2] * Math.exp(-dMel * 1.40 - dHeme * 0.68);
+
+  // 2. Solar-convexity clustered organic "Coast-of-Maine" freckles (3 scales + fine edge warp).
+  let freckleMask = 0;
+  if (freckleAmt > 0.01 && solarConvexity > 0.02) {
+    const rawCluster = smoothstep(0.34, 0.64, _cgFbm(restP[0] * 23 + skinSeed, restP[1] * 23, restP[2] * 23));
+    const shelfBoost = 0.45 * smoothstep(0.68, 0.96, solarConvexity);
+    const cluster = mix(rawCluster, 1.0, shelfBoost);
+    const wf = _cgFbm(restP[0] * 340 + skinSeed * 1.3, restP[1] * 340, restP[2] * 340) - 0.5;
+    const wx = restP[0] + wf * 0.00075;
+    const wy = restP[1] + wf * 0.00055;
+    const wz = restP[2] - wf * 0.00060;
+    const evalLayer = (freq, thresh, rMin, salt) => {
+      const v = _voronoi3(wx * freq + salt, wy * freq + salt * 0.7, wz * freq);
+      const present = smoothstep(thresh, thresh + 0.14, v.h1);
+      const rad = rMin + 0.26 * _fract(v.h1 * 17.3);
+      const aa = Math.max(0.05, pixFoot * freq * 0.85);
+      return (1 - smoothstep(rad - aa, rad + aa, v.r1)) * present;
+    };
+    const f0 = evalLayer(155, 0.58, 0.16, skinSeed + 7.7) * 0.52;
+    const f1 = evalLayer(260, 0.32, 0.22, skinSeed);
+    const f2 = evalLayer(430, 0.40, 0.20, skinSeed + 19.3) * 0.75;
+    const f3 = evalLayer(680, 0.38, 0.18, skinSeed + 31.1) * 0.36;
+    freckleMask = clamp((f0 + f1 + f2 + f3) * cluster * solarConvexity * (0.72 + 0.28 * age), 0, 1);
+    const freckleOD = freckleMask * freckleAmt * 0.42;
+    r *= Math.exp(-freckleOD * 0.54);
+    g *= Math.exp(-freckleOD * 0.96);
+    b *= Math.exp(-freckleOD * 1.45);
+  }
+
+  // 3. Faint blue-green subcutaneous venous mottling (low-contrast warped ridged noise band).
+  let veinNet = 0;
+  if (veinMask > 0.01) {
+    const vwx = (_cgFbm(restP[0] * 18 + 3.1, restP[1] * 18, restP[2] * 18) - 0.5) * 0.08;
+    const vwy = (_cgFbm(restP[0] * 18, restP[1] * 18 + 8.7, restP[2] * 18) - 0.5) * 0.08;
+    const n1 = 1 - Math.abs(_cgNoise((restP[0] + vwx) * 32 + skinSeed, (restP[1] + vwy) * 32, restP[2] * 32) * 2 - 1);
+    const n2 = 1 - Math.abs(_cgNoise((restP[0] - vwy) * 64, (restP[1] + vwx) * 64 + 7.2, restP[2] * 64) * 2 - 1);
+    veinNet = clamp((Math.pow(n1, 5.2) * 0.72 + Math.pow(n2, 6.0) * 0.42) * veinMask * prof.melaninShield, 0, 1);
+    r = mix(r, r * 0.84, veinNet * 0.26);
+    g = mix(g, g * 0.94, veinNet * 0.26);
+    b = mix(b, b * 0.985, veinNet * 0.26);
+  }
+
+  // 4. Striae cutis (stretch marks: low-contrast, slightly lighter & shinier, smoothed micro-normal).
+  let striaeMask = 0;
+  let roughDelta = 0;
+  let microSmooth = 1;
+  if (fibrousAniso < -0.01) {
+    const strZone = -fibrousAniso;
+    const sWarp = (_cgFbm(restP[0] * 26 + skinSeed, restP[1] * 16, restP[2] * 26) - 0.5) * 0.85;
+    const ridge = 1 - Math.abs(Math.sin((restP[0] * 135 + restP[2] * 135 + sWarp * 4.5 + _cgNoise(restP[0] * 22, restP[1] * 22, restP[2] * 22) * 2.1) * Math.PI));
+    striaeMask = smoothstep(0.76, 0.96, ridge) * strZone * smoothstep(0.35, 0.72, _cgNoise(restP[0] * 19 + 4.1, restP[1] * 19, restP[2] * 19));
+    r *= 1 + 0.036 * striaeMask;
+    g *= 1 + 0.033 * striaeMask;
+    b *= 1 + 0.038 * striaeMask;
+    roughDelta -= 0.055 * striaeMask;
+    microSmooth = 1 - 0.65 * striaeMask;
+  }
+
+  // 5. Male lower-face sub-epidermal follicular beard shadow.
+  let stubbleMask = 0;
+  if (isBeardZone && stubble > 0.01) {
+    stubbleMask = clamp(stubble, 0, 1);
+    r = mix(r, r * 0.88, stubbleMask * 0.18);
+    g = mix(g, g * 0.92, stubbleMask * 0.18);
+    b = mix(b, b * 0.94, stubbleMask * 0.18);
+  }
+
+  return {
+    color: [r, g, b],
+    dMel,
+    dHeme,
+    freckleMask,
+    veinNet,
+    striaeMask,
+    stubbleMask,
+    roughDelta,
+    microSmooth,
+  };
+}
+
 const REALISTIC_SKIN_GLSL = /* glsl */`
 vec3 hbMacroN;
+vec3 hbMesoN;
+vec3 hbLangerVec;
+float hbCurvM;
 float hbTranslucency;
 float hbOilWeight;
 float hbPoreVal;
+float hbPoreLip;
 float hbHandMask;
 float hbHandAO;
 float hbHandDorsal;
 float hbDamageWet;
 float hbDamageSpecOcc;
+float hbMucosalWet;
+float hbLipSulcusOcc;
 float hbSulciVal;
+float hbMicroCavityAO;
+float hbFibrous;
+float hbStriaeSmooth;
+float hbCavitySpecOcc;
+vec3 hbMicroGradRest;
 
-// Dimensionally exact view-space surface-tangent normal perturbation from physical height h (metres)
-vec3 hbPerturbPhysicalHeight( vec3 surfPos, vec3 surfNorm, float h, float faceDir ) {
+// Exact derivative of smoothstep on [a, b].
+float hbDss( float a, float b, float x ) {
+  float t = clamp( ( x - a ) / ( b - a ), 0.0, 1.0 );
+  return ( 6.0 * t * ( 1.0 - t ) ) / ( b - a );
+}
+
+// Energy-normalized C1 pre-integrated dual-Gaussian wrap diffuse ramp.
+vec3 hbPreIntegratedRamp( float ndl, vec3 w ) {
+  vec3 cw = max( w, vec3( 0.001 ) );
+  vec3 u = clamp( ( ndl + cw ) / ( 1.0 + cw ), 0.0, 1.0 );
+  return u * u * ( 3.0 - 2.0 * u );
+}
+
+// Dimensionally exact dual view-space normal perturbation separating meso-scale relief
+// [wrinkles, moles, damages] from analytical micro-scale gradients [glyphic Voronoi, pores].
+void hbPerturbMesoMicroGrad( vec3 surfPos, vec3 surfNorm, float hMeso, vec2 dMicro, float faceDir, out vec3 outMesoN, out vec3 outMicroN ) {
   vec3 vSigmaX = dFdx( surfPos );
   vec3 vSigmaY = dFdy( surfPos );
   vec3 R1 = cross( vSigmaY, surfNorm );
   vec3 R2 = cross( surfNorm, vSigmaX );
   float fDet = dot( vSigmaX, R1 ) * faceDir;
-  vec2 dHdxy = vec2( dFdx( h ), dFdy( h ) );
-  vec3 vGrad = sign( fDet ) * ( dHdxy.x * R1 + dHdxy.y * R2 );
-  return normalize( max( 1e-11, abs( fDet ) ) * surfNorm - vGrad );
+  float denom = max( 1e-11, abs( fDet ) );
+  float sDet = sign( fDet );
+  vec2 dMeso = vec2( dFdx( hMeso ), dFdy( hMeso ) );
+  vec3 gMeso = sDet * ( dMeso.x * R1 + dMeso.y * R2 );
+  vec3 gTotal = sDet * ( ( dMeso.x + dMicro.x ) * R1 + ( dMeso.y + dMicro.y ) * R2 );
+  outMesoN = normalize( denom * surfNorm - gMeso );
+  outMicroN = normalize( denom * surfNorm - gTotal );
 }
 
-// Fast 3D cellular pore pit field in stationary rest space (zero UV stretching!)
-float hbCellularPores( vec3 p ) {
+// Smooth wrapper retained for external diagnostics and compatibility.
+void hbPerturbMesoMicroHeight( vec3 surfPos, vec3 surfNorm, float hMeso, float hMicro, float faceDir, out vec3 outMesoN, out vec3 outMicroN ) {
+  hbPerturbMesoMicroGrad( surfPos, surfNorm, hMeso, vec2( dFdx( hMicro ), dFdy( hMicro ) ), faceDir, outMesoN, outMicroN );
+}
+
+// Smooth anatomical Langer tension cleavage direction tangent to the skin surface.
+vec3 hbLangerDir( vec3 restP, vec3 restN, float isHead ) {
+  vec3 n = normalize( restN + vec3( 0.0, 0.0, 1e-7 ) );
+  vec3 dir;
+  if ( isHead > 0.5 ) {
+    float side = restP.x >= 0.0 ? 1.0 : -1.0;
+    dir = vec3( 1.0, 0.28 * side * sin( ( restP.y - 1.46 ) * 26.0 ), 0.14 * side );
+  } else if ( abs( restP.x ) > 0.155 && restP.y > 0.72 ) {
+    dir = vec3( 0.18 * sign( restP.x + 1e-5 ), 1.0, 0.22 );
+  } else if ( restP.y < 0.84 ) {
+    dir = vec3( 0.16 * sign( restP.x + 1e-5 ), 1.0, 0.18 );
+  } else {
+    dir = vec3( 1.0, 0.24 * sign( restP.x + 1e-5 ) * ( restP.z >= 0.0 ? 1.0 : -1.0 ), 0.15 );
+  }
+  return normalize( dir - n * dot( dir, n ) + vec3( 1e-6, 0.0, 0.0 ) );
+}
+
+// 3D Voronoi returning sorted distances r1 <= r2 <= r3, cell hashes, and unit direction gradients.
+void hbVoronoi3Grad( vec3 p, out vec3 r123, out vec3 h123, out vec3 g1, out vec3 g2, out vec3 g3 ) {
   vec3 ip = floor( p );
   vec3 fp = fract( p );
-  float dMin = 1.0;
+  float d1 = 9.0, d2 = 9.0, d3 = 9.0;
+  float h1 = 0.0, h2 = 0.0, h3 = 0.0;
+  vec3 r1v = vec3( 0.0 ), r2v = vec3( 0.0 ), r3v = vec3( 0.0 );
   for ( int z = -1; z <= 1; z++ ) {
     for ( int y = -1; y <= 1; y++ ) {
       for ( int x = -1; x <= 1; x++ ) {
-        vec3 nb = vec3( float(x), float(y), float(z) );
+        vec3 nb = vec3( float( x ), float( y ), float( z ) );
         vec3 cell = ip + nb;
         vec3 jit = vec3(
           cgHash( cell ),
           cgHash( cell + vec3( 17.3, 5.1, 9.7 ) ),
           cgHash( cell + vec3( 3.9, 23.7, 13.1 ) )
         );
-        vec3 r = nb + 0.15 + 0.70 * jit - fp;
-        dMin = min( dMin, dot( r, r ) );
+        vec3 r = nb + 0.16 + 0.68 * jit - fp;
+        float dist2 = dot( r, r );
+        if ( dist2 < d1 ) {
+          d3 = d2; h3 = h2; r3v = r2v;
+          d2 = d1; h2 = h1; r2v = r1v;
+          d1 = dist2; h1 = jit.x; r1v = r;
+        } else if ( dist2 < d2 ) {
+          d3 = d2; h3 = h2; r3v = r2v;
+          d2 = dist2; h2 = jit.x; r2v = r;
+        } else if ( dist2 < d3 ) {
+          d3 = dist2; h3 = jit.x; r3v = r;
+        }
       }
     }
   }
-  float rPore = sqrt( dMin );
-  return pow( max( 0.0, 1.0 - rPore / 0.48 ), 1.70 );
+  r123 = sqrt( vec3( d1, d2, d3 ) );
+  h123 = vec3( h1, h2, h3 );
+  g1 = -r1v / max( r123.x, 1e-4 );
+  g2 = -r2v / max( r123.y, 1e-4 );
+  g3 = -r3v / max( r123.z, 1e-4 );
 }
 
-// Macro C^2 polygonal cristae & sulci cutis (~0.58 mm Langer skin micro-furrow network, zero UV seam)
-float hbLangerSulci( vec3 p ) {
+// 3D Voronoi returning sorted distances r1 <= r2 <= r3 and cell hashes h1, h2, h3.
+void hbVoronoi3( vec3 p, out vec3 r123, out vec3 h123 ) {
+  vec3 g1, g2, g3;
+  hbVoronoi3Grad( p, r123, h123, g1, g2, g3 );
+}
+
+// Clustered organic Coast-of-Maine 3D freckles masked by solar exposure & convexity.
+float hbEvalFreckles( vec3 restP, float pixFoot, float skinSeed, float solarConv ) {
+  float rawCluster = smoothstep( 0.34, 0.64, cgFbm( restP * 23.0 + skinSeed ) );
+  float cluster = mix( rawCluster, 1.0, 0.45 * smoothstep( 0.68, 0.96, solarConv ) );
+  if ( cluster < 0.01 ) return 0.0;
+  float wf = cgFbm( restP * 340.0 + skinSeed * 1.3 ) - 0.5;
+  vec3 wp = restP + vec3( wf * 0.00075, wf * 0.00055, -wf * 0.00060 );
+  float total = 0.0;
+  vec3 r123, h123;
+  hbVoronoi3( wp * 155.0 + skinSeed + 7.7, r123, h123 );
+  float pres0 = smoothstep( 0.58, 0.72, h123.x );
+  float rad0 = 0.16 + 0.26 * fract( h123.x * 17.3 );
+  float aa0 = max( 0.05, pixFoot * 131.75 );
+  total += ( 1.0 - smoothstep( rad0 - aa0, rad0 + aa0, r123.x ) ) * pres0 * 0.52;
+
+  hbVoronoi3( wp * 260.0 + skinSeed, r123, h123 );
+  float pres1 = smoothstep( 0.32, 0.46, h123.x );
+  float rad1 = 0.22 + 0.26 * fract( h123.x * 17.3 );
+  float aa1 = max( 0.05, pixFoot * 221.0 );
+  total += ( 1.0 - smoothstep( rad1 - aa1, rad1 + aa1, r123.x ) ) * pres1;
+
+  hbVoronoi3( wp * 430.0 + skinSeed + 19.3, r123, h123 );
+  float pres2 = smoothstep( 0.40, 0.54, h123.x );
+  float rad2 = 0.20 + 0.26 * fract( h123.x * 17.3 );
+  float aa2 = max( 0.05, pixFoot * 365.5 );
+  total += ( 1.0 - smoothstep( rad2 - aa2, rad2 + aa2, r123.x ) ) * pres2 * 0.75;
+
+  hbVoronoi3( wp * 680.0 + skinSeed + 31.1, r123, h123 );
+  float pres3 = smoothstep( 0.38, 0.52, h123.x );
+  float rad3 = 0.18 + 0.26 * fract( h123.x * 17.3 );
+  float aa3 = max( 0.05, pixFoot * 578.0 );
+  total += ( 1.0 - smoothstep( rad3 - aa3, rad3 + aa3, r123.x ) ) * pres3 * 0.36;
+  return clamp( total * cluster, 0.0, 1.0 );
+}
+
+// Two-scale domain-warped Voronoi glyphic micro-relief + furrow-junction raised-lip pores.
+// Returns vec4: x = hGlyphic [m], y = hPore [m], z = furrowSum [0..1], w = porePit [0..1].
+// Also outputs exact analytical 3D rest-space gradient outGradRest [m/m] for stipple-free normals.
+vec4 hbEvalGlyphicAndPores(
+  vec3 restP,
+  vec3 restN,
+  float isHead,
+  float poreSize,
+  float poreMask,
+  float ageT,
+  float skinSeed,
+  float aaPrimary,
+  float aaSecondary,
+  float aaPore,
+  out float outLip,
+  out float outFollicle,
+  out vec3 outGradRest
+) {
+  outLip = 0.0;
+  outFollicle = 0.0;
+  outGradRest = vec3( 0.0 );
+  if ( aaPrimary < 0.004 && aaSecondary < 0.004 && aaPore < 0.004 ) return vec4( 0.0 );
+
+  // Stable constant orthonormal frame avoids restP * dT/dy distortion on tall regions [y ~ 1.5 m].
+  float anisoX = isHead > 0.5 ? 1.24 : 1.12;
+  float u = restP.x;
+  float v = restP.y;
+  float w = restP.z;
+
+  // Low-amplitude 3D fBm domain warp breaks pure Voronoi regularity.
+  vec3 wp = restP * 920.0;
   vec3 warp = vec3(
-    cgNoise( p * 310.0 + vec3( 4.2, 9.1, 1.7 ) ) - 0.5,
-    cgNoise( p * 310.0 + vec3( 13.5, 2.8, 7.4 ) ) - 0.5,
-    cgNoise( p * 310.0 + vec3( 8.9, 17.2, 5.3 ) ) - 0.5
-  ) * 0.00052;
-  vec3 q = ( p + warp ) * 1680.0;
-  float s1 = 1.0 - smoothstep( 0.0, 0.34, abs( sin( dot( q, vec3( 0.866, 0.354, 0.354 ) ) * 3.14159265 ) ) );
-  float s2 = 1.0 - smoothstep( 0.0, 0.36, abs( sin( dot( q, vec3( -0.500, 0.780, 0.376 ) ) * 3.14159265 + 1.1 ) ) );
-  float s3 = 1.0 - smoothstep( 0.0, 0.40, abs( sin( dot( q, vec3( 0.120, -0.580, 0.806 ) ) * 3.14159265 + 2.3 ) ) );
-  float u12 = s1 + s2 - 0.55 * s1 * s2;
-  return clamp( u12 * 0.68 + s3 * 0.42 * ( 1.0 - 0.45 * u12 ), 0.0, 1.0 );
+    cgFbm( wp + skinSeed ) - 0.5,
+    cgFbm( wp + vec3( 0.0, skinSeed * 1.7, 4.3 ) ) - 0.5,
+    cgNoise( wp + vec3( 7.1, 0.0, skinSeed ) ) - 0.5
+  ) * 0.00019;
+
+  vec3 p1Coord = vec3( ( u / anisoX ) + warp.x, v + warp.y, w + warp.z ) * 1580.0;
+  vec3 r123, h123, g1, g2, g3;
+  hbVoronoi3Grad( p1Coord, r123, h123, g1, g2, g3 );
+  float edge1 = r123.y - r123.x;
+  float furrow1 = ( 1.0 - smoothstep( 0.02, 0.19, edge1 ) ) * aaPrimary;
+  float plateau1 = smoothstep( 0.08, 0.34, edge1 ) * ( 1.0 - 0.35 * r123.x * r123.x ) * aaPrimary;
+
+  float f1Amp = 0.000028 + 0.000014 * ageT;
+  float dF1 = -hbDss( 0.02, 0.19, edge1 ) * aaPrimary;
+  float dP1 = hbDss( 0.08, 0.34, edge1 ) * ( 1.0 - 0.35 * r123.x * r123.x ) * aaPrimary;
+  float dP1r = -0.70 * r123.x * smoothstep( 0.08, 0.34, edge1 ) * aaPrimary;
+  vec3 gC1 = ( 0.0000085 * dP1 - f1Amp * dF1 ) * ( g2 - g1 ) + ( 0.0000085 * dP1r ) * g1;
+
+  float furrow2 = 0.0;
+  vec3 gRest2 = vec3( 0.0 );
+  if ( aaSecondary > 0.008 ) {
+    float ca = 0.848, sa = 0.530;
+    vec3 p2Coord = vec3( ( u * ca - v * sa ) * 1.08 + warp.x * 1.1, u * sa + v * ca + warp.y * 1.1, w + warp.z ) * 2940.0;
+    vec3 r2, h2, g21, g22, g23;
+    hbVoronoi3Grad( p2Coord, r2, h2, g21, g22, g23 );
+    float edge2 = r2.y - r2.x;
+    furrow2 = ( 1.0 - smoothstep( 0.02, 0.21, edge2 ) ) * aaSecondary;
+    float f2Amp = 0.000011 + 0.000006 * ageT;
+    vec3 gC2 = ( f2Amp * hbDss( 0.02, 0.21, edge2 ) * aaSecondary ) * ( g22 - g21 );
+    gRest2 = vec3(
+      gC2.x * ca * 1.08 + gC2.y * sa,
+      -gC2.x * sa * 1.08 + gC2.y * ca,
+      gC2.z
+    ) * 2940.0;
+  }
+
+  float hPore = 0.0;
+  float porePit = 0.0;
+  vec3 gPoreC = vec3( 0.0 );
+  if ( aaPore > 0.008 && poreMask > 0.01 ) {
+    float d12 = r123.y - r123.x;
+    float d23 = r123.z - r123.y;
+    float d31 = r123.z - r123.x;
+    float rhoJ = sqrt( ( 2.0 / 9.0 ) * ( d12 * d12 + d23 * d23 + d31 * d31 ) );
+    vec3 gRho = ( 2.0 / 9.0 / max( rhoJ, 1e-4 ) ) * ( d12 * ( g2 - g1 ) + d23 * ( g3 - g2 ) + d31 * ( g3 - g1 ) );
+    float jKeyA = fract( ( h123.x + h123.y + h123.z ) * 13.37 + skinSeed * 0.37 );
+    float jKeyB = fract( ( h123.x * h123.y + h123.y * h123.z + h123.z * h123.x ) * 41.91 + skinSeed * 0.71 );
+    float pCluster = 0.38 + 0.62 * smoothstep( 0.32, 0.72, cgFbm( restP * 34.0 + skinSeed ) );
+    float effSize = clamp( poreSize, 0.0, 1.0 );
+    float pRad = ( 0.095 + 0.145 * effSize ) * ( 0.78 + 0.44 * jKeyA );
+    float pPresent = smoothstep( 0.18, 0.32, jKeyB + 0.52 * effSize + 0.28 * pCluster - 0.15 );
+
+    float pRadSafe = max( 0.04, pRad );
+    float uP = rhoJ / pRadSafe;
+    float uP2 = uP * uP;
+    float pProf = 0.27 * exp( -0.30 * uP2 ) - exp( -uP2 );
+    float dProfDU = ( 2.0 * uP ) * ( exp( -uP2 ) - 0.081 * exp( -0.30 * uP2 ) );
+    float pitJ = exp( -uP2 ) * pPresent;
+    float lipJ = max( 0.0, pProf ) * pPresent;
+    float depthSc = ( 0.000032 + 0.000028 * effSize ) * ( 0.76 + 0.48 * jKeyA ) * pPresent * poreMask;
+
+    gPoreC = gRho * ( dProfDU * depthSc / pRadSafe * aaPore );
+
+    float cellOstia = 0.0;
+    if ( effSize > 0.58 ) {
+      float intraScale = max( 0.05, 0.075 + 0.11 * ( effSize - 0.50 ) );
+      float intraR = r123.x / intraScale;
+      float intraOn = smoothstep( 0.58, 0.85, effSize ) * smoothstep( 0.35, 0.65, h123.x );
+      float i2 = intraR * intraR;
+      cellOstia = ( 0.24 * exp( -0.32 * i2 ) - exp( -i2 ) ) * intraOn * 0.68 * poreMask;
+      float dIntra = ( 2.0 * intraR ) * ( exp( -i2 ) - 0.0768 * exp( -0.32 * i2 ) )
+        * ( intraOn * 0.68 * poreMask * 0.000038 / intraScale * aaPore );
+      gPoreC += g1 * dIntra;
+      pitJ = max( pitJ, exp( -i2 ) * intraOn * 0.72 );
+    }
+
+    hPore = ( pProf * depthSc + cellOstia * 0.000038 ) * aaPore;
+    porePit = pitJ * poreMask * aaPore;
+    outLip = lipJ * poreMask * aaPore;
+    outFollicle = smoothstep( 0.35, 0.85, pitJ ) * aaPore * step( 0.32, jKeyA );
+  }
+
+  vec3 gSum1 = gC1 + gPoreC;
+  vec3 gRest1 = vec3( gSum1.x * ( 1580.0 / anisoX ), gSum1.y * 1580.0, gSum1.z * 1580.0 );
+  outGradRest = gRest1 + gRest2;
+
+  float hGlyphic = ( 0.0000085 * plateau1 )
+    - ( f1Amp * furrow1 )
+    - ( ( 0.000011 + 0.000006 * ageT ) * furrow2 );
+  float furrowSum = clamp( furrow1 * 0.76 + furrow2 * 0.40, 0.0, 1.0 );
+  return vec4( hGlyphic, hPore, furrowSum, porePit );
+}
+
+// Fast fallback cellular pores (kept for wound-pulled pore evaluation compatibility).
+float hbCellularPores( vec3 p ) {
+  vec3 r123, h123;
+  hbVoronoi3( p, r123, h123 );
+  return pow( max( 0.0, 1.0 - r123.x / 0.48 ), 1.70 );
 }
 
 void RE_Direct_RealisticSkin( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
   vec3 L = directLight.direction;
   vec3 V = geometryViewDir;
   float rawNdl = dot( geometryNormal, L );
+  float mesoNdl = dot( hbMesoN, L );
   float flatNdl = dot( hbMacroN, L );
 
-  // 1. Energy-conserving pre-integrated subsurface scattering wrap (red scatters furthest into dermis)
-  vec3 wrap = mix(
-    vec3( 0.34, 0.16, 0.07 ) * ( 0.72 + 0.42 * hbTranslucency ),
-    vec3( 0.26, 0.13, 0.06 ) * ( 0.80 + 0.32 * hbTranslucency ),
-    hbHandMask
+  // 1. Pre-integrated dual-Gaussian chromatic subsurface scattering [dipole radii red > green > blue].
+  //    Active across face, body, and high-curvature fingers, palms, ears, nostrils, and lips.
+  vec3 mfpM = vec3( 0.00285, 0.00138, 0.00066 ) * ( 0.68 + 0.62 * hbTranslucency );
+  vec3 theta = clamp(
+    hbCurvM * mfpM + vec3( 0.16, 0.082, 0.038 ) * ( 0.72 + 0.45 * hbTranslucency ),
+    vec3( 0.06, 0.03, 0.015 ),
+    vec3( 0.92, 0.50, 0.26 )
   );
-  vec3 mixedNdl = mix( vec3( flatNdl ), vec3( rawNdl ), vec3( 0.34, 0.68, 0.90 ) );
-  vec3 sssDiff = clamp( ( mixedNdl + wrap ) / ( 1.0 + wrap ), 0.0, 1.0 );
-  sssDiff = pow( sssDiff, vec3( 0.90, 0.98, 1.03 ) );
+  if ( hbFibrous > 0.01 ) {
+    float langDot = abs( dot( hbLangerVec, L ) );
+    theta *= mix( 1.0, 0.82 + 0.42 * langDot, hbFibrous * 0.65 );
+  }
+  vec3 sssMeso = hbPreIntegratedRamp( mesoNdl, theta * 0.30 );
+  vec3 sssMacro = hbPreIntegratedRamp( flatNdl, theta );
+  vec3 sssDiff = 0.32 * sssMeso + 0.68 * sssMacro;
+  sssDiff.b = mix( sssDiff.b, saturate( rawNdl ), 0.16 );
+  sssDiff = pow( max( sssDiff, vec3( 0.0 ) ), vec3( 0.92, 0.985, 1.02 ) );
 
-  // Subtle hemoglobin shadow-terminator warmth (gated to front/side illumination so unshadowed
-  // rear hair-rim lights never paint an artificial red stripe across the front cheek!)
+  // Melanin-filtered hemoglobin shadow-terminator warmth [gated to front/side illumination].
   float frontKeyGate = smoothstep( -0.25, 0.25, dot( V, L ) + 0.35 );
-  float penumbra = exp( -pow( ( flatNdl + 0.04 ) / 0.22, 2.0 ) ) * ( 1.0 - 0.65 * saturate( flatNdl ) );
-  vec3 terminatorBleed = vec3( 0.046, 0.011, 0.004 ) * penumbra * frontKeyGate
-    * ( 0.65 + 0.55 * hbTranslucency ) * mix( 1.0, 0.45, hbHandMask );
+  float penumbra = exp( -pow( ( flatNdl + 0.04 ) / 0.24, 2.0 ) ) * ( 1.0 - 0.65 * saturate( flatNdl ) );
+  vec3 terminatorBleed = vec3( 0.052, 0.012, 0.004 ) * penumbra * frontKeyGate
+    * ( 0.55 + 0.55 * hbTranslucency ) * ( 0.42 + 0.58 * uMelShield );
 
-  // 2. Thin-tissue forward/back-scattering transmission (ears, nostril wings, lips, fingers)
+  // 2. Thin-tissue forward/back-scattering transmission [ears, nostrils, lips, fingers, webs].
   vec3 transDir = normalize( -L + hbMacroN * 0.38 );
-  float backLight = pow( saturate( dot( V, transDir ) ), 2.8 ) * smoothstep( 0.25, -0.55, flatNdl );
-  float edgeRim = pow( 1.0 - saturate( dot( hbMacroN, V ) ), 3.2 ) * pow( saturate( dot( -V, L ) ), 1.6 );
-  vec3 thinScatter = vec3( 0.42, 0.078, 0.020 ) * ( backLight * 0.58 + edgeRim * 0.24 )
-    * ( hbTranslucency * hbTranslucency ) * mix( 1.0, 0.42, hbHandMask );
+  float backLight = pow( saturate( dot( V, transDir ) ), 2.6 ) * smoothstep( 0.28, -0.52, flatNdl );
+  float edgeRim = pow( 1.0 - saturate( dot( hbMacroN, V ) ), 3.0 ) * pow( saturate( dot( -V, L ) ), 1.5 );
+  vec3 thinScatter = vec3( 0.44, 0.082, 0.022 ) * ( backLight * 0.62 + edgeRim * 0.26 )
+    * ( hbTranslucency * hbTranslucency );
 
   vec3 halfDir = normalize( L + V );
-  vec3 F = F_Schlick( material.specularColor, material.specularF90, saturate( dot( V, halfDir ) ) );
-  reflectedLight.directDiffuse += ( sssDiff + terminatorBleed + thinScatter )
-    * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 1.0 - F );
+  float voh = saturate( dot( V, halfDir ) );
+  // Non-plain-dielectric skin Fresnel: tight stratum-corneum n ~ 1.55 (F0 ~ 0.046) with damped grazing.
+  vec3 tightF0 = vec3( 0.046 );
+  float tightF90 = clamp( 0.88 - 0.35 * hbMicroCavityAO, 0.45, 0.90 );
+  vec3 broadF0 = vec3( 0.024 );
+  float broadRough = clamp( material.roughness * mix( 1.32, 1.18, hbHandMask ), 0.56, 0.92 );
+  float broadF90 = clamp( 0.46 - 0.24 * broadRough, 0.18, 0.45 );
 
-  // 3. Calibrated physical dual-lobe skin specular (Jimenez/Donner):
-  //    dorsal hands retain a velvety dry-satin dielectric sheen (revealing dark-skin tendons,
-  //    knuckles & micro-skin without greasy plastic glare), while palms stay softly matte-velvet
-  float ndlSpec = saturate( rawNdl );
+  vec3 Fdiff = F_Schlick( mix( broadF0, tightF0, clamp( hbOilWeight * 0.85, 0.0, 1.0 ) ), mix( broadF90, tightF90, 0.45 ), voh );
+  reflectedLight.directDiffuse += ( sssDiff + terminatorBleed + thinScatter )
+    * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 1.0 - Fdiff );
+
+  // 3. Cooperating two-lobe skin specular on distinct normals:
+  //    - Tight stratum-corneum / sebum lobe evaluated on full micro-normal (geometryNormal).
+  //    - Broad dermal-interface lobe evaluated on smoother meso-normal so micro-normals never tilt it.
+  vec3 wideN = normalize( mix( hbMesoN, geometryNormal, 0.28 ) );
+  float ndlWide = saturate( dot( wideN, L ) );
+  float ndlTight = saturate( rawNdl );
+
   PhysicalMaterial wideMat = material;
-  wideMat.roughness = clamp( material.roughness * mix( 1.26, 1.15, hbHandMask ), 0.50, 0.95 );
+  wideMat.roughness = broadRough;
+  wideMat.specularColor = broadF0;
+  wideMat.specularF90 = broadF90;
+
   PhysicalMaterial tightMat = material;
-  tightMat.roughness = clamp( material.roughness * mix( 0.52, mix( 0.74, 0.64, hbHandDorsal ), hbHandMask ), 0.34, 0.58 );
+  float minTightR = mix( 0.27, 0.22, hbHandMask );
+  tightMat.roughness = clamp( material.roughness * mix( 0.48, mix( 0.72, 0.62, hbHandDorsal ), hbHandMask ) - 0.03 * hbPoreLip, minTightR, 0.56 );
+  tightMat.specularColor = tightF0;
+  tightMat.specularF90 = tightF90;
+
+  if ( hbMucosalWet > 0.005 ) {
+    wideMat.roughness = mix( wideMat.roughness, clamp( material.roughness * 1.15, 0.34, 0.62 ), hbMucosalWet * 0.65 );
+    tightMat.roughness = mix( tightMat.roughness, clamp( 0.115 + 0.08 * material.roughness, 0.125, 0.215 ), hbMucosalWet );
+    tightMat.specularF90 = mix( tightMat.specularF90, 0.96, hbMucosalWet * 0.75 );
+  }
   if ( hbDamageWet > 0.005 ) {
     wideMat.roughness = mix( wideMat.roughness, clamp( material.roughness * 2.35, 0.15, 0.46 ), hbDamageWet * 0.78 );
     tightMat.roughness = mix( tightMat.roughness, clamp( material.roughness, 0.045, 0.22 ), hbDamageWet );
+    tightMat.specularF90 = mix( tightMat.specularF90, 1.0, hbDamageWet );
   }
 
-  vec3 specWide = BRDF_GGX( L, V, geometryNormal, wideMat );
-  vec3 specTight = BRDF_GGX( L, V, geometryNormal, tightMat );
+  vec3 specWide = BRDF_GGX( L, V, wideN, wideMat ) * ndlWide;
+  vec3 specTight = BRDF_GGX( L, V, geometryNormal, tightMat ) * ndlTight;
   float handOilMix = mix( clamp( hbOilWeight * 1.2, 0.020, 0.055 ), clamp( hbOilWeight * 2.1, 0.048, 0.085 ), hbHandDorsal );
-  float oilMix = mix( clamp( hbOilWeight * 0.56, 0.02, 0.34 ), handOilMix, hbHandMask );
+  float oilMix = mix( clamp( hbOilWeight * 0.62, 0.03, 0.38 ), handOilMix, hbHandMask );
+  if ( hbMucosalWet > 0.005 ) {
+    oilMix = mix( oilMix, 0.56, hbMucosalWet );
+  }
   if ( hbDamageWet > 0.005 ) {
     oilMix = mix( oilMix, clamp( hbOilWeight * 1.38, 0.56, 0.94 ), hbDamageWet );
   }
-  vec3 dualSpec = mix( specWide, specTight, oilMix ) * ( 1.0 + 0.32 * hbDamageWet );
-  float specOcc = ( 1.0 - 0.52 * hbHandAO ) * hbDamageSpecOcc;
-  reflectedLight.directSpecular += ndlSpec * directLight.color * dualSpec * material.multiScatteringCompensation * specOcc;
-  // Soft stratum-corneum grazing dielectric Fresnel micro-sheen on hands (velvety satin on dorsum)
-  if ( hbHandMask > 0.01 ) {
-    float handFres = pow( 1.0 - saturate( dot( geometryNormal, V ) ), 3.4 );
-    float microTilt = 0.68 + 0.32 * saturate( dot( geometryNormal, halfDir ) );
-    float fresAmt = mix( 0.010, 0.025, hbHandDorsal );
-    reflectedLight.directSpecular += directLight.color * ( fresAmt * handFres * microTilt ) * ndlSpec * hbHandMask * specOcc;
-  }
+  vec3 dualSpec = mix( specWide, specTight, oilMix ) * ( 1.0 + 0.18 * hbMucosalWet + 0.32 * hbDamageWet );
+  float specOcc = ( 1.0 - 0.72 * hbHandAO ) * ( 1.0 - hbLipSulcusOcc ) * hbDamageSpecOcc * hbCavitySpecOcc;
+  reflectedLight.directSpecular += directLight.color * dualSpec * material.multiScatteringCompensation * specOcc;
+
+  // Corneocyte / vellus asperity grazing micro-sheen occluded inside creases and pores.
+  float asperity = pow( 1.0 - saturate( dot( hbMesoN, V ) ), 3.6 ) * saturate( mesoNdl + 0.22 );
+  float aspAmt = mix( 0.012, mix( 0.014, 0.026, hbHandDorsal ), hbHandMask );
+  reflectedLight.directSpecular += directLight.color * ( aspAmt * asperity ) * specOcc;
 }
 
 void RE_IndirectDiffuse_RealisticSkin( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
   RE_IndirectDiffuse_Physical( irradiance, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
-  // Subtle warm dermal scatter in ambient/shadow fill so skin never turns dead slate-grey in shadow
+  // Subtle warm dermal scatter in ambient/shadow fill so skin never turns dead slate-grey in shadow.
   float grazing = pow( 1.0 - saturate( dot( hbMacroN, geometryViewDir ) ), 2.0 );
   reflectedLight.indirectDiffuse *= mix( vec3( 1.04, 0.985, 0.96 ), vec3( 1.12, 0.95, 0.91 ), 0.35 * hbTranslucency + 0.25 * grazing );
 }
@@ -753,29 +1554,80 @@ void RE_IndirectDiffuse_RealisticSkin( const in vec3 irradiance, const in vec3 g
 `;
 
 /**
- * Physical skin material with SSS, thin-tissue translucency, per-vertex anatomical roughness &
- * oil maps (`skinParam`), dual-lobe specular, chromophore mottling, and 3D cellular pores/creases.
+ * Physical skin material with five-scale procedural relief (chromophore mottling, freckles,
+ * veins, striae, Langer-aligned two-scale Voronoi glyphic network, furrow-junction raised-lip
+ * pores, cavity AO, normal-variance roughness), curvature-scaled chromatic SSS, and dual-lobe
+ * stratum-corneum / dermal-interface specular.
  */
-export function createRealisticSkinMaterial(colorLinear, { age = 0, isHead = false, skinMarkTex = null } = {}) {
+export function createRealisticSkinMaterial(colorLinear, {
+  age = 0,
+  isHead = false,
+  skinMarkTex = null,
+  seed = 55,
+  sex = 'female',
+  beard = 'none',
+  freckles = null,
+} = {}) {
   const baseColor = new THREE.Color().setRGB(...colorLinear, THREE.LinearSRGBColorSpace);
+  const prof = skinChromophoreProfile(colorLinear);
+  const skinSeedVal = ((Math.abs(seed | 0) * 1.6180339) % 97) + 1.13;
+  const freckleAmtVal = freckles != null
+    ? clamp(freckles, 0, 1.5)
+    : (0.28 + 0.64 * _cgHash(skinSeedVal, 3.7, 9.1)) * prof.freckleBase;
+  const stubbleAmtVal = sex === 'male'
+    ? (beard === 'stubble' ? 0.82 : /^(full|goatee|moustache)$/.test(beard ?? '') ? 0.50 : 0.28)
+    : 0.0;
+
   const mat = new THREE.MeshPhysicalMaterial({
     color: baseColor,
     vertexColors: true,
     roughness: 1.0, // driven directly by vSkinParam.x
     metalness: 0,
-    ior: 1.40, // true stratum corneum F0 ~ 0.028
+    ior: 1.55, // stratum corneum refractive index (F0 ~ 0.046)
     specularIntensity: 0.92,
   });
 
   const uAge = { value: age };
   const uIsHead = { value: isHead ? 1.0 : 0.0 };
+  const uSkinSeed = { value: skinSeedVal };
+  const uFreckleAmt = { value: freckleAmtVal };
+  const uStubbleAmt = { value: stubbleAmtVal };
+  const uMelShield = { value: prof.melaninShield };
   const uDamageCount = { value: 0 };
   const uDamageTex = { value: getEmptyDamageTexture() };
   const uSkinMarkTex = { value: skinMarkTex ?? emptySkinMarksTexture() };
   const uSkinMarkMoles = { value: 0 };
   const uSkinMarkBirths = { value: 0 };
+  const uAxillaStyle = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const uAxillaColor = { value: new THREE.Color(0x1f1712) };
+  const uHeadEyeL = { value: new THREE.Vector4(0.0315, 1.542, 0.112, 0.026) };
+  const uHeadEyeR = { value: new THREE.Vector4(-0.0315, 1.542, 0.112, 0.026) };
+  const uHeadMouth = { value: new THREE.Vector4(0.0, 1.472, 0.125, 0.0235) };
+  const uHeadNose = { value: new THREE.Vector4(0.0, 1.508, 0.136, 1.0) };
+  const uHeadLipTint = { value: new THREE.Vector4(0.0, 0.0, 0.0, 0.0) };
+  const uHeadBaseSkin = { value: new THREE.Vector4(colorLinear[0], colorLinear[1], colorLinear[2], sex === 'female' ? 1.0 : 0.0) };
   const skinMarkBuf = new Float32Array(120 * 4);
-  mat.userData.uniforms = { uAge, uIsHead, uDamageCount, uDamageTex, uSkinMarkTex, uSkinMarkMoles, uSkinMarkBirths };
+  mat.userData.uniforms = {
+    uAge,
+    uIsHead,
+    uSkinSeed,
+    uFreckleAmt,
+    uStubbleAmt,
+    uMelShield,
+    uDamageCount,
+    uDamageTex,
+    uSkinMarkTex,
+    uSkinMarkMoles,
+    uSkinMarkBirths,
+    uAxillaStyle,
+    uAxillaColor,
+    uHeadEyeL,
+    uHeadEyeR,
+    uHeadMouth,
+    uHeadNose,
+    uHeadLipTint,
+    uHeadBaseSkin,
+  };
   mat.userData.cg = {
     kind: isHead ? 'hb-head' : 'hb-body',
     get age() { return Number(uAge.value ?? 0); },
@@ -793,133 +1645,582 @@ export function createRealisticSkinMaterial(colorLinear, { age = 0, isHead = fal
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uAge = mat.userData.uniforms.uAge;
     shader.uniforms.uIsHead = mat.userData.uniforms.uIsHead;
+    shader.uniforms.uSkinSeed = mat.userData.uniforms.uSkinSeed;
+    shader.uniforms.uFreckleAmt = mat.userData.uniforms.uFreckleAmt;
+    shader.uniforms.uStubbleAmt = mat.userData.uniforms.uStubbleAmt;
+    shader.uniforms.uMelShield = mat.userData.uniforms.uMelShield;
     shader.uniforms.uDamageCount = mat.userData.damageState?.countBox ?? mat.userData.uniforms.uDamageCount;
     shader.uniforms.uDamageTex = mat.userData.uniforms.uDamageTex;
     shader.uniforms.uSkinMarkTex = mat.userData.uniforms.uSkinMarkTex;
+    if (!isHead) {
+      shader.uniforms.uAxillaStyle = mat.userData.uniforms.uAxillaStyle;
+      shader.uniforms.uAxillaColor = mat.userData.uniforms.uAxillaColor;
+    } else {
+      shader.uniforms.uHeadEyeL = mat.userData.uniforms.uHeadEyeL;
+      shader.uniforms.uHeadEyeR = mat.userData.uniforms.uHeadEyeR;
+      shader.uniforms.uHeadMouth = mat.userData.uniforms.uHeadMouth;
+      shader.uniforms.uHeadNose = mat.userData.uniforms.uHeadNose;
+      shader.uniforms.uHeadLipTint = mat.userData.uniforms.uHeadLipTint;
+      shader.uniforms.uHeadBaseSkin = mat.userData.uniforms.uHeadBaseSkin;
+    }
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute vec3 restPos;\nattribute vec4 restNorm;\nattribute vec4 skinParam;\nvarying vec3 vRestP;\nvarying vec4 vRestN;\nvarying vec4 vSkinP;${isHead ? '\nattribute vec4 creaseCoord;\nvarying vec4 vCreaseC;' : '\nattribute vec4 handCoord;\nattribute vec4 fingerCoord;\nattribute vec4 navelCoord;\nattribute vec4 navelMorph;\nvarying vec4 vHandC;\nvarying vec4 vFingerC;\nvarying vec4 vNavelC;\nvarying vec4 vNavelM;'}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvRestP = restPos;\nvRestN = restNorm;\nvSkinP = skinParam;${isHead ? '\nvCreaseC = creaseCoord;' : '\nvHandC = handCoord;\nvFingerC = fingerCoord;\nvNavelC = navelCoord;\nvNavelM = navelMorph;'}`);
+      .replace('#include <common>', `#include <common>\nattribute vec3 restPos;\nattribute vec4 restNorm;\nattribute vec4 skinParam;\nattribute vec4 skinAnat;\nvarying vec3 vRestP;\nvarying vec4 vRestN;\nvarying vec4 vSkinP;\nvarying vec4 vSkinAnat;${isHead ? '\nattribute vec4 creaseCoord;\nattribute vec4 lipCoord;\nvarying vec4 vCreaseC;\nvarying vec4 vLipC;' : '\nattribute vec4 handCoord;\nattribute vec4 fingerCoord;\nattribute vec4 navelCoord;\nattribute vec4 navelMorph;\nattribute vec4 axillaCoord;\nvarying vec4 vHandC;\nvarying vec4 vFingerC;\nvarying vec4 vNavelC;\nvarying vec4 vNavelM;\nvarying vec4 vAxillaC;'}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvRestP = restPos;\nvRestN = restNorm;\nvSkinP = skinParam;\nvSkinAnat = skinAnat;${isHead ? '\nvCreaseC = creaseCoord;\nvLipC = lipCoord;' : '\nvHandC = handCoord;\nvFingerC = fingerCoord;\nvNavelC = navelCoord;\nvNavelM = navelMorph;\nvAxillaC = axillaCoord;'}`);
 
-    const handDecl = isHead ? '\nvarying vec4 vCreaseC;\nfloat hbHeadCreaseAO;' : `\nvarying vec4 vHandC;\nvarying vec4 vFingerC;\nvarying vec4 vNavelC;\nvarying vec4 vNavelM;\nvec4 hbHandVal;\nvec4 hbNavelVal;\n${HAND_SKIN_GLSL}\n${BELLY_BUTTON_SKIN_GLSL}`;
+    const handDecl = isHead ? `
+uniform vec4 uHeadEyeL;
+uniform vec4 uHeadEyeR;
+uniform vec4 uHeadMouth;
+uniform vec4 uHeadNose;
+uniform vec4 uHeadLipTint;
+uniform vec4 uHeadBaseSkin;
+varying vec4 vCreaseC;
+varying vec4 vLipC;
+float hbHeadCreaseAO;
+vec4 hbFaceVal;
+float hbFaceWhiteRoll;
+float hbFaceWaterline;
+float hbFaceLashLine;
+float hbFaceLipSulcus;
+float hbFaceVermilion;
+float hbFaceLipMoisture;
+float hbFaceLipRefV;
+
+// Per-pixel facial micro-anatomy: infraorbital creases, wet waterline, lower lash tightline,
+// lateral canthal laugh lines, eyelid micro-pleats, alar-facial groove, nasolabial fold with
+// superolateral cheek pillow, oral parentheses dimples, sub-pixel mucocutaneous white roll,
+// and multi-scale cheiloscopic radial lip sulci with convex pillowed lobules.
+vec4 hbEvalFaceDetail( vec3 restP, vec4 creaseC, vec4 lipC, float ageT, float skinSeed, float pixFoot, float nonInner, float pMode, out float outWhiteRoll, out float outWaterlineWet, out float outLashLine, out float outLipSulcus, out float outVermilion, out float outLipMoisture, out float outLipRefV ) {
+  float fwP = max( 1e-5, length( fwidth( restP ) ) );
+  outWhiteRoll = 0.0;
+  outWaterlineWet = 0.0;
+  outLashLine = 0.0;
+  outLipSulcus = 0.0;
+  outVermilion = 0.0;
+  outLipMoisture = 0.0;
+  outLipRefV = -1.35;
+  if ( nonInner < 0.02 || restP.z < uHeadEyeL.z - 0.042 ) return vec4( 0.0 );
+
+  float hMeso = 0.0;
+  float cavDark = 0.0;
+  float rDelta = 0.0;
+  float cheekLift = 0.0;
+
+  float sHead = max( 0.72, abs( uHeadNose.w ) );
+  float asym = uHeadNose.w >= 0.0 ? 1.0 : -1.0;
+  float aaFine = 1.0 - smoothstep( 0.00028, 0.00110, fwP );
+  float aaLine = 1.0 - smoothstep( 0.00045, 0.00220, fwP );
+  float nA = cgNoise( restP * 110.0 + skinSeed ) - 0.5;
+  float nB = cgNoise( restP * 240.0 + skinSeed * 1.4 ) - 0.5;
+
+  // 1. Periorbital architecture around both eyes [lower waterline, tightline, infraorbital creases, crow-feet].
+  for ( int e = 0; e < 2; e++ ) {
+    vec4 eye = e == 0 ? uHeadEyeL : uHeadEyeR;
+    float side = e == 0 ? 1.0 : -1.0;
+    float ex = ( restP.x - eye.x ) * side;
+    float ey = restP.y - eye.y;
+    float ez = restP.z - eye.z;
+    if ( abs( ex ) > 0.032 * sHead || abs( ey ) > 0.024 * sHead || ez < -0.022 * sHead ) continue;
+    float halfW = max( 0.0095, eye.w * 0.5 );
+    float uEye = ex / halfW;
+    float spanMask = clamp( 1.0 - uEye * uEye * 0.92, 0.0, 1.0 );
+    float u01 = clamp( 0.5 + 0.5 * uEye, 0.0, 1.0 );
+    float frontGate = smoothstep( -0.016 * sHead, -0.002 * sHead, ez );
+    float loArcY = ( -0.0044 + 0.0022 * pow( uEye - 0.05, 2.0 ) ) * sHead;
+    float dyLo = loArcY - ey; // positive downward below lower lid rim
+
+    // Wet mucosal lower waterline shelf.
+    float wWater = exp( -pow( ( dyLo - 0.00032 * sHead ) / ( 0.00052 * sHead ), 2.0 ) )
+      * smoothstep( 0.02, 0.14, u01 ) * ( 1.0 - smoothstep( 0.90, 1.0, u01 ) ) * frontGate;
+    outWaterlineWet = max( outWaterlineWet, wWater );
+
+    // Soft follicular lower lash-root tightline fading out near the inner tear duct.
+    float wLash = exp( -pow( ( dyLo - 0.00145 * sHead ) / ( 0.00062 * sHead ), 2.0 ) )
+      * smoothstep( 0.12, 0.28, u01 ) * ( 1.0 - smoothstep( 0.92, 1.0, u01 ) ) * frontGate;
+    outLashLine = max( outLashLine, wLash );
+
+    // 3 delicate curved infraorbital creases [~2.4, ~5.0, ~7.8 mm below lower lid rim].
+    float loFade = pow( spanMask, 0.65 ) * frontGate * aaLine;
+    float warpE = nA * 0.00055 * sHead;
+    float ageEye = 0.56 * ( 1.0 + 1.25 * ageT );
+    float c1 = exp( -pow( ( dyLo + warpE - 0.0024 * sHead ) / ( 0.00052 * sHead ), 2.0 ) ) * 0.78;
+    float c2 = exp( -pow( ( dyLo - warpE - 0.0050 * sHead ) / ( 0.00068 * sHead ), 2.0 ) ) * 0.96;
+    float c3 = exp( -pow( ( dyLo + warpE * 0.8 - 0.0078 * sHead ) / ( 0.00084 * sHead ), 2.0 ) ) * 0.62;
+    float infra = ( c1 + c2 + c3 ) * loFade * ageEye;
+    hMeso -= infra * 0.000118;
+    cavDark += infra * 0.28;
+    rDelta += infra * 0.07;
+
+    // 4 fanned lateral canthal laugh-line crinkles outside outer corner.
+    float latX = ( ex - halfW * 0.94 );
+    if ( latX > -0.001 * sHead && latX < 0.017 * sHead ) {
+      vec2 rel = vec2( latX, ey + 0.0008 * sHead );
+      float rRad = length( rel );
+      float ang = atan( rel.y, max( 0.0001, rel.x ) );
+      float rEnv = smoothstep( 0.0015 * sHead, 0.0040 * sHead, rRad ) * ( 1.0 - smoothstep( 0.0105 * sHead, 0.0165 * sHead, rRad ) );
+      float fan = 0.0;
+      fan += exp( -pow( ( ang - ( -0.40 + nA * 0.08 ) ) / 0.068, 2.0 ) ) * 0.70;
+      fan += exp( -pow( ( ang - ( -0.14 - nA * 0.07 ) ) / 0.062, 2.0 ) ) * 0.92;
+      fan += exp( -pow( ( ang - ( 0.11 + nA * 0.06 ) ) / 0.065, 2.0 ) ) * 0.86;
+      fan += exp( -pow( ( ang - ( 0.34 - nA * 0.08 ) ) / 0.070, 2.0 ) ) * 0.58;
+      float crow = fan * rEnv * frontGate * aaLine * ( 0.44 + 0.88 * ageT );
+      hMeso -= crow * 0.000112;
+      cavDark += crow * 0.26;
+      rDelta += crow * 0.06;
+    }
+
+    // Silky thin-skin mobile eyelid horizontal-oblique micro-pleats.
+    float lidSkinMask = exp( -pow( ex / ( halfW * 1.05 ), 2.0 ) )
+      * exp( -pow( ( ey - 0.001 * sHead ) / ( 0.0105 * sHead ), 2.0 ) ) * frontGate * aaFine;
+    float pleat = sin( ( ey * 2900.0 + nB * 2.2 ) * 3.14159 );
+    hMeso += pleat * 0.000018 * lidSkinMask;
+  }
+
+  // 2. Alar-facial nostril groove, quadratic nasolabial smile fold + cheek pillow, and mouth parentheses.
+  float adx = abs( restP.x - uHeadNose.x );
+  float sideFace = restP.x >= uHeadNose.x ? 1.0 : -1.0;
+  float noseY = uHeadNose.y;
+  float mouthX = uHeadMouth.x;
+  float mouthY = uHeadMouth.y;
+  float mouthHW = max( 0.016, uHeadMouth.w );
+  float faceZGate = smoothstep( uHeadEyeL.z - 0.022 * sHead, uHeadEyeL.z + 0.006 * sHead, restP.z );
+
+  // Crisp C-shaped alar-facial groove wrapping around nostril wing.
+  vec2 alarP = vec2( adx - 0.0158 * sHead, restP.y - ( noseY - 0.0036 * sHead ) );
+  float alarDist = abs( length( alarP * vec2( 1.25, 0.82 ) ) - 0.0046 * sHead );
+  float alarGate = smoothstep( 0.011 * sHead, 0.0145 * sHead, adx ) * ( 1.0 - smoothstep( 0.020 * sHead, 0.024 * sHead, adx ) );
+  float wAlarG = exp( -pow( alarDist / ( 0.00125 * sHead ), 2.0 ) ) * alarGate * faceZGate * aaLine;
+  hMeso -= wAlarG * 0.000145;
+  cavDark += wAlarG * 0.30;
+  rDelta += wAlarG * 0.09;
+
+  // Quadratic nasolabial fold descending from alar wing past oral corner + superolateral cheek pillow.
+  float nlX0 = 0.0155 * sHead;
+  float nlY0 = noseY - 0.0035 * sHead;
+  float nlX1 = mouthHW + 0.0068 * sHead;
+  float nlY1 = mouthY - 0.0025 * sHead;
+  float tNL = clamp( ( nlY0 - restP.y ) / max( 0.010, nlY0 - nlY1 ), -0.08, 1.12 );
+  float nlCurveX = mix( nlX0, nlX1, clamp( tNL, 0.0, 1.0 ) ) + 0.0038 * sHead * sin( 3.14159 * clamp( tNL, 0.0, 1.0 ) );
+  float nlSpan = smoothstep( 0.0, 0.14, tNL ) * ( 1.0 - smoothstep( 0.84, 1.12, tNL ) );
+  float dNL = adx - nlCurveX;
+  float asymNL = sideFace * asym > 0.0 ? 1.18 : 0.94;
+  float nlStrength = ( 0.58 + 0.85 * ageT ) * asymNL * nlSpan * faceZGate * aaLine;
+  float wNL = exp( -pow( dNL / ( 0.0018 * sHead ), 2.0 ) ) * nlStrength;
+  float wNLPillow = exp( -pow( ( dNL - 0.0068 * sHead ) / ( 0.0052 * sHead ), 2.0 ) ) * nlStrength;
+  hMeso -= wNL * 0.000155;
+  cheekLift += wNLPillow * 0.000095;
+  cavDark += wNL * 0.30;
+  rDelta += wNL * 0.06 - wNLPillow * 0.028;
+
+  // Delicate oral-commissure parentheses smile arcs lateral to each mouth corner.
+  float parX = abs( restP.x - mouthX ) - ( mouthHW + 0.0038 * sHead );
+  float parY = restP.y - mouthY;
+  float parCurveX = parX + 0.0018 * sHead * pow( parY / ( 0.009 * sHead ), 2.0 );
+  float wPar = exp( -pow( parCurveX / ( 0.0011 * sHead ), 2.0 ) )
+    * exp( -pow( parY / ( 0.0068 * sHead ), 2.0 ) ) * faceZGate * aaLine * ( 0.45 + 0.55 * ageT );
+  hMeso -= wPar * 0.000085;
+  cavDark += wPar * 0.18;
+
+  // 3. Sub-pixel mucocutaneous white-roll ridge, vermilion contour & multi-scale cheiloscopic lip sulci.
+  if ( lipC.w > 0.01 && lipC.x > -0.68 ) {
+    float vVerm = lipC.x;
+    float archSign = lipC.y;
+    float uArch = lipC.z;
+    float auArch = abs( uArch );
+    float isUp = smoothstep( -0.18, 0.22, archSign );
+    float cellEdge = ( cgNoise( restP * 420.0 + skinSeed * 1.1 ) - 0.5 ) * 0.024;
+    float cupidRef = isUp * ( 0.028 * exp( -pow( ( auArch - 0.145 ) / 0.058, 2.0 ) ) - 0.034 * exp( -pow( uArch / 0.045, 2.0 ) ) );
+    float loCornerRef = ( 1.0 - isUp ) * ( -0.055 * smoothstep( 0.64, 0.98, auArch ) );
+    float vRef = vVerm + cupidRef + loCornerRef + cellEdge;
+    outLipRefV = vRef;
+
+    // Cutaneous white roll sits strictly outside vermilion [prominent on upper Cupid bow, subtle form roll on lower lip].
+    float rollStr = mix( 0.26, 0.96, isUp ) * ( 1.0 - 0.78 * smoothstep( 0.62, 0.96, auArch ) );
+    float wWhite = exp( -pow( ( vRef + 0.095 ) / 0.082, 2.0 ) ) * rollStr * lipC.w * faceZGate;
+    outWhiteRoll = wWhite;
+    hMeso += wWhite * 0.000064;
+    rDelta -= wWhite * 0.052;
+
+    // Asymmetric dermatological mucocutaneous border: crisp ~0.8 mm on upper Cupid bow, soft ~1.4 mm feather on lower lip.
+    float bLo = mix( -0.115, -0.048, isUp );
+    float bHi = mix( 0.185, 0.105, isUp );
+    float wVerm = smoothstep( bLo, bHi, vRef ) * ( 1.0 - smoothstep( 1.24, 1.54, vVerm ) ) * lipC.w;
+    outVermilion = wVerm;
+
+    if ( wVerm > 0.005 ) {
+      float sulcEnv = smoothstep( -0.02, 0.18, vRef )
+        * ( 1.0 - smoothstep( 0.96, 1.26, vRef ) )
+        * ( 1.0 - 0.56 * smoothstep( 0.72, 1.00, auArch ) );
+      float fanSlope = mix( 0.34, -0.15, isUp );
+      float uFan = uArch * ( 1.0 + fanSlope * ( 0.82 - clamp( vRef, 0.0, 1.0 ) ) );
+      float meander = ( cgFbm( vec3( uArch * 5.8 + skinSeed, vRef * 1.4, archSign * 1.7 ) ) - 0.5 ) * 0.042;
+
+      // Scale A: Median sagittal raphe sulcus [central tubercle cleft & subtle lower bilobe crease].
+      float uMed = uArch + ( cgNoise( vec3( vRef * 3.4, archSign * 3.1, skinSeed ) ) - 0.5 ) * 0.014;
+      float medSulc = exp( -pow( uMed / 0.023, 2.0 ) )
+        * smoothstep( 0.12, 0.42, vRef )
+        * ( 1.0 - smoothstep( 0.92, 1.20, vRef ) )
+        * mix( 0.56, 0.94, isUp );
+
+      // Scale B: True 11:1 physical-aspect anisotropic Voronoi radial-vertical sulci + sleek vertical pillowed lobules.
+      vec3 r1P, h1P;
+      hbVoronoi3( vec3( ( uFan + meander ) * 9.6 + skinSeed * 0.4, vRef * 0.28 + archSign * 4.7, skinSeed * 0.13 ), r1P, h1P );
+      float edgeP = r1P.y - r1P.x;
+      float primSulc = pow( 1.0 - smoothstep( 0.0, 0.155, edgeP ), 1.75 ) * ( 0.48 + 0.52 * h1P.x );
+      float primPillow = smoothstep( 0.05, 0.34, edgeP ) * ( 1.0 - 0.22 * r1P.x * r1P.x );
+
+      // Scale C: Secondary finer continuous radial micro-sulci [~1.1 mm pitch, 12:1 vertical elongation].
+      vec3 r1S, h1S;
+      hbVoronoi3( vec3( ( uFan - meander * 0.6 ) * 21.0 + 13.7, vRef * 0.68 + archSign * 9.1, skinSeed * 0.29 ), r1S, h1S );
+      float edgeS = r1S.y - r1S.x;
+      float secSulc = pow( 1.0 - smoothstep( 0.0, 0.175, edgeS ), 1.85 ) * ( 0.42 + 0.58 * h1S.x ) * 0.42 * aaFine;
+
+      // Scale D: Subtle velvety epidermal micro-facets on dry upper vermilion [never scaly].
+      float dryZone = ( 1.0 - smoothstep( 0.38, 0.78, vRef ) ) * mix( 0.38, 0.85, isUp ) * aaFine;
+      float obA = 1.0 - abs( cgNoise( vec3( ( uArch * 26.0 + vRef * 6.5 ) + skinSeed, vRef * 11.0, archSign * 2.3 ) ) * 2.0 - 1.0 );
+      float obB = 1.0 - abs( cgNoise( vec3( ( uArch * 26.0 - vRef * 6.5 ) + 7.9, vRef * 11.0 + skinSeed, archSign * 3.7 ) ) * 2.0 - 1.0 );
+      float rhombSulc = ( pow( obA, 4.6 ) + pow( obB, 4.6 ) ) * 0.11 * dryZone;
+
+      float rawSulc = clamp( max( medSulc * 0.86, primSulc * mix( 1.06, 0.64, isUp ) ) + secSulc * mix( 1.0, 0.76, isUp ) + rhombSulc, 0.0, 1.10 );
+      float totalSulc = rawSulc * sulcEnv * aaLine;
+      float pillowArch = primPillow * ( 1.0 - 0.60 * medSulc ) * sulcEnv * aaLine;
+
+      outLipSulcus = clamp( totalSulc, 0.0, 1.0 ) * wVerm;
+      hMeso += ( pillowArch * 0.000068 - totalSulc * 0.000132 ) * mix( 1.12, 0.68, isUp ) * wVerm;
+      rDelta += ( outLipSulcus * 0.15 - pillowArch * 0.045 * wVerm );
+
+      // Hydrated lower-lip crest & Klein wet-dry mucosal moisture [occluded inside sulci].
+      float moistZone = ( ( 1.0 - isUp ) * smoothstep( 0.06, 0.44, vRef ) * ( 0.66 + 0.34 * smoothstep( 0.32, 0.78, vRef ) )
+        + isUp * 0.42 * smoothstep( 0.56, 0.94, vRef ) )
+        * ( 1.0 - smoothstep( 1.06, 1.36, vRef ) )
+        * ( 1.0 - 0.50 * smoothstep( 0.70, 1.0, auArch ) );
+      outLipMoisture = clamp( moistZone * wVerm * ( 1.0 - 0.84 * clamp( totalSulc, 0.0, 1.0 ) ), 0.0, 1.0 );
+    }
+  } else {
+    float amxLip = abs( restP.x - mouthX );
+    float lipSpanX = clamp( 1.0 - pow( amxLip / ( mouthHW * 1.03 ), 2.0 ), 0.0, 1.0 );
+    if ( lipSpanX > 0.01 && abs( restP.y - mouthY ) < 0.016 * sHead && restP.z > uHeadMouth.z - 0.022 * sHead ) {
+      float cupid = 0.00105 * sHead * exp( -pow( amxLip / ( 0.0023 * sHead ), 2.0 ) );
+      float upB = mouthY + 0.0086 * pow( lipSpanX, 0.45 ) * sHead - cupid;
+      float loB = mouthY - 0.0078 * pow( lipSpanX, 0.55 ) * sHead;
+      float dWhite = min( abs( restP.y - upB ), abs( restP.y - loB ) );
+      float wWhite = exp( -pow( dWhite / ( 0.00078 * sHead ), 2.0 ) ) * pow( lipSpanX, 0.35 ) * faceZGate;
+      outWhiteRoll = wWhite;
+      hMeso += wWhite * 0.000056;
+      rDelta -= wWhite * 0.05;
+      if ( pMode < -0.05 ) {
+        float lipAmt = clamp( -pMode, 0.0, 1.0 ) * aaFine;
+        float uLip = ( restP.x - mouthX ) / max( 0.014, mouthHW );
+        float dyLip = restP.y - mouthY;
+        float uFan = uLip * ( 1.0 + 11.0 * abs( dyLip ) );
+        vec3 r1F, h1F;
+        hbVoronoi3( vec3( uFan * 9.4 + skinSeed * 0.4, dyLip * 115.0, restP.z * 35.0 ), r1F, h1F );
+        float sulcus = pow( 1.0 - smoothstep( 0.0, 0.17, r1F.y - r1F.x ), 1.65 );
+        float pillow = smoothstep( 0.06, 0.34, r1F.y - r1F.x );
+        outLipSulcus = clamp( sulcus, 0.0, 1.0 ) * lipAmt;
+        hMeso += ( pillow * 0.000058 - sulcus * 0.000125 ) * lipAmt;
+        rDelta += outLipSulcus * 0.14 - pillow * 0.05;
+      }
+    }
+  }
+
+  return vec4( hMeso + cheekLift, clamp( cavDark, 0.0, 0.58 ), clamp( rDelta, -0.10, 0.28 ), cheekLift );
+}` : `\nuniform vec4 uAxillaStyle;\nuniform vec3 uAxillaColor;\nvarying vec4 vHandC;\nvarying vec4 vFingerC;\nvarying vec4 vNavelC;\nvarying vec4 vNavelM;\nvarying vec4 vAxillaC;\nvec4 hbHandVal;\nvec4 hbNavelVal;\nvec4 hbAxillaVal;\n${HAND_SKIN_GLSL}\n${BELLY_BUTTON_SKIN_GLSL}\n${AXILLA_SKIN_GLSL}`;
     const handColor = isHead ? `
         hbHandMask = 0.0;
         hbHandAO = 0.0;
         hbHandDorsal = 0.0;
         hbHeadCreaseAO = 0.0;
+        hbFaceWhiteRoll = 0.0;
+        hbFaceWaterline = 0.0;
+        hbFaceLashLine = 0.0;
+        hbFaceLipSulcus = 0.0;
+        hbFaceVermilion = 0.0;
+        hbFaceLipMoisture = 0.0;
+        hbFaceLipRefV = -1.35;
+        float hbFacePixFoot = length( fwidth( vRestP ) );
+        hbFaceVal = hbEvalFaceDetail( vRestP, vCreaseC, vLipC, uAge, uSkinSeed, hbFacePixFoot, 1.0 - smoothstep( 0.08, 0.45, vRestN.w ), vSkinP.w, hbFaceWhiteRoll, hbFaceWaterline, hbFaceLashLine, hbFaceLipSulcus, hbFaceVermilion, hbFaceLipMoisture, hbFaceLipRefV );
         if ( vCreaseC.y > 0.01 ) {
           float wUpFold = exp( -0.5 * vCreaseC.x * vCreaseC.x ) * vCreaseC.y;
-          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.72, 0.62, 0.60 ), wUpFold * 0.68 );
-          hbHeadCreaseAO = max( hbHeadCreaseAO, wUpFold * 0.75 );
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.72, 0.62, 0.60 ), wUpFold * 0.72 );
+          hbHeadCreaseAO = max( hbHeadCreaseAO, wUpFold * 0.78 );
+        }
+        // Sub-pixel physiological & cosmetic vermilion lip chromophores [zero outer triangle bleed].
+        if ( hbFaceVermilion > 0.005 ) {
+          vec3 hbBaseSk = max( uHeadBaseSkin.rgb, vec3( 0.015, 0.010, 0.008 ) );
+          float hbIsFem = uHeadBaseSkin.w;
+          float hbSkLum = dot( hbBaseSk, vec3( 0.2126, 0.7152, 0.0722 ) );
+          float hbDarkT = 1.0 - smoothstep( 0.038, 0.24, hbSkLum );
+          float hbIsUpLip = smoothstep( -0.18, 0.22, vLipC.y );
+          float hbWetZone = smoothstep( 0.32, 0.88, hbFaceLipRefV ) * ( 1.0 - 0.30 * smoothstep( 1.08, 1.40, hbFaceLipRefV ) );
+          float hbCapMott = 0.88 + 0.24 * cgFbm( vRestP * 195.0 + uSkinSeed );
+
+          // 1. Oxyhemoglobin [HbO2] Q-band absorption [absorbs green > blue >> red for true living rose-pink hue].
+          float hbFairBoost = smoothstep( 0.22, 0.56, hbSkLum );
+          float hbLoFair = ( 1.0 - hbIsUpLip ) * ( 0.16 + 0.18 * hbFairBoost );
+          float hbHemeOD = ( mix( 0.56, 0.74, hbIsFem ) + 0.24 * hbFairBoost + hbLoFair + 0.38 * hbWetZone ) * ( 1.0 - 0.68 * hbDarkT ) * hbCapMott;
+          vec3 hbLipRgb = diffuseColor.rgb * exp( -hbHemeOD * vec3( 0.26, 0.84, 0.58 ) );
+          // Oxygenated papillary dermal rose scatter [gives fair/light lower lips rich rosy-pink body so wet specular highlights pop].
+          vec3 hbRoseScale = mix( vec3( 0.73, 0.35, 0.42 ), vec3( 0.82, 0.40, 0.47 ), hbIsUpLip );
+          vec3 hbRoseTarget = hbBaseSk * hbRoseScale + vec3( 0.032, 0.007, 0.012 ) * ( 1.0 - hbDarkT );
+          hbLipRgb = mix( hbLipRgb, hbRoseTarget, ( mix( 0.32, 0.48, hbIsFem ) + 0.16 * hbWetZone ) * ( 1.0 - 0.85 * hbDarkT ) );
+
+          // 2. Fitzpatrick V-VI physiological two-toned vermilion [melanotic cocoa-plum border -> rose-mauve inner mucosa].
+          if ( hbDarkT > 0.01 ) {
+            float hbOuterMel = smoothstep( -0.02, 0.16, hbFaceLipRefV )
+              * ( 1.0 - smoothstep( 0.34, 0.78, hbFaceLipRefV ) )
+              * ( 0.52 + 0.48 * hbIsUpLip );
+            hbLipRgb *= exp( -hbDarkT * hbOuterMel * vec3( 0.30, 0.48, 0.44 ) );
+            vec3 hbDarkMucosa = hbBaseSk * vec3( 1.24, 0.72, 0.84 ) + vec3( 0.028, 0.0065, 0.0095 );
+            float hbInnerMuc = smoothstep( 0.22, 0.84, hbFaceLipRefV );
+            hbLipRgb = mix( hbLipRgb, hbDarkMucosa, hbDarkT * hbInnerMuc * 0.66 );
+          }
+
+          // 3. Optional cosmetic lip tint / satin lipstick [fades naturally into inner wet mucosa].
+          if ( uHeadLipTint.w > 0.01 ) {
+            float hbCosmW = uHeadLipTint.w * ( 1.0 - 0.48 * smoothstep( 0.86, 1.20, hbFaceLipRefV ) );
+            float hbShadeRel = dot( diffuseColor.rgb, vec3( 0.3333 ) ) / max( 0.02, dot( hbBaseSk, vec3( 0.3333 ) ) );
+            vec3 hbTintCol = uHeadLipTint.rgb * clamp( hbShadeRel, 0.52, 1.18 );
+            hbLipRgb = mix( hbLipRgb, hbTintCol, clamp( hbCosmW, 0.0, 0.90 ) );
+          }
+
+          diffuseColor.rgb = mix( diffuseColor.rgb, hbLipRgb, hbFaceVermilion );
         }
         if ( vCreaseC.w > 0.01 ) {
           float wMouthFiss = exp( -0.5 * vCreaseC.z * vCreaseC.z ) * vCreaseC.w;
-          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.58, 0.44, 0.44 ), wMouthFiss * 0.72 );
-          hbHeadCreaseAO = max( hbHeadCreaseAO, wMouthFiss * 0.85 );
-        }` : `
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.46, 0.26, 0.26 ), wMouthFiss * 0.78 );
+          hbHeadCreaseAO = max( hbHeadCreaseAO, wMouthFiss * 0.88 );
+        }
+        // Periorbital, alar, nasolabial & lip sulcus warm Beer-Lambert optical shading.
+        diffuseColor.rgb *= exp( -hbFaceVal.y * vec3( 0.36, 0.58, 0.66 ) );
+        diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.045, 0.80, 0.82 ), hbFaceWaterline * 0.68 );
+        diffuseColor.rgb *= exp( -hbFaceLashLine * vec3( 0.32, 0.42, 0.50 ) * 0.42 );
+        // Blanched taut-collagen cutaneous white-roll highlight right outside upper Cupid bow.
+        diffuseColor.rgb *= 1.0 + vec3( 0.024, 0.026, 0.036 ) * hbFaceWhiteRoll;
+        if ( hbFaceLipSulcus > 0.005 ) {
+          diffuseColor.rgb *= exp( -hbFaceLipSulcus * vec3( 0.18, 0.48, 0.44 ) * 0.44 );
+        }
+        hbHeadCreaseAO = max( hbHeadCreaseAO, hbFaceVal.y * 0.82 );` : `
         hbHandMask = vHandC.w;
         hbHandDorsal = smoothstep( -0.25, 0.35, vHandC.z );
         float bodyViewDist = length( vViewPosition );
         hbHandVal = hbEvalHandDetail( vHandC, vFingerC, vRestP, uAge, bodyViewDist );
         hbNavelVal = hbEvalNavelDetail( vNavelC, vNavelM, vRestP, uAge, bodyViewDist );
-        hbHandAO = max( hbHandVal.y, hbNavelVal.y );
+        hbAxillaVal = hbEvalAxillaDetail( vAxillaC, vRestP, uAxillaStyle, uAge, bodyViewDist );
+        hbHandAO = max( max( hbHandVal.y, hbNavelVal.y ), hbAxillaVal.z );
+        if ( vAxillaC.w > 0.005 ) {
+          diffuseColor.rgb = mix( diffuseColor.rgb, uAxillaColor, hbAxillaVal.y * ( 0.42 + 0.58 * uAxillaStyle.w ) );
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.78, 0.67, 0.64 ), hbAxillaVal.z );
+        }
         if ( vNavelC.w > 0.005 ) {
           diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.75, 0.62, 0.59 ), hbNavelVal.y );
           diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.96, 0.91, 0.89 ), hbNavelVal.z * 0.45 );
         }
         if ( vHandC.w > 0.005 ) {
-          // Warm rosy-taupe dermal occlusion inside palmar flexion lines & dorsal knuckle folds
-          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.76, 0.63, 0.61 ), hbHandVal.y );
-          // Delicate subcutaneous cool blue-teal hint along dorsal hand & volar wrist veins (scaled by skin luminance)
-          float handLum = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
-          float veinVis = smoothstep( 0.025, 0.24, handLum );
-          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.70, 0.88, 0.96 ), hbHandVal.z * 0.52 * veinVis );
-          // Authentic palmar & volar-finger capillary mottling (delicate rosy capillary reticulation
-          // with complementary 3-6 mm pale-ivory Bier spots across palm & volar finger pads — Image 2)
-          float palmMottW = smoothstep( 0.26, -0.18, vHandC.z ) * vHandC.w;
-          if ( palmMottW > 0.01 ) {
-            float mottVis = 0.48 + 0.52 * smoothstep( 0.02, 0.20, handLum );
-            float pCapBroad = cgFbm( vRestP * 72.0 + 4.1 );
-            float pCapMed = cgNoise( vRestP * 150.0 + 13.7 );
-            float pCapFine = cgNoise( vRestP * 270.0 + 7.2 );
-            float pBier1 = smoothstep( 0.56, 0.78, cgNoise( vRestP * 185.0 + 21.3 ) );
-            float pBier2 = smoothstep( 0.58, 0.80, cgNoise( vRestP * 320.0 + 9.4 ) );
-            float bierSpots = clamp( pBier1 * 0.75 + pBier2 * 0.50, 0.0, 1.0 );
-            float pRosy = smoothstep( 0.34, 0.66, 0.42 * pCapBroad + 0.38 * pCapMed + 0.20 * pCapFine )
-              * ( 1.0 - 0.82 * bierSpots );
-            diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.115, 0.855, 0.890 ), pRosy * 0.72 * palmMottW * mottVis );
-            diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.110, 1.095, 1.072 ), bierSpots * 0.68 * palmMottW * mottVis );
-          }
+          diffuseColor.rgb = hbApplyHandChromophores( diffuseColor.rgb, vHandC, vFingerC, hbHandVal, hbHandCreaseLip, vRestP, uMelShield );
         }`;
     const handRough = isHead ? `
+        if ( hbFaceVermilion > 0.01 ) {
+          float hbIsUpR = smoothstep( -0.18, 0.22, vLipC.y );
+          float hbWetR = smoothstep( 0.30, 0.88, hbFaceLipRefV ) * ( 1.0 - 0.30 * smoothstep( 1.08, 1.38, hbFaceLipRefV ) );
+          float hbTargetLipR = mix( mix( 0.26, 0.17, hbWetR ), mix( 0.46, 0.33, hbWetR ), hbIsUpR );
+          float hbTargetLipO = mix( mix( 0.36, 0.52, hbWetR ), mix( 0.15, 0.28, hbWetR ), hbIsUpR );
+          roughnessFactor = mix( roughnessFactor, hbTargetLipR, hbFaceVermilion );
+          hbOilWeight = mix( hbOilWeight, hbTargetLipO, hbFaceVermilion );
+          hbTranslucency = mix( hbTranslucency, 0.64, hbFaceVermilion );
+        }
+        roughnessFactor = clamp( roughnessFactor + hbFaceVal.z, 0.16, 0.92 );
+        if ( hbFaceWaterline > 0.02 ) {
+          roughnessFactor = mix( roughnessFactor, 0.18, hbFaceWaterline * 0.82 );
+          hbOilWeight = mix( hbOilWeight, 0.42, hbFaceWaterline * 0.82 );
+        }
+        if ( hbFaceLashLine > 0.02 ) {
+          roughnessFactor = clamp( roughnessFactor + hbFaceLashLine * 0.14, 0.16, 0.92 );
+        }
+        hbMucosalWet = max( hbFaceLipMoisture * ( 1.0 - 0.85 * hbHeadCreaseAO ), hbFaceWaterline * 0.62 );
+        hbLipSulcusOcc = clamp( hbFaceLipSulcus * 0.62, 0.0, 0.68 );
         if ( hbHeadCreaseAO > 0.01 ) {
           roughnessFactor = clamp( roughnessFactor + hbHeadCreaseAO * 0.22, 0.16, 0.92 );
           hbOilWeight *= ( 1.0 - 0.82 * hbHeadCreaseAO );
           hbHandAO = hbHeadCreaseAO * 0.65;
         }` : `
         if ( vHandC.w > 0.005 ) {
-          roughnessFactor = clamp( vSkinP.x + microRough * ( 1.0 - 0.65 * vHandC.w ) + uAge * 0.04 + hbHandVal.w, 0.16, 0.94 );
-          hbOilWeight = clamp( hbOilWeight * ( 1.0 - 0.75 * hbHandVal.y ), 0.004, 0.65 );
+          roughnessFactor = clamp( vSkinP.x + microRough * ( 1.0 - 0.65 * vHandC.w ) + uAge * 0.04 + hbHandVal.w - 0.035 * hbHandCreaseLip, 0.16, 0.94 );
+          hbOilWeight = clamp( hbOilWeight * ( 1.0 - 0.78 * hbHandVal.y ), 0.004, 0.65 );
         }
         if ( vNavelC.w > 0.005 ) {
           roughnessFactor = clamp( roughnessFactor + hbNavelVal.w, 0.16, 0.94 );
           hbOilWeight = clamp( hbOilWeight * ( 1.0 - 0.82 * hbNavelVal.y ), 0.004, 0.65 );
+        }
+        if ( vAxillaC.w > 0.005 ) {
+          roughnessFactor = clamp( roughnessFactor + hbAxillaVal.w, 0.16, 0.94 );
+          hbOilWeight = clamp( hbOilWeight * ( 1.0 - 0.42 * hbAxillaVal.z - 0.28 * hbAxillaVal.y ), 0.004, 0.65 );
         }`;
     const handNormal = isHead ? `
         if ( vCreaseC.y > 0.01 ) {
           float wUpFold = exp( -0.5 * vCreaseC.x * vCreaseC.x ) * vCreaseC.y;
           float wHood = exp( -0.5 * pow( ( vCreaseC.x - 1.55 ) / 1.15, 2.0 ) ) * vCreaseC.y;
           float wTarsal = exp( -0.5 * pow( ( vCreaseC.x + 1.65 ) / 1.10, 2.0 ) ) * vCreaseC.y;
-          hMeters += -0.00058 * wUpFold + 0.00032 * wHood + 0.00024 * wTarsal;
+          hMeso += -0.00064 * wUpFold + 0.00026 * wHood + 0.00034 * wTarsal;
         }
         if ( vCreaseC.w > 0.01 ) {
           float wMouthFiss = exp( -0.5 * vCreaseC.z * vCreaseC.z ) * vCreaseC.w;
-          hMeters -= 0.00046 * wMouthFiss;
+          hMeso -= 0.00048 * wMouthFiss;
+        }
+        hMeso += hbFaceVal.x;
+        // Subtle frontalis forehead lines & cervical necklace creases [deepen with age].
+        if ( vSkinP.w > -0.05 && vRestN.w < 0.25 ) {
+          float fLineEnv = smoothstep( 1.535, 1.565, vRestP.y ) * ( 1.0 - smoothstep( 1.595, 1.615, vRestP.y ) )
+            * exp( -pow( vRestP.x / 0.044, 2.0 ) ) * smoothstep( 0.04, 0.09, vRestP.z );
+          float fWave = sin( ( vRestP.y * 290.0 ) + cgNoise( vRestP * 42.0 + uSkinSeed ) * 1.4 );
+          hMeso -= pow( max( 0.0, fWave ), 6.0 ) * fLineEnv * ( 0.000018 + 0.000085 * uAge );
+          float neckEnv = ( 1.0 - smoothstep( 1.385, 1.425, vRestP.y ) ) * smoothstep( 1.31, 1.345, vRestP.y )
+            * smoothstep( -0.02, 0.045, vRestP.z );
+          float nWave = sin( vRestP.y * 225.0 + cgNoise( vRestP * 38.0 ) * 1.1 );
+          hMeso -= pow( max( 0.0, nWave ), 8.0 ) * neckEnv * ( 0.000022 + 0.000075 * uAge );
         }` : `
         if ( vHandC.w > 0.005 ) {
-          hMeters += hbHandVal.x;
+          hMeso += hbHandVal.x;
         }
         if ( vNavelC.w > 0.005 ) {
-          hMeters += hbNavelVal.x;
+          hMeso += hbNavelVal.x;
+        }
+        if ( vAxillaC.w > 0.005 ) {
+          hMeso += hbAxillaVal.x;
+        }
+        // Continuous cervical necklace creases on upper neck mesh.
+        if ( vRestP.y > 1.295 && vRestP.y < 1.415 && abs( vRestP.x ) < 0.085 && vRestP.z > -0.015 ) {
+          float neckBodyEnv = smoothstep( 1.295, 1.335, vRestP.y ) * smoothstep( -0.015, 0.045, vRestP.z );
+          float nWaveB = sin( vRestP.y * 225.0 + cgNoise( vRestP * 38.0 ) * 1.1 );
+          hMeso -= pow( max( 0.0, nWaveB ), 8.0 ) * neckBodyEnv * ( 0.000020 + 0.000070 * uAge );
         }`;
 
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform float uAge;\nuniform float uIsHead;\nvarying vec3 vRestP;\nvarying vec4 vRestN;\nvarying vec4 vSkinP;\n${NOISE_GLSL}\nfloat hbCellularPores( vec3 p );\n${handDecl}`)
+      .replace('#include <common>', `#include <common>\nuniform float uAge;\nuniform float uIsHead;\nuniform float uSkinSeed;\nuniform float uFreckleAmt;\nuniform float uStubbleAmt;\nuniform float uMelShield;\nvarying vec3 vRestP;\nvarying vec4 vRestN;\nvarying vec4 vSkinP;\nvarying vec4 vSkinAnat;\n${NOISE_GLSL}\nfloat hbCellularPores( vec3 p );\nvoid hbVoronoi3( vec3 p, out vec3 r123, out vec3 h123 );\n${handDecl}`)
       .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${REALISTIC_SKIN_GLSL}\n${SKIN_MARK_GLSL}\nvec4 hbMarkVal;\nfloat hbMarkPoreKeep;\n${DAMAGE_SKIN_GLSL}\nHbDamageOut hbDmg;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        // Multi-scale physiological skin mottling (hemoglobin capillary blotches + melanin micro-speckles)
-        float capMott = cgFbm( vRestP * 26.0 + 3.1 );
-        float fineMott = cgFbm( vRestP * 92.0 + 11.7 );
-        float freckle = smoothstep( 0.63, 0.78, cgFbm( vRestP * 145.0 + 5.4 ) );
-        diffuseColor.rgb *= 0.962 + 0.075 * capMott + 0.032 * ( fineMott - 0.5 );
-        diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.045, 0.968, 0.955 ), smoothstep( 0.44, 0.72, capMott ) * 0.55 );
-        diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.91, 0.84, 0.78 ), freckle * ( 0.22 + 0.28 * uAge ) * ( 1.0 - step( vSkinP.w, -0.05 ) ) );${handColor}`)
+        // Scale 1 [Macro]: Beer-Lambert eumelanin/hemoglobin mottling (hue-shifting, never flat grey clouds).
+        float hbMacroPixFoot = length( fwidth( vRestP ) );
+        vec2 mWarp = vec2(
+          cgNoise( vRestP * 14.0 + uSkinSeed ) - 0.5,
+          cgNoise( vRestP * 14.0 + vec3( 0.0, 9.2, uSkinSeed ) ) - 0.5
+        ) * 0.06;
+        float mBroad = cgFbm( vec3( vRestP.x + mWarp.x, vRestP.y, vRestP.z + mWarp.y ) * 11.0 + uSkinSeed ) - 0.5;
+        float mMid = cgFbm( vRestP * 28.0 + vec3( 5.1, uSkinSeed, 0.0 ) ) - 0.5;
+        float capFine = cgFbm( vRestP * 82.0 + vec3( 11.7, 0.0, 4.3 ) ) - 0.5;
+        float hbNonLipMacro = ${isHead ? '( ( 1.0 - smoothstep( -0.16, 0.02, vLipC.x ) ) * smoothstep( -0.35, -0.02, vSkinP.w ) * ( 1.0 - smoothstep( 0.08, 0.45, vRestN.w ) ) )' : '( smoothstep( -0.25, -0.02, vSkinP.w ) * ( 1.0 - smoothstep( 0.08, 0.45, vRestN.w ) ) )'};
+        float dMel = mBroad * 0.095 + mMid * 0.045 + 0.045 * clamp( vSkinAnat.x, 0.0, 1.0 ) * ( 0.4 + 0.6 * uMelShield );
+        float dHeme = ( mBroad * 0.055 + capFine * 0.065 ) * uMelShield;
+        diffuseColor.rgb *= exp( -dMel * vec3( 0.58, 0.96, 1.40 ) - dHeme * vec3( 0.08, 0.80, 0.68 ) );
+        // Solar-convexity clustered organic Coast-of-Maine freckles [ephelides & solar lentigines].
+        if ( uFreckleAmt > 0.01 && vSkinAnat.x > 0.02 && hbNonLipMacro > 0.05 ) {
+          float frMask = hbEvalFreckles( vRestP, hbMacroPixFoot, uSkinSeed, vSkinAnat.x ) * vSkinAnat.x * hbNonLipMacro * ( 0.72 + 0.28 * uAge );
+          diffuseColor.rgb *= exp( -( frMask * uFreckleAmt * 0.42 ) * vec3( 0.54, 0.96, 1.45 ) );
+        }
+        // Subtle 1.4-3.8 mm facial dermal capillary & ivory island micro-reticulation.
+        if ( uIsHead > 0.5 && hbNonLipMacro > 0.05 ) {
+          float fCap = cgFbm( vRestP * 260.0 + uSkinSeed * 0.9 );
+          float fIsl = smoothstep( 0.58, 0.80, cgNoise( vRestP * 340.0 + vec3( 4.3, 1.7, 9.1 ) ) );
+          float fRosy = smoothstep( 0.34, 0.66, fCap ) * ( 1.0 - 0.75 * fIsl ) * uMelShield;
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.055, 0.925, 0.945 ), fRosy * 0.45 * hbNonLipMacro );
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.038, 1.036, 1.028 ), fIsl * 0.42 * hbNonLipMacro );
+        }
+        // Subtle blue-green subcutaneous venous mottling.
+        if ( vSkinAnat.y > 0.01 && hbNonLipMacro > 0.05 ) {
+          float vwx = ( cgFbm( vRestP * 18.0 + vec3( 3.1, 0.0, 0.0 ) ) - 0.5 ) * 0.08;
+          float vwy = ( cgFbm( vRestP * 18.0 + vec3( 0.0, 8.7, 0.0 ) ) - 0.5 ) * 0.08;
+          float vn1 = 1.0 - abs( cgNoise( vec3( vRestP.x + vwx, vRestP.y + vwy, vRestP.z ) * 32.0 + uSkinSeed ) * 2.0 - 1.0 );
+          float vn2 = 1.0 - abs( cgNoise( vec3( vRestP.x - vwy, vRestP.y + vwx, vRestP.z ) * 64.0 + vec3( 0.0, 7.2, 0.0 ) ) * 2.0 - 1.0 );
+          float veinNet = clamp( ( pow( vn1, 5.2 ) * 0.72 + pow( vn2, 6.0 ) * 0.42 ) * vSkinAnat.y * uMelShield, 0.0, 1.0 ) * hbNonLipMacro;
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.84, 0.94, 0.985 ), veinNet * 0.26 );
+        }
+        // Subtle striae cutis [stretch marks] encoded as negative vSkinAnat.z.
+        hbStriaeSmooth = 1.0;
+        float hbStriaeMask = 0.0;
+        if ( vSkinAnat.z < -0.01 ) {
+          float strZone = -vSkinAnat.z;
+          float sWarp = ( cgFbm( vRestP * vec3( 26.0, 16.0, 26.0 ) + uSkinSeed ) - 0.5 ) * 0.85;
+          float sRidge = 1.0 - abs( sin( ( vRestP.x * 135.0 + vRestP.z * 135.0 + sWarp * 4.5 + cgNoise( vRestP * 22.0 ) * 2.1 ) * 3.14159 ) );
+          hbStriaeMask = smoothstep( 0.76, 0.96, sRidge ) * strZone * smoothstep( 0.35, 0.72, cgNoise( vRestP * 19.0 + vec3( 4.1, 0.0, 0.0 ) ) );
+          diffuseColor.rgb *= 1.0 + vec3( 0.036, 0.033, 0.038 ) * hbStriaeMask;
+          hbStriaeSmooth = 1.0 - 0.65 * hbStriaeMask;
+        }
+        // Male lower-face sub-epidermal follicular beard shadow.
+        if ( vSkinAnat.w < -0.01 && uStubbleAmt > 0.01 && hbNonLipMacro > 0.05 ) {
+          diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.88, 0.92, 0.94 ), uStubbleAmt * 0.18 * hbNonLipMacro );
+        }${handColor}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        float microRough = ( cgNoise( vRestP * 480.0 ) - 0.5 ) * 0.075;
-        // Anti-aliased Nyquist band-limiting on cellular pores & sub-millimetre moles/birthmarks
+        // Hoist screen-space derivatives into uniform control flow before any conditional branch.
         float pixFoot = length( fwidth( vRestP ) );
-        float hbMarkGate = ${isHead ? '( smoothstep( -0.32, -0.05, vSkinP.w ) * ( 1.0 - smoothstep( 0.08, 0.45, vRestN.w ) ) )' : '( ( 1.0 - ( 1.0 - smoothstep( -0.30, 0.05, vHandC.z ) ) * vHandC.w ) * ( 1.0 - vFingerC.w ) * ( 1.0 - ( 1.0 - smoothstep( 0.72, 1.25, length( vNavelC.xy ) ) ) * vNavelC.w ) )'};
+        float viewDistSkin = length( vViewPosition );
+        float hbMarkGate = ${isHead ? '( ( 1.0 - smoothstep( -0.18, 0.01, vLipC.x ) ) * smoothstep( -0.32, -0.05, vSkinP.w ) * ( 1.0 - smoothstep( 0.08, 0.45, vRestN.w ) ) )' : '( ( 1.0 - ( 1.0 - smoothstep( -0.30, 0.05, vHandC.z ) ) * vHandC.w ) * ( 1.0 - vFingerC.w ) * ( 1.0 - ( 1.0 - smoothstep( 0.72, 1.25, length( vNavelC.xy ) ) ) * vNavelC.w ) )'};
         vec3 hbPreMarkCol = diffuseColor.rgb;
         hbMarkVal = hbEvalSkinMarks( vRestP, pixFoot, diffuseColor.rgb, hbMarkPoreKeep );
         diffuseColor.rgb = mix( hbPreMarkCol, diffuseColor.rgb, hbMarkGate );
         hbMarkVal *= hbMarkGate;
         hbMarkPoreKeep = mix( 1.0, hbMarkPoreKeep, hbMarkGate );
-        float poreMaskR = max( 0.0, vSkinP.w ) * hbMarkPoreKeep;
-        float nyquistFade = 1.0 - smoothstep( 0.00018, 0.00046, pixFoot );
-        float nearCam = ( 1.0 - smoothstep( 0.85, 2.4, length( vViewPosition ) ) ) * nyquistFade;
-        hbPoreVal = poreMaskR > 0.02 && nearCam > 0.01 ? hbCellularPores( vRestP * 1750.0 ) : 0.0;
-        float porePit = hbPoreVal * poreMaskR * nearCam;
-        // Pore pits are slightly darker & rougher inside, suppressing specular oil inside pore cavities
-        diffuseColor.rgb *= 1.0 - 0.085 * porePit;
-        roughnessFactor = clamp( vSkinP.x + microRough * nyquistFade + porePit * 0.20 + uAge * 0.05, 0.16, 0.92 );
+
+        // Physically calibrated Nyquist passbands so portrait close-ups retain crisp glyphic & pore detail.
+        float aaPrimary = ( 1.0 - smoothstep( 0.00030, 0.00120, pixFoot ) ) * ( 1.0 - smoothstep( 1.1, 2.8, viewDistSkin ) );
+        float aaSecondary = ( 1.0 - smoothstep( 0.00018, 0.00062, pixFoot ) ) * ( 1.0 - smoothstep( 0.75, 1.8, viewDistSkin ) );
+        float aaPore = ( 1.0 - smoothstep( 0.00028, 0.00110, pixFoot ) ) * ( 1.0 - smoothstep( 1.0, 2.6, viewDistSkin ) );
+
+        // Scale 4 [Sub-pixel]: Spatial sebum breakup + high-frequency micro-roughness breakup.
+        float hbCutaneousKeep = ${isHead ? 'clamp( 1.0 - smoothstep( -0.18, -0.01, vLipC.x ), 0.0, 1.0 )' : '1.0'};
+        float sebumBreak = ( cgFbm( vRestP * 19.0 + uSkinSeed * 0.7 ) - 0.5 ) * 0.10 * hbCutaneousKeep;
+        float microRough = ( ( cgNoise( vRestP * 580.0 ) - 0.5 ) * 0.055 + ( cgNoise( vRestP * 1720.0 ) - 0.5 ) * 0.035 );
+        float poreMaskR = max( 0.0, vSkinP.w ) * hbCutaneousKeep * hbMarkPoreKeep * hbStriaeSmooth;
+        float poreSizeR = abs( vSkinAnat.w );
+
+        hbPoreLip = 0.0;
+        float hbGlyphFollicle = 0.0;
+        vec3 hbRawMicroGrad = vec3( 0.0 );
+        vec4 hbGlyph = hbEvalGlyphicAndPores(
+          vRestP,
+          vRestN.xyz,
+          uIsHead,
+          poreSizeR,
+          poreMaskR,
+          uAge,
+          uSkinSeed,
+          aaPrimary,
+          aaSecondary,
+          aaPore,
+          hbPoreLip,
+          hbGlyphFollicle,
+          hbRawMicroGrad
+        );
+        float nonLipGlyph = hbCutaneousKeep * smoothstep( -0.25, 0.05, vSkinP.w ) * ( 1.0 - 0.55 * hbHandMask * ( 1.0 - hbHandDorsal ) );
+        hbMicroGradRest = hbRawMicroGrad * hbCutaneousKeep * ( 1.0 - hbHandMask ) * hbStriaeSmooth * smoothstep( -0.25, 0.05, vSkinP.w );
+        float porePit = hbGlyph.w * nonLipGlyph;
+        hbPoreVal = porePit;
+        hbSulciVal = hbGlyph.z * nonLipGlyph * hbStriaeSmooth;
+        hbMicroCavityAO = clamp( ( hbSulciVal * 0.42 + porePit * 0.62 ) * ( 0.78 + 0.35 * uAge ), 0.0, 0.85 );
+
+        // Height-field cavity AO darkens furrows & pores with warm dermal self-scattering.
+        diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.80, 0.71, 0.68 ), hbMicroCavityAO * 0.68 );
+        // Male stubble follicle hair cores inside active furrow-junction pores.
+        if ( vSkinAnat.w < -0.01 && uStubbleAmt > 0.05 ) {
+          diffuseColor.rgb *= 1.0 - 0.38 * hbGlyphFollicle * uStubbleAmt * nonLipGlyph;
+        }
+        // Normal-variance-to-roughness folding [Toksvig / LEAN] + sebum-modulated base roughness.
+        float unresolvedVar = 0.0115 * ( 1.0 - aaPrimary * aaPrimary )
+          + 0.0038 * ( 1.0 - aaSecondary * aaSecondary )
+          + ( 0.0085 * poreSizeR * poreMaskR ) * ( 1.0 - aaPore * aaPore );
+        float baseR = clamp( vSkinP.x + sebumBreak + microRough * ( 0.55 + 0.45 * aaPrimary ) + hbMicroCavityAO * 0.16 + uAge * 0.05 - 0.055 * hbStriaeMask, 0.16, 0.94 );
+        roughnessFactor = clamp( sqrt( baseR * baseR + unresolvedVar ), 0.16, 0.94 );
         hbTranslucency = clamp( vSkinP.y, 0.0, 1.0 );
-        hbOilWeight = clamp( vSkinP.z * ( 1.0 - 0.65 * porePit ), 0.02, 0.65 );${handRough}
+        hbFibrous = clamp( max( vSkinAnat.z, 0.0 ), 0.0, 1.0 );
+        hbOilWeight = clamp( vSkinP.z * ( 1.0 - sebumBreak * 2.2 ) * ( 1.0 - 0.62 * hbMicroCavityAO ) * ( 1.0 + 0.25 * hbStriaeMask ), 0.02, 0.65 );
+        hbMucosalWet = 0.0;
+        hbLipSulcusOcc = 0.0;
+        hbCavitySpecOcc = clamp( 1.0 - 0.42 * hbMicroCavityAO, 0.48, 1.0 );${handRough}
         roughnessFactor = clamp( roughnessFactor + hbMarkVal.y, 0.16, 0.94 );
         hbTranslucency = clamp( hbTranslucency + hbMarkVal.w, 0.0, 1.0 );
         hbOilWeight = clamp( hbOilWeight * hbMarkVal.z, 0.004, 0.65 );
         hbDamageWet = 0.0;
         hbDamageSpecOcc = 1.0;
-        hbSulciVal = 0.0;
         hbDmg.heightM = 0.0;
         hbDmg.breach = 0.0;
         hbDmg.poreKeep = 1.0;
@@ -932,94 +2233,308 @@ export function createRealisticSkinMaterial(colorLinear, { age = 0, isHead = fal
           hbOilWeight = hbDmg.oil;
           hbDamageSpecOcc = hbDmg.specOcc;
           hbDamageWet = hbDmg.breach * ( 1.0 - smoothstep( 0.048, 0.26, hbDmg.rough ) );
-        }
-        // Macro polygonal Langer skin lines (cristae & sulci cutis), radially pulled around scabs/wounds
-        float macroSulciFade = ( 1.0 - smoothstep( 0.55, 1.15, length( vViewPosition ) ) )
-          * ( 1.0 - smoothstep( 0.00016, 0.00032, pixFoot ) );
-        float sulciKeep = poreMaskR * ( 1.0 - 0.85 * hbHandMask ) * ( 1.0 - 0.92 * hbDmg.breach ) * hbDmg.poreKeep;
-        if ( macroSulciFade > 0.01 && sulciKeep > 0.02 ) {
-          hbSulciVal = hbLangerSulci( vRestP + hbDmg.skinPull ) * macroSulciFade * sulciKeep;
-          diffuseColor.rgb *= 1.0 - 0.042 * hbSulciVal;
-          roughnessFactor = clamp( roughnessFactor + 0.055 * hbSulciVal, 0.042, 0.95 );
+          hbSulciVal *= ( 1.0 - 0.94 * hbDmg.breach ) * hbDmg.poreKeep;
         }`)
       .replace('#include <normal_fragment_maps>', `hbMacroN = nonPerturbedNormal;
         #include <normal_fragment_maps>
-        float pixFootN = length( fwidth( vRestP ) );
-        float nearN = ( 1.0 - smoothstep( 0.85, 2.4, length( vViewPosition ) ) ) * ( 1.0 - smoothstep( 0.00018, 0.00050, pixFootN ) );
-        float hMeters = 0.0;
+        // Hoist curvature & triangle-constant linear derivatives in uniform control flow.
+        vec3 dRestX = dFdx( vRestP );
+        vec3 dRestY = dFdy( vRestP );
+        float pixFootN = max( length( dRestX ), length( dRestY ) );
+        float dPosView = max( 1e-4, length( fwidth( vViewPosition ) ) );
+        hbCurvM = clamp( length( fwidth( nonPerturbedNormal ) ) / dPosView, 0.0, 140.0 );
+        hbLangerVec = hbLangerDir( vRestP, vRestN.xyz, uIsHead );
+        float viewDistN = length( vViewPosition );
+        float aaPrimN = ( 1.0 - smoothstep( 0.00030, 0.00120, pixFootN ) ) * ( 1.0 - smoothstep( 1.1, 2.8, viewDistN ) );
+        float hMeso = 0.0;
+        float hMicroExtra = 0.0;
+        vec2 dMicroGrad = vec2( dot( hbMicroGradRest, dRestX ), dot( hbMicroGradRest, dRestY ) );
         vec3 pulledRestP = vRestP + hbDmg.skinPull;
-        if ( nearN > 0.01 ) {
-          float pMode = vSkinP.w;
-          if ( pMode < -0.05 ) {
-            // Fine vertical vermilion lip sulci + secondary cross-creases (~75 microns physical relief)
-            float lipAmt = clamp( -pMode, 0.0, 1.0 ) * nearN;
-            float sulci = cgFbm( vec3( pulledRestP.x * 1450.0, pulledRestP.y * 260.0, pulledRestP.z * 420.0 ) ) - 0.5;
-            float fineLip = cgNoise( vec3( pulledRestP.x * 2600.0, pulledRestP.y * 540.0, pulledRestP.z * 780.0 ) ) - 0.5;
-            hMeters = ( sulci * 0.000078 + fineLip * 0.000022 ) * lipAmt;
-          } else {
-            // Anti-aliased physical pore cavities (~44 microns) + polygonal Langer sulci (~28 microns) + micro-grain
-            float pStr = pMode * nearN;
-            float bodyGrainW = 1.0 - hbHandMask;
-            float poreRelief = dot( hbDmg.skinPull, hbDmg.skinPull ) > 1e-10
-              ? hbCellularPores( pulledRestP * 1750.0 )
-              : hbPoreVal;
-            float langer = cgNoise( pulledRestP * 960.0 ) - 0.5;
-            float fineCrease = ( cgFbm( vec3( pulledRestP.x * 360.0, pulledRestP.y * 860.0, pulledRestP.z * 480.0 ) ) - 0.5 ) * uAge;
-            hMeters = -poreRelief * 0.000044 * pStr - hbSulciVal * 0.000028 + ( langer * ( 0.000018 + 0.000018 * uAge ) + fineCrease * 0.000042 ) * nearN * bodyGrainW;
-          }
+        float pMode = vSkinP.w;
+        float hbIsLipMicro = ${isHead ? 'max( step( pMode, -0.05 ), step( -0.06, vLipC.x ) * vLipC.w )' : 'step( pMode, -0.05 )'};
+        if ( hbIsLipMicro > 0.5 ) {
+          // Multi-scale radial & rhomboid vermilion lip sulci handled analytically in hbEvalFaceDetail.
+          dMicroGrad = vec2( 0.0 );
+        } else {
+          float bodyGrainW = 1.0 - hbHandMask;
+          float fineCrease = ( cgFbm( vec3( pulledRestP.x * 360.0, pulledRestP.y * 860.0, pulledRestP.z * 480.0 ) ) - 0.5 ) * uAge;
+          hMeso += fineCrease * 0.000038 * aaPrimN * bodyGrainW;
         }${handNormal}
-        hMeters += hbMarkVal.x;
+        hMeso += hbMarkVal.x;
         if ( uDamageCount > 0 ) {
           // Breached epidermis removes intact skin pores while taut edematous wheals stretch & smooth pores.
-          hMeters = hMeters * ( 1.0 - 0.85 * hbDmg.breach ) * hbDmg.poreKeep + hbDmg.heightM;
+          float dmgKeep = ( 1.0 - 0.85 * hbDmg.breach ) * hbDmg.poreKeep;
+          dMicroGrad *= dmgKeep;
+          hMicroExtra *= dmgKeep;
+          hMeso = hMeso * ( 1.0 - 0.72 * hbDmg.breach ) + hbDmg.heightM;
         }
-        normal = hbPerturbPhysicalHeight( -vViewPosition, normal, hMeters, faceDirection );`);
+        dMicroGrad += vec2( dFdx( hMicroExtra ), dFdy( hMicroExtra ) );
+        vec3 hbOutMesoN;
+        vec3 hbOutMicroN;
+        hbPerturbMesoMicroGrad( -vViewPosition, normal, hMeso, dMicroGrad, faceDirection, hbOutMesoN, hbOutMicroN );
+        hbMesoN = hbOutMesoN;
+        normal = hbOutMicroN;`);
   };
-  mat.customProgramCacheKey = () => (isHead ? 'hb-realistic-head' : 'hb-realistic-body');
+  mat.customProgramCacheKey = () => (isHead ? 'hb-realistic-head-v5' : 'hb-realistic-body-v5');
   return mat;
 }
 
-/** Attach stationary `restPos`, `restNorm`, and anatomical `skinParam` attributes to the body mesh. */
-export function applyBodySkinAttributes(geometry, handBones) {
+/**
+ * Single O(V + F) pass computing discrete mean-curvature convexity & concavity proxies across
+ * the canonical skin mesh so freckles, solar tanning, and cavity AO align with 3D anatomy.
+ */
+export function computeSkinCurvature(positions, normals, faces) {
+  const nVerts = positions.length / 3;
+  const sumX = new Float32Array(nVerts);
+  const sumY = new Float32Array(nVerts);
+  const sumZ = new Float32Array(nVerts);
+  const edgeLenSum = new Float32Array(nVerts);
+  const deg = new Uint16Array(nVerts);
+
+  const addEdge = (a, b) => {
+    const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
+    const bx = positions[b * 3], by = positions[b * 3 + 1], bz = positions[b * 3 + 2];
+    const len = Math.hypot(bx - ax, by - ay, bz - az);
+    sumX[a] += bx; sumY[a] += by; sumZ[a] += bz; edgeLenSum[a] += len; deg[a]++;
+    sumX[b] += ax; sumY[b] += ay; sumZ[b] += az; edgeLenSum[b] += len; deg[b]++;
+  };
+
+  for (let t = 0; t < faces.length; t += 3) {
+    const a = faces[t], b = faces[t + 1], c = faces[t + 2];
+    addEdge(a, b);
+    addEdge(b, c);
+    addEdge(c, a);
+  }
+
+  const convexity = new Float32Array(nVerts);
+  const concavity = new Float32Array(nVerts);
+  for (let v = 0; v < nVerts; v++) {
+    const d = deg[v];
+    if (!d) continue;
+    const inv = 1 / d;
+    const dx = positions[v * 3] - sumX[v] * inv;
+    const dy = positions[v * 3 + 1] - sumY[v] * inv;
+    const dz = positions[v * 3 + 2] - sumZ[v] * inv;
+    const avgEdge = Math.max(0.0015, edgeLenSum[v] * inv);
+    const k = (dx * normals[v * 3] + dy * normals[v * 3 + 1] + dz * normals[v * 3 + 2]) / avgEdge;
+    convexity[v] = smoothstep(0.015, 0.22, k);
+    concavity[v] = smoothstep(0.015, 0.22, -k);
+  }
+  return { convexity, concavity };
+}
+
+/**
+ * Parse a single vertex record from `people.subsurface` (`HBS1` binary format: 8-byte header
+ * followed by `[female, male]` blocks of `32520 * 8` bytes). Falls back gracefully if absent.
+ */
+export function readSubsurfaceVertex(subsurface, sex, v, bmi = 22.5) {
+  if (!subsurface || subsurface.length < 16) {
+    return { dermisMm: 1.6, fatMm: 6.0, tendonWeight: 0, isBone: false, isCartilage: false, fibreDir: [0, 1, 0] };
+  }
+  const nVerts = (subsurface[4] | (subsurface[5] << 8) | (subsurface[6] << 16) | (subsurface[7] << 24)) >>> 0;
+  if (v < 0 || v >= nVerts) {
+    return { dermisMm: 1.6, fatMm: 6.0, tendonWeight: 0, isBone: false, isCartilage: false, fibreDir: [0, 1, 0] };
+  }
+  const sexOff = sex === 'male' ? nVerts * 8 : 0;
+  const rec = 8 + sexOff + v * 8;
+  if (rec + 7 >= subsurface.length) {
+    return { dermisMm: 1.6, fatMm: 6.0, tendonWeight: 0, isBone: false, isCartilage: false, fibreDir: [0, 1, 0] };
+  }
+  const dermisMm = subsurface[rec] * 0.1;
+  const fatLeanMm = subsurface[rec + 1] * 0.5;
+  const fatGainMm = subsurface[rec + 2] * 0.5;
+  const bmiT = clamp((bmi - 20.5) / 12.0, 0, 1.4);
+  const fatMm = Math.max(0.25, fatLeanMm + fatGainMm * bmiT);
+  const code = subsurface[rec + 3];
+  const tendonWeight = code <= 100 ? code / 100 : 0;
+  const isBone = code === 200;
+  const isCartilage = code === 210;
+  const toSigned = (b) => (b > 127 ? b - 256 : b) / 127;
+  const fibreDir = _normVec3(toSigned(subsurface[rec + 4]), toSigned(subsurface[rec + 5]), toSigned(subsurface[rec + 6]));
+  return { dermisMm, fatMm, tendonWeight, isBone, isCartilage, fibreDir };
+}
+
+/**
+ * Attach stationary `restPos`, `restNorm`, anatomical `skinParam` (roughness, translucency,
+ * dual-lobe oil, pore mask), and `skinAnat` (solarConvexity, veinMask, fibrousAniso, poreSize)
+ * attributes to the body mesh, plus regional physiological vertex color variation (before
+ * `paintHands` and `buildBellyButtonSkinData` apply hand/navel overrides).
+ */
+export function applyBodySkinAttributes(geometry, handBones, options = {}) {
+  const {
+    people = null,
+    trunkSource = null,
+    person = null,
+    params = null,
+    skinColor = null,
+    curvature = null,
+  } = options;
   const pos = geometry.getAttribute('position');
   const norm = geometry.getAttribute('normal');
+  const col = geometry.getAttribute('color');
   const si = geometry.getAttribute('skinIndex');
   const sw = geometry.getAttribute('skinWeight');
   const n = pos.count;
   const restPos = new Float32Array(pos.array);
   const restNorm = new Float32Array(n * 4);
   const skinParam = new Float32Array(n * 4);
+  const skinAnat = new Float32Array(n * 4);
+
+  const sex = person?.sex ?? params?.sex ?? 'female';
+  const bmi = person?.bmi ?? params?.bmi ?? 22.5;
+  const age = person?.age ?? params?.age ?? 34;
+  const subsurface = people?.subsurface ?? null;
+  const striaeBase = clamp(smoothstep(20, 32, bmi) * 0.65 + 0.35 * smoothstep(24, 55, age), 0, 1);
+
+  const sr = Math.max(0.015, skinColor?.[0] ?? 0.45);
+  const sgC = Math.max(0.010, skinColor?.[1] ?? 0.28);
+  const sb = Math.max(0.008, skinColor?.[2] ?? 0.20);
+  const skinLuma = 0.2126 * sr + 0.7152 * sgC + 0.0722 * sb;
+  const darkTone = 1 - smoothstep(0.04, 0.30, skinLuma);
+  const soleTargetMul = [
+    mix(1.10, Math.min(3.1, (sr + 0.125) / sr), darkTone),
+    mix(1.07, Math.min(3.2, (sgC + 0.072) / sgC), darkTone),
+    mix(1.08, Math.min(3.3, (sb + 0.052) / sb), darkTone),
+  ];
 
   for (let i = 0; i < n; i++) {
-    const x = pos.getX(i), y = pos.getY(i);
-    if (norm) {
-      restNorm[i * 4] = norm.getX(i);
-      restNorm[i * 4 + 1] = norm.getY(i);
-      restNorm[i * 4 + 2] = norm.getZ(i);
-    } else {
-      restNorm[i * 4 + 2] = 1;
-    }
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ax = Math.abs(x);
+    const nx = norm ? norm.getX(i) : 0;
+    const ny = norm ? norm.getY(i) : 0;
+    const nz = norm ? norm.getZ(i) : 1;
+    restNorm[i * 4] = nx;
+    restNorm[i * 4 + 1] = ny;
+    restNorm[i * 4 + 2] = nz;
     restNorm[i * 4 + 3] = 0;
+
     let hand = 0;
     if (si && sw) {
       for (let k = 0; k < 4; k++) {
         if (handBones.includes(si.array[i * 4 + k])) hand += sw.array[i * 4 + k];
       }
     }
-    // Slight sheen over clavicles / shoulders & hands; higher translucency in fingers
-    const shoulderSheen = smoothstep(1.24, 1.38, y) * (1 - smoothstep(0.18, 0.26, Math.abs(x)));
-    const rough = 0.61 - 0.07 * shoulderSheen + 0.04 * hand;
-    const trans = 0.16 + 0.26 * hand + 0.05 * shoulderSheen;
-    const oil = 0.11 + 0.08 * shoulderSheen;
-    const pores = 0.22 + 0.15 * shoulderSheen + 0.18 * hand;
-    skinParam[i * 4] = rough;
-    skinParam[i * 4 + 1] = trans;
-    skinParam[i * 4 + 2] = oil;
-    skinParam[i * 4 + 3] = pores;
+
+    const srcV = trunkSource ? trunkSource[i] : -1;
+    const sub = srcV >= 0 ? readSubsurfaceVertex(subsurface, sex, srcV, bmi) : null;
+    const conv = (curvature && srcV >= 0) ? curvature.convexity[srcV] : 0.45;
+    const conc = (curvature && srcV >= 0) ? curvature.concavity[srcV] : 0.0;
+
+    // 1. Seborrheic zones (chest V-zone, shoulders/clavicles, upper back, lower neck).
+    const shoulderZone = smoothstep(1.24, 1.38, y) * (1 - smoothstep(0.18, 0.27, ax));
+    const chestV = smoothstep(1.16, 1.29, y) * (1 - smoothstep(1.36, 1.41, y)) * (1 - smoothstep(0.06, 0.12, ax)) * smoothstep(0.02, 0.08, z);
+    const upperBack = smoothstep(1.14, 1.28, y) * (1 - smoothstep(1.37, 1.42, y)) * (1 - smoothstep(0.09, 0.16, ax)) * smoothstep(-0.02, -0.08, z);
+    const sebum = clamp(Math.max(shoulderZone, chestV * 0.92, upperBack * 0.80), 0, 1);
+
+    // 2. Dry extensor zones (forearms, elbows, knees, shins, outer calves).
+    const forearm = smoothstep(0.16, 0.24, ax) * smoothstep(0.75, 0.92, y) * (1 - smoothstep(1.12, 1.24, y)) * (1 - hand);
+    const elbow = smoothstep(0.16, 0.22, ax) * gauss(y - 1.07, 0.065) * smoothstep(0.1, -0.45, nz);
+    const knee = (1 - smoothstep(0.12, 0.18, ax)) * gauss(y - 0.46, 0.065) * smoothstep(0.15, 0.72, nz);
+    const shin = (1 - smoothstep(0.11, 0.17, ax)) * smoothstep(0.12, 0.22, y) * (1 - smoothstep(0.38, 0.45, y)) * smoothstep(0.25, 0.80, nz);
+    const dryZone = clamp(Math.max(forearm * 0.65, elbow * 0.95, knee * 0.90, shin * 0.82), 0, 1);
+
+    // 3. Plantar sole detection (hypopigmented, pore-free, slightly rougher weight-bearing skin).
+    const isSole = clamp(
+      Math.max(1 - smoothstep(0.018, 0.032, y), smoothstep(0.082, 0.040, y) * smoothstep(-0.22, -0.58, ny)),
+      0,
+      1,
+    );
+
+    // 4. Baseline calibrated so lateral abdomen/flank stays near rough ~ 0.60–0.62, oil ~ 0.10–0.12
+    //    (preserves umbilical scar contrast assertions in test/belly-button.test.mjs).
+    let rough = 0.61 - 0.085 * sebum + 0.085 * dryZone + 0.04 * hand + 0.06 * isSole;
+    let oil = 0.11 + 0.105 * sebum - 0.055 * dryZone - 0.06 * isSole;
+    let pores = 0.22 + 0.20 * sebum - 0.10 * dryZone + 0.16 * hand;
+    let poreSize = 0.34 + 0.30 * sebum - 0.12 * dryZone;
+    if (isSole > 0.02) {
+      pores *= 1 - isSole;
+      poreSize *= 1 - isSole;
+    }
+
+    // 5. Subsurface translucency coupled to thin dermis + fat from subsurface.bin.
+    let trans = 0.16 + 0.24 * hand + 0.06 * shoulderZone;
+    let fibrousAniso = 0.0;
+    let thinFatBoost = 0.5;
+    if (sub) {
+      const totalDepthMm = sub.dermisMm + sub.fatMm;
+      thinFatBoost = 1 - smoothstep(2.0, 14.0, totalDepthMm);
+      trans = clamp(0.12 + 0.26 * hand + 0.18 * thinFatBoost, 0.08, 0.92);
+      if (sub.tendonWeight > 0.08) {
+        fibrousAniso = clamp(sub.tendonWeight * (0.45 + 0.55 * thinFatBoost), 0, 0.92);
+      }
+    }
+    // Striae-susceptible zones (outer hips/glutes, upper outer thighs, lower flanks) encode negative fibrousAniso.
+    if (fibrousAniso < 0.15 && striaeBase > 0.05) {
+      const hipStriae = smoothstep(0.78, 0.86, y) * (1 - smoothstep(0.95, 1.03, y)) * smoothstep(0.10, 0.16, ax);
+      const thighStriae = smoothstep(0.60, 0.68, y) * (1 - smoothstep(0.80, 0.86, y)) * smoothstep(0.11, 0.16, ax);
+      const sZone = Math.max(hipStriae, thighStriae * 0.82);
+      if (sZone > 0.04) {
+        const asymPatch = smoothstep(0.32, 0.72, noise3(x * 11 + 2.3, y * 11, z * 11));
+        fibrousAniso = -clamp(sZone * striaeBase * (0.55 + 0.45 * asymPatch), 0, 0.85);
+      }
+    }
+
+    // 6. Subcutaneous venous visibility mask (forearms/volar wrists, clavicles, dorsal feet, inner calves).
+    const volarWrist = smoothstep(0.18, 0.25, ax) * smoothstep(0.75, 0.88, y) * (1 - smoothstep(1.06, 1.15, y)) * smoothstep(-0.1, 0.45, nz);
+    const dorsalFoot = smoothstep(0.032, 0.055, y) * (1 - smoothstep(0.095, 0.14, y)) * smoothstep(0.25, 0.75, ny);
+    const innerCalf = (1 - smoothstep(0.12, 0.18, ax)) * smoothstep(0.12, 0.20, y) * (1 - smoothstep(0.36, 0.44, y)) * smoothstep(0.0, 0.6, -Math.sign(x || 1) * nx);
+    const latNeck = smoothstep(1.33, 1.40, y) * smoothstep(0.025, 0.065, ax) * (1 - smoothstep(0.09, 0.13, ax));
+    const veinMask = clamp(
+      Math.max(volarWrist * 0.72, chestV * 0.45, dorsalFoot * 0.76, innerCalf * 0.42, latNeck * 0.56) * (0.45 + 0.55 * thinFatBoost) * (1 - isSole),
+      0,
+      0.85,
+    );
+
+    // 7. Solar exposure & convexity mask (guides freckles & subtle sun-warmed melanin shift).
+    const shadedCrease = Math.max(
+      gauss(y - 1.24, 0.08) * (1 - smoothstep(0.06, 0.14, ax)) * (1 - smoothstep(-0.2, 0.4, Math.abs(nx))),
+      (1 - smoothstep(0.03, 0.075, ax)) * smoothstep(0.45, 0.75, y) * (1 - smoothstep(0.82, 0.90, y)),
+    );
+    const exposure = clamp(
+      Math.max(shoulderZone * 0.92, upperBack * 0.76, chestV * 0.68, forearm * 0.85, shin * 0.52, dorsalFoot * 0.65, hand * 0.70) * (1 - 0.75 * shadedCrease) * (1 - isSole),
+      0,
+      1,
+    );
+    const solarConvexity = clamp(exposure * (0.48 + 0.52 * conv), 0, 1);
+
+    // 8. Regional physiological body color multipliers (hands & navel override later in buildHuman).
+    if (col && hand < 0.05) {
+      let tr = 1.0, tg = 1.0, tb = 1.0;
+      tr *= 1 - 0.015 * solarConvexity;
+      tg *= 1 - 0.024 * solarConvexity;
+      tb *= 1 - 0.036 * solarConvexity;
+      const jointWarm = clamp(Math.max(elbow, knee, shoulderZone * 0.42), 0, 1);
+      tr *= 1 + 0.024 * jointWarm;
+      tg *= 1 - 0.026 * jointWarm;
+      tb *= 1 - 0.028 * jointWarm;
+      tr *= 1 - 0.08 * conc;
+      tg *= 1 - 0.12 * conc;
+      tb *= 1 - 0.13 * conc;
+      if (isSole > 0.01) {
+        tr *= mix(1.0, soleTargetMul[0], isSole);
+        tg *= mix(1.0, soleTargetMul[1], isSole);
+        tb *= mix(1.0, soleTargetMul[2], isSole);
+      }
+      col.setXYZ(i, col.getX(i) * tr, col.getY(i) * tg, col.getZ(i) * tb);
+    }
+
+    skinParam[i * 4] = clamp(rough, 0.16, 0.92);
+    skinParam[i * 4 + 1] = clamp(trans, 0.04, 1.0);
+    skinParam[i * 4 + 2] = clamp(oil, 0.02, 0.65);
+    skinParam[i * 4 + 3] = clamp(pores, 0.0, 1.0);
+    skinAnat[i * 4] = solarConvexity;
+    skinAnat[i * 4 + 1] = veinMask;
+    skinAnat[i * 4 + 2] = fibrousAniso;
+    skinAnat[i * 4 + 3] = clamp(poreSize, 0.0, 1.0);
   }
+  if (col) col.needsUpdate = true;
   geometry.setAttribute('restPos', new THREE.BufferAttribute(restPos, 3));
   geometry.setAttribute('restNorm', new THREE.BufferAttribute(restNorm, 4));
   geometry.setAttribute('skinParam', new THREE.BufferAttribute(skinParam, 4));
+  geometry.setAttribute('skinAnat', new THREE.BufferAttribute(skinAnat, 4));
+  if (!geometry.getAttribute('axillaCoord')) {
+    geometry.setAttribute('axillaCoord', new THREE.BufferAttribute(new Float32Array(n * 4), 4));
+  }
 }
 
 function minDistToCurve(px, py, pz, curve) {
@@ -1038,7 +2553,7 @@ function minDistToCurve(px, py, pz, curve) {
  * brow under-arch shadow, scalp follicle roots & skin-toned part line) AND build `restPos` +
  * `skinParam` (roughness, translucency, dual-lobe oil, pore/lip-crease weights) on the head mesh.
  */
-export function paintFace(people, facePart, geometry, params, skinColor, apertures, landmarks = null) {
+export function paintFace(people, facePart, geometry, params, skinColor, apertures, landmarks = null, curvature = null) {
   const colour = geometry.getAttribute('color');
   const pos = geometry.getAttribute('position');
   const idx = facePart.indices;
@@ -1051,7 +2566,10 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
   const normAttr = geometry.getAttribute('normal');
   const restNorm = new Float32Array(n * 4);
   const skinParam = new Float32Array(n * 4);
+  const skinAnat = new Float32Array(n * 4);
   const creaseCoord = new Float32Array(n * 4);
+  const lipCoord = new Float32Array(n * 4);
+  const lipTable = people.rig.vertices === GNM_HEAD_VERTICES ? getCanonicalLipTable() : null;
 
   // 1-ring crisp vermilion border detection (no blurry multi-ring bleed)
   const isLip = new Uint8Array(n);
@@ -1080,8 +2598,8 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
   if (lipCount > 0) { mouthX /= lipCount; mouthY /= lipCount; }
   const mouthHalfW = Math.max(0.019, 0.5 * (lipMaxX - lipMinX));
 
-  const tintLin = params.lipTint ? new THREE.Color(params.lipTint).toArray() : [0.46, 0.125, 0.14];
-  const baseLipStr = params.lipTint ? 0.68 : (female ? 0.42 : 0.25);
+  const tintLin = params.lipTint ? new THREE.Color(params.lipTint).toArray() : [0, 0, 0];
+  const cosmeticLipStr = params.lipTint ? 0.68 : 0.0;
   const sr = Math.max(0.02, skinColor[0]);
   const sg = Math.max(0.02, skinColor[1]);
   const sb = Math.max(0.02, skinColor[2]);
@@ -1106,6 +2624,7 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
 
   const styleKey = params.hair?.style ?? 'long';
   const style = HAIR_STYLES[styleKey] || HAIR_STYLES.crop;
+  const hairSpec = resolveHairStyleSpec(styleKey, params.hair?.groomSpec ?? null);
   const hairCol = calmHair(new THREE.Color(params.hair?.rootColor || params.hair?.color || '#1d1512').toArray());
   const browCol = calmHair(new THREE.Color(params.hair?.browColor || params.hair?.rootColor || params.hair?.color || '#241a15').toArray());
   const seed = params.seed ?? 55;
@@ -1138,16 +2657,18 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
     }
     {
       const mx0 = x - mouthX, amx0 = Math.abs(mx0);
+      const uM0 = amx0 / Math.max(0.014, mouthHalfW);
       const cornerLift0 = (mx0 >= 0 ? 1 : -1) === asym
         ? 0.00145 * s * smoothstep(0.006 * s, mouthHalfW * 1.15, amx0)
         : -0.00035 * s * smoothstep(0.006 * s, mouthHalfW * 1.15, amx0);
-      const seamY0 = mouthY + cornerLift0;
+      const tubercleWave0 = (-0.00042 * gauss(uM0, 0.17) + 0.00028 * gauss(uM0 - 0.35, 0.15)) * s;
+      const seamY0 = mouthY + 0.00028 * s * (1 - smoothstep(0.35, 0.95, uM0)) + tubercleWave0 + cornerLift0;
       const dyMouth = y - seamY0;
       const barrelZ0 = lipPeakZ - 0.014 * s * Math.min(1.6, (amx0 / mouthHalfW) ** 2);
-      mouthSD = clamp(dyMouth / (0.00062 * s), -16.0, 16.0);
+      mouthSD = clamp(dyMouth / (0.00045 * s), -16.0, 16.0);
       mouthMask = smoothstep(barrelZ0 - 0.0055 * s, barrelZ0 - 0.0008 * s, z)
         * (1 - smoothstep(mouthHalfW * 0.94, mouthHalfW * 1.14, amx0))
-        * gauss(dyMouth, 0.0032 * s);
+        * gauss(dyMouth, 0.0028 * s);
     }
 
     const frontMask = smoothstep(earZ + 0.015 * s, eyeZ - 0.010 * s, z);
@@ -1358,46 +2879,42 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
         rough = mix(rough, 0.74, 0.7 * wComm);
         oil *= 1 - 0.8 * wComm;
       }
-      // Mentolabial hollow shadow beneath lower lip
-      const wMento = gauss(amx, 0.0125 * s) * gauss(y - (mouthY - 0.0115 * s), 0.0036 * s);
+      // Mentolabial hollow shadow tucked seamlessly beneath lower lip cushion
+      const wMento = gauss(amx, 0.0120 * s) * gauss(y - (mouthY - 0.0108 * s), 0.0044 * s);
       if (wMento > 0.005) {
-        r *= 1 - 0.075 * wMento;
-        g *= 1 - 0.095 * wMento;
-        b *= 1 - 0.098 * wMento;
+        r *= 1 - 0.042 * wMento;
+        g *= 1 - 0.056 * wMento;
+        b *= 1 - 0.058 * wMento;
       }
     }
 
-    // Crisp vermilion lip color + upper-lip darker/less-glossy vs lower-lip brighter/glossy
+    // Anatomical lip shading + upper-lip satin-matte overhang vs lower-lip glossy pillows
+    // (Vermilion chromophore pigment is evaluated per-pixel from `lipCoord` to prevent outer triangle bleed!)
+    const lipRingHere = lipTable ? lipTable.ringOf[source[i]] : -9;
     if (isLip[i]) {
-      // Sharp vermilion border (0.88 at border vertex, 1.0 inside — crisp, never airbrushed)
-      const lipW = hasNonLipNb[i] ? 0.88 : 1.0;
-      const k = baseLipStr * lipW;
-      const tr = skinColor[0] * (1 - k) + tintLin[0] * k;
-      const tg = skinColor[1] * (1 - k) + tintLin[1] * k;
-      const tb = skinColor[2] * (1 - k) + tintLin[2] * k;
-      let mr = tr / sr, mg = tg / sg, mb = tb / sb;
+      const kCol = lipTable ? lipTable.colOf[source[i]] : -1;
+      const archHere = kCol >= 0 ? lipTable.archSign[kCol] : (y >= mouthY ? 1 : -1);
+      const isOuterBorder = lipRingHere === 0 || (lipRingHere < -5 && hasNonLipNb[i]);
+      const isUpper = lipTable ? smoothstep(-0.18, 0.22, archHere) : smoothstep(mouthY - 0.0002 * s, mouthY + 0.0020 * s, y);
 
-      const isUpper = smoothstep(mouthY - 0.0002 * s, mouthY + 0.0020 * s, y);
-      // Upper lip distinctly darker (~18% darker overhang)
-      const upperShade = 1 - 0.18 * isUpper;
-      // Recessed parting seam shadow
-      const nearSeam = 1 - smoothstep(0.0006 * s, 0.0022 * s, Math.abs(y - mouthY));
-      const recessed = smoothstep(lipPeakZ - 0.0006 * s, lipPeakZ - 0.0038 * s, z);
-      const seamShade = 1 - 0.26 * nearSeam * (0.45 + 0.55 * recessed);
-      // Lower lip center fuller & catches the light
-      const lowerCenter = (1 - isUpper) * (1 - nearSeam)
-        * (1 - smoothstep(0.005 * s, 0.014 * s, amx));
-      const lipShade = upperShade * seamShade * (1 + 0.085 * lowerCenter);
+      if (!isOuterBorder) {
+        // Upper lip distinctly darker (~16% downward-angled overhang); lower lip relies on physical wet specular sheen
+        const upperShade = 1 - 0.16 * isUpper;
+        const nearSeam = lipRingHere >= 3
+          ? (lipRingHere === 3 ? 0.50 : 0.75)
+          : (1 - smoothstep(0.0006 * s, 0.0022 * s, Math.abs(y - mouthY))) * 0.45;
+        const recessed = smoothstep(lipPeakZ - 0.0006 * s, lipPeakZ - 0.0038 * s, z);
+        const seamShade = 1 - 0.20 * nearSeam * (0.45 + 0.55 * recessed);
+        const lipShade = upperShade * seamShade;
+        r *= lipShade; g *= lipShade; b *= lipShade;
+      }
 
-      mr *= lipShade; mg *= lipShade; mb *= lipShade;
-      r *= mr; g *= mg; b *= mb;
-
-      // Upper lip satin-matte (roughness ~0.50, low oil); lower lip glossy & moist (roughness ~0.24, higher oil)
-      rough = mix(0.24, 0.50, isUpper) + (hasNonLipNb[i] ? 0.06 : 0);
-      oil = mix(0.44, 0.14, isUpper);
-      trans = 0.58;
-      // Negative skinParam.w triggers directional vertical lip sulcus wrinkles in shader
-      micro = hasNonLipNb[i] ? -0.35 : -0.85;
+      // Upper lip satin-matte (roughness ~0.47, low oil); lower lip glossy & moist (roughness ~0.21, higher oil)
+      rough = mix(0.21, 0.47, isUpper) + (isOuterBorder ? 0.08 : 0);
+      oil = mix(0.46, 0.14, isUpper) * (isOuterBorder ? 0.75 : 1.0);
+      trans = isOuterBorder ? 0.52 : 0.62;
+      // Negative skinParam.w marks interior lip body (<-0.5) vs outer mucocutaneous border (-0.35)
+      micro = isOuterBorder ? -0.35 : -0.85;
     }
 
     // -----------------------------------------------------------------------
@@ -1425,28 +2942,18 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
     // -----------------------------------------------------------------------
     // 4. SCALP FOLLICLE ROOT SHADING + NATURAL SKIN-TONED PART LINE
     // -----------------------------------------------------------------------
-    if (landmarks && style.scalp && !style.scalp.bald && y > eyeY - 0.06 * s) {
-      const hl = realisticHairlineField(style.scalp, x, y, z, landmarks, kHead, female);
-      if (hl > 0.05) {
-        const partX = partLineAt(landmarks, kHead, seed, z, style.groom?.part);
-        const distPart = Math.abs(x - partX);
-        const inPartArea = y > eyeY + 0.042 * s && z > landmarks.center[2] - 0.045 * kHead;
-        // Delicate ~1.9 mm natural scalp part line (subtle skin peek, never a wide glowing bald stripe!)
-        const partKeepSkin = inPartArea ? (1 - smoothstep(0.0006 * kHead, 0.0022 * kHead, distPart)) : 0;
-        const n1 = noise3(x * 160, y * 160, z * 160);
-        // Smooth forehead-hairline feathering (avoids coarse jagged vertex-color stair-steps on the forehead)
-        const rootCov = smoothstep(0.28, 1.35, hl + (n1 - 0.5) * 0.14)
-          * (1 - 0.84 * partKeepSkin);
-        if (rootCov > 0.005) {
-          const rootTone = 0.26 + 0.14 * n1;
-          r = mix(r, (hairCol[0] * rootTone) / sr, rootCov * 0.90);
-          g = mix(g, (hairCol[1] * rootTone) / sg, rootCov * 0.90);
-          b = mix(b, (hairCol[2] * rootTone) / sb, rootCov * 0.90);
-          rough = mix(rough, 0.84, rootCov);
-          oil *= 1 - 0.85 * rootCov;
-        }
+    if (landmarks && hairSpec.scalp && !hairSpec.scalp.bald && y > eyeY - 0.06 * s) {
+      const cov = evaluateScalpCoverage(hairSpec, x, y, z, landmarks, kHead, female, seed);
+      if (cov.rootCov > 0.005) {
+        const rootTone = 0.26 + 0.14 * (cov.noise ?? 0.5);
+        r = mix(r, (hairCol[0] * rootTone) / sr, cov.rootCov * 0.90);
+        g = mix(g, (hairCol[1] * rootTone) / sg, cov.rootCov * 0.90);
+        b = mix(b, (hairCol[2] * rootTone) / sb, cov.rootCov * 0.90);
+        rough = mix(rough, 0.84, cov.rootCov);
+        oil *= 1 - 0.85 * cov.rootCov;
       }
     }
+    void partLineAt; void realisticHairlineField; void style;
 
     // -----------------------------------------------------------------------
     // 5. NECK SUPRASTERNAL NOTCH, SCM CONTOUR & JAW UNDER-SHADOW
@@ -1464,15 +2971,103 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
       }
     }
 
+    // Build per-vertex anatomical skin channel: (solarConvexity, veinMask, fibrousAniso, poreSizeAndStubble).
+    const srcV = source[i];
+    const conv = curvature ? curvature.convexity[srcV] : 0.45;
+    const conc = curvature ? curvature.concavity[srcV] : 0.0;
+    const dAlarGroove = gauss(adx - 0.016 * s, 0.005 * s) * gauss(y - (nosePt[1] - 0.004 * s), 0.006 * s) * frontMask;
+    const dPostEar = smoothstep(0.056 * s, 0.072 * s, adx) * gauss(z - (earZ - 0.012 * s), 0.012 * s);
+    const localConcAO = conc * (0.45 * dAlarGroove + 0.55 * dPostEar);
+    if (localConcAO > 0.01 && !isLip[i]) {
+      r *= 1 - 0.08 * localConcAO;
+      g *= 1 - 0.12 * localConcAO;
+      b *= 1 - 0.13 * localConcAO;
+    }
+
+    const dEarSolar = smoothstep(0.064 * s, 0.074 * s, adx) * gauss(y - earL[1], 0.024 * s) * smoothstep(earZ - 0.022 * s, earZ + 0.008 * s, z);
+    let solarConvexity = clamp(
+      Math.max(
+        wNoseTip * 0.98 + wNoseBridge * 0.88,
+        wCheek * 0.90,
+        wForehead * 0.78,
+        dEarSolar * 0.60,
+        frontMask * smoothstep(0.25, 0.85, conv) * 0.45,
+      ),
+      0,
+      1,
+    );
+    if (isLip[i]) solarConvexity = 0;
+
+    // Subtle venous mask on temples, thin infraorbital skin, lateral neck, and posterior ear.
+    const wTemple = gauss(adx - 0.056 * s, 0.014 * s) * gauss(y - (eyeY + 0.022 * s), 0.016 * s) * smoothstep(earZ + 0.010 * s, eyeZ - 0.008 * s, z);
+    let wTearTrough = 0;
+    for (const eye of apertures) {
+      const ex = x - eye.center[0], ey = y - eye.center[1];
+      wTearTrough = Math.max(wTearTrough, gauss(ex, 0.014 * s) * gauss(ey + 0.007 * s, 0.006 * s));
+    }
+    const wLatNeckVein = (1 - smoothstep(chinY - 0.01 * s, chinY + 0.015 * s, y)) * smoothstep(0.025 * s, 0.055 * s, adx);
+    let veinMask = clamp(Math.max(wTemple * 0.76, wTearTrough * 0.68, wLatNeckVein * 0.56, dPostEar * 0.45), 0, 0.85);
+    if (isLip[i] || wNoseTip > 0.45) veinMask *= 0.05;
+
+    // Fibrous anisotropy over SCM neck tendons & nasal bridge fascia (coupled to subsurface.bin when present).
+    const subHead = people?.subsurface ? readSubsurfaceVertex(people.subsurface, params.sex ?? 'female', srcV, params.bmi ?? 22.5) : null;
+    const scmTendon = (1 - smoothstep(chinY - 0.01 * s, chinY + 0.025 * s, y)) * gauss(adx - 0.036 * s, 0.018 * s) * smoothstep(earZ + 0.01 * s, chinZ - 0.02 * s, z);
+    const fibrousAniso = clamp(Math.max(scmTendon * 0.58, wNoseBridge * 0.30, (subHead?.tendonWeight ?? 0) * 0.55), 0, 0.85);
+
+    // Regional pore size: largest on nose/medial cheeks, moderate forehead/chin, fine lateral cheeks/neck.
+    let poreSize = 0.30;
+    poreSize = mix(poreSize, 0.95, clamp(wNoseTip + 0.8 * wNoseBridge + 0.7 * wAlar, 0, 1));
+    poreSize = Math.max(poreSize, 0.86 * wMedialPore);
+    poreSize = Math.max(poreSize, 0.62 * Math.max(wForehead, wChinWarm));
+    for (const eye of apertures) {
+      const dLid = Math.hypot((x - eye.center[0]) / (0.016 * s), (y - eye.center[1]) / (0.011 * s));
+      poreSize = mix(poreSize, 0.04, Math.exp(-0.5 * dLid * dLid) * 0.92);
+    }
+    if (isLip[i]) poreSize = 0.0;
+    if (landmarks && style.scalp && !style.scalp.bald && y > eyeY + 0.035 * s) {
+      const hlCheck = realisticHairlineField(style.scalp, x, y, z, landmarks, kHead, female);
+      if (hlCheck > 0.35) {
+        const scalpFade = smoothstep(0.35, 0.75, hlCheck);
+        solarConvexity *= 1 - scalpFade;
+        veinMask *= 1 - scalpFade;
+        poreSize *= 1 - scalpFade;
+      }
+    }
+    // Negate poreSize inside the male beard/moustache/jaw follicle zone to drive stubble shadow & cores.
+    if (!female && !isLip[i]) {
+      const inMoustache = gauss(dx, 0.024 * s) * gauss(y - (mouthY + 0.010 * s), 0.008 * s) * frontMask;
+      const inJawBeard = (1 - smoothstep(mouthY - 0.004 * s, eyeY - 0.020 * s, y))
+        * smoothstep(chinY - 0.038 * s, chinY - 0.008 * s, y)
+        * smoothstep(earZ + 0.012 * s, chinZ - 0.045 * s, z);
+      const beardZone = clamp(Math.max(inMoustache, inJawBeard), 0, 1);
+      if (beardZone > 0.35) poreSize = -Math.max(0.28, poreSize);
+    }
+
     colour.setXYZ(i, r, g, b);
     skinParam[i * 4] = clamp(rough, 0.16, 0.90);
     skinParam[i * 4 + 1] = clamp(trans, 0.05, 1.0);
     skinParam[i * 4 + 2] = clamp(oil, 0.03, 0.60);
     skinParam[i * 4 + 3] = micro;
+    skinAnat[i * 4] = solarConvexity;
+    skinAnat[i * 4 + 1] = veinMask;
+    skinAnat[i * 4 + 2] = fibrousAniso;
+    skinAnat[i * 4 + 3] = clamp(poreSize, -1.0, 1.0);
     creaseCoord[i * 4] = lidSD;
     creaseCoord[i * 4 + 1] = lidMask;
     creaseCoord[i * 4 + 2] = mouthSD;
     creaseCoord[i * 4 + 3] = mouthMask;
+    if (lipTable && lipRingHere >= -3 && lipRingHere <= 5) {
+      const kCol = lipTable.colOf[srcV];
+      lipCoord[i * 4] = LIP_RING_VVERM[String(lipRingHere)];
+      lipCoord[i * 4 + 1] = lipTable.archSign[kCol];
+      lipCoord[i * 4 + 2] = lipTable.uArch[kCol];
+      lipCoord[i * 4 + 3] = lipRingHere === -3 ? 0.25 : (lipRingHere === 5 ? 0.60 : 1.0);
+    } else {
+      lipCoord[i * 4] = -1.35;
+      lipCoord[i * 4 + 1] = 0.0;
+      lipCoord[i * 4 + 2] = 0.0;
+      lipCoord[i * 4 + 3] = 0.0;
+    }
   }
 
   // Build +Z outer-face triangle table so `restNorm.w` marks hidden inner oral/conjunctival pockets
@@ -1522,13 +3117,272 @@ export function paintFace(people, facePart, geometry, params, skinColor, apertur
       }
     }
     restNorm[i * 4 + 3] = innerCavity;
+    if (innerCavity > 0.5 && lipCoord[i * 4 + 3] === 0) {
+      lipCoord[i * 4] = 1.75;
+    }
   }
 
   colour.needsUpdate = true;
   geometry.setAttribute('restPos', new THREE.BufferAttribute(restPos, 3));
   geometry.setAttribute('restNorm', new THREE.BufferAttribute(restNorm, 4));
   geometry.setAttribute('skinParam', new THREE.BufferAttribute(skinParam, 4));
+  geometry.setAttribute('skinAnat', new THREE.BufferAttribute(skinAnat, 4));
   geometry.setAttribute('creaseCoord', new THREE.BufferAttribute(creaseCoord, 4));
+  geometry.setAttribute('lipCoord', new THREE.BufferAttribute(lipCoord, 4));
+  geometry.userData.headLandmarks = {
+    eyeL: [eyeL?.center[0] ?? 0.0315, eyeL?.center[1] ?? 1.542, eyeL?.frontZ ?? 0.112, eyeL?.width ?? 0.026],
+    eyeR: [eyeR?.center[0] ?? -0.0315, eyeR?.center[1] ?? 1.542, eyeR?.frontZ ?? 0.112, eyeR?.width ?? 0.026],
+    mouth: [mouthX, mouthY, lipPeakZ, mouthHalfW],
+    nose: [nosePt[0], nosePt[1], nosePt[2], s * asym],
+    lipTint: [tintLin[0], tintLin[1], tintLin[2], cosmeticLipStr],
+    baseSkin: [sr, sg, sb, female ? 1.0 : 0.0],
+  };
+}
+
+/**
+ * Copy exact sculpted head landmarks from `paintFace`'s `geometry.userData.headLandmarks`
+ * into the head material's `uHeadEyeL` / `uHeadEyeR` / `uHeadMouth` / `uHeadNose` / `uHeadLipTint` uniforms.
+ */
+export function syncHeadMaterialLandmarks(material, geometry) {
+  const lm = geometry?.userData?.headLandmarks;
+  const u = material?.userData?.uniforms;
+  if (!lm || !u) return false;
+  u.uHeadEyeL?.value?.set?.(...lm.eyeL);
+  u.uHeadEyeR?.value?.set?.(...lm.eyeR);
+  u.uHeadMouth?.value?.set?.(...lm.mouth);
+  u.uHeadNose?.value?.set?.(...lm.nose);
+  if (lm.lipTint) u.uHeadLipTint?.value?.set?.(...lm.lipTint);
+  if (lm.baseSkin) u.uHeadBaseSkin?.value?.set?.(...lm.baseSkin);
+  return true;
+}
+
+/**
+ * Pure CPU mirror of `hbEvalFaceDetail` for quantitative testing of lower-lid infraorbital
+ * creases, wet waterline, lateral canthal laugh lines, alar/nasolabial fold + cheek pillow,
+ * oral parentheses dimples, cutaneous white roll, and radially-fanned vermilion lip sulci.
+ */
+export function evalFaceMicroAnatomyAt(restP, headLandmarks, {
+  age = 0,
+  seed = 55,
+  pMode = 0.5,
+  lipCoord = null,
+} = {}) {
+  const eyeL = headLandmarks?.eyeL ?? [0.0315, 1.542, 0.112, 0.026];
+  const eyeR = headLandmarks?.eyeR ?? [-0.0315, 1.542, 0.112, 0.026];
+  const mouth = headLandmarks?.mouth ?? [0.0, 1.472, 0.125, 0.0235];
+  const nose = headLandmarks?.nose ?? [0.0, 1.508, 0.136, 1.0];
+  const skinSeed = ((Math.abs(seed | 0) * 1.6180339) % 97) + 1.13;
+  const sHead = Math.max(0.72, Math.abs(nose[3]));
+  const asym = nose[3] >= 0 ? 1 : -1;
+  const nA = _cgNoise(restP[0] * 110 + skinSeed, restP[1] * 110, restP[2] * 110) - 0.5;
+  const nB = _cgNoise(restP[0] * 240 + skinSeed * 1.4, restP[1] * 240, restP[2] * 240) - 0.5;
+
+  let hMeso = 0, cavDark = 0, waterlineWet = 0, lashLine = 0, infraCrease = 0, crowFeet = 0;
+  for (let e = 0; e < 2; e++) {
+    const eye = e === 0 ? eyeL : eyeR;
+    const side = e === 0 ? 1 : -1;
+    const ex = (restP[0] - eye[0]) * side;
+    const ey = restP[1] - eye[1];
+    const ez = restP[2] - eye[2];
+    if (Math.abs(ex) > 0.032 * sHead || Math.abs(ey) > 0.024 * sHead || ez < -0.022 * sHead) continue;
+    const halfW = Math.max(0.0095, eye[3] * 0.5);
+    const uEye = ex / halfW;
+    const spanMask = clamp(1 - uEye * uEye * 0.92, 0, 1);
+    const u01 = clamp(0.5 + 0.5 * uEye, 0, 1);
+    const frontGate = smoothstep(-0.016 * sHead, -0.002 * sHead, ez);
+    const loArcY = (-0.0044 + 0.0022 * ((uEye - 0.05) ** 2)) * sHead;
+    const dyLo = loArcY - ey;
+
+    waterlineWet = Math.max(waterlineWet, Math.exp(-(((dyLo - 0.00032 * sHead) / (0.00052 * sHead)) ** 2)) * smoothstep(0.02, 0.14, u01) * (1 - smoothstep(0.90, 1.0, u01)) * frontGate);
+    lashLine = Math.max(lashLine, Math.exp(-(((dyLo - 0.00145 * sHead) / (0.00062 * sHead)) ** 2)) * smoothstep(0.12, 0.28, u01) * (1 - smoothstep(0.92, 1.0, u01)) * frontGate);
+    const warpE = nA * 0.00055 * sHead;
+    const ageEye = 0.46 * (1 + 1.35 * age);
+    const c1 = Math.exp(-(((dyLo + warpE - 0.0024 * sHead) / (0.00055 * sHead)) ** 2)) * 0.72;
+    const c2 = Math.exp(-(((dyLo - warpE - 0.0050 * sHead) / (0.00072 * sHead)) ** 2)) * 0.92;
+    const c3 = Math.exp(-(((dyLo + warpE * 0.8 - 0.0078 * sHead) / (0.00088 * sHead)) ** 2)) * 0.56;
+    const inf = (c1 + c2 + c3) * (spanMask ** 0.65) * frontGate * ageEye;
+    infraCrease += inf;
+    hMeso -= inf * 0.000095;
+    cavDark += inf * 0.22;
+
+    const latX = ex - halfW * 0.94;
+    if (latX > -0.001 * sHead && latX < 0.017 * sHead) {
+      const rRad = Math.hypot(latX, ey + 0.0008 * sHead);
+      const ang = Math.atan2(ey + 0.0008 * sHead, Math.max(0.0001, latX));
+      const rEnv = smoothstep(0.0015 * sHead, 0.0040 * sHead, rRad) * (1 - smoothstep(0.0105 * sHead, 0.0165 * sHead, rRad));
+      const fan = Math.exp(-(((ang - (-0.40 + nA * 0.08)) / 0.068) ** 2)) * 0.70
+        + Math.exp(-(((ang - (-0.14 - nA * 0.07)) / 0.062) ** 2)) * 0.92
+        + Math.exp(-(((ang - (0.11 + nA * 0.06)) / 0.065) ** 2)) * 0.86
+        + Math.exp(-(((ang - (0.34 - nA * 0.08)) / 0.070) ** 2)) * 0.58;
+      const crow = fan * rEnv * frontGate * (0.34 + 0.88 * age);
+      crowFeet += crow;
+      hMeso -= crow * 0.000092;
+      cavDark += crow * 0.20;
+    }
+  }
+
+  const adx = Math.abs(restP[0] - nose[0]);
+  const sideFace = restP[0] >= nose[0] ? 1 : -1;
+  const mouthHW = Math.max(0.016, mouth[3]);
+  const faceZGate = smoothstep(eyeL[2] - 0.022 * sHead, eyeL[2] + 0.006 * sHead, restP[2]);
+  const alarDist = Math.abs(Math.hypot((adx - 0.0158 * sHead) * 1.25, (restP[1] - (nose[1] - 0.0036 * sHead)) * 0.82) - 0.0046 * sHead);
+  const alarGate = smoothstep(0.011 * sHead, 0.0145 * sHead, adx) * (1 - smoothstep(0.020 * sHead, 0.024 * sHead, adx));
+  const alarGroove = Math.exp(-((alarDist / (0.00125 * sHead)) ** 2)) * alarGate * faceZGate;
+  hMeso -= alarGroove * 0.000145;
+  cavDark += alarGroove * 0.30;
+
+  const nlX0 = 0.0155 * sHead, nlY0 = nose[1] - 0.0035 * sHead;
+  const nlX1 = mouthHW + 0.0068 * sHead, nlY1 = mouth[1] - 0.0025 * sHead;
+  const tNL = clamp((nlY0 - restP[1]) / Math.max(0.010, nlY0 - nlY1), -0.08, 1.12);
+  const nlCurveX = mix(nlX0, nlX1, clamp(tNL, 0, 1)) + 0.0038 * sHead * Math.sin(Math.PI * clamp(tNL, 0, 1));
+  const dNL = adx - nlCurveX;
+  const nlStrength = (0.58 + 0.85 * age) * (sideFace * asym > 0 ? 1.18 : 0.94) * smoothstep(0, 0.14, tNL) * (1 - smoothstep(0.84, 1.12, tNL)) * faceZGate;
+  const nasolabial = Math.exp(-((dNL / (0.0018 * sHead)) ** 2)) * nlStrength;
+  const cheekPillow = Math.exp(-(((dNL - 0.0068 * sHead) / (0.0052 * sHead)) ** 2)) * nlStrength * 0.000085;
+  hMeso += cheekPillow - nasolabial * 0.000135;
+  cavDark += nasolabial * 0.24;
+
+  let whiteRoll = 0, lipSulcus = 0, vermilion = 0, lipMoisture = 0, lipPillow = 0;
+  if (lipCoord && lipCoord[3] > 0.01 && lipCoord[0] > -0.68) {
+    const vVerm = lipCoord[0], archSign = lipCoord[1], uArch = lipCoord[2], lipGate = lipCoord[3];
+    const auArch = Math.abs(uArch);
+    const isUp = smoothstep(-0.18, 0.22, archSign);
+    const cellEdge = (_cgNoise(restP[0] * 420 + skinSeed * 1.1, restP[1] * 420, restP[2] * 420) - 0.5) * 0.024;
+    const cupidRef = isUp * (0.028 * Math.exp(-(((auArch - 0.145) / 0.058) ** 2)) - 0.034 * Math.exp(-((uArch / 0.045) ** 2)));
+    const loCornerRef = (1 - isUp) * (-0.055 * smoothstep(0.64, 0.98, auArch));
+    const vRef = vVerm + cupidRef + loCornerRef + cellEdge;
+
+    const rollStr = mix(0.26, 0.96, isUp) * (1 - 0.78 * smoothstep(0.62, 0.96, auArch));
+    whiteRoll = Math.exp(-(((vRef + 0.095) / 0.082) ** 2)) * rollStr * lipGate * faceZGate;
+    hMeso += whiteRoll * 0.000064;
+
+    const bLo = mix(-0.115, -0.048, isUp);
+    const bHi = mix(0.185, 0.105, isUp);
+    vermilion = smoothstep(bLo, bHi, vRef) * (1 - smoothstep(1.24, 1.54, vVerm)) * lipGate;
+    if (vermilion > 0.005) {
+      const sulcEnv = smoothstep(-0.02, 0.18, vRef) * (1 - smoothstep(0.96, 1.26, vRef)) * (1 - 0.56 * smoothstep(0.72, 1.00, auArch));
+      const fanSlope = mix(0.34, -0.15, isUp);
+      const uFan = uArch * (1 + fanSlope * (0.82 - clamp(vRef, 0, 1)));
+      const meander = (_cgFbm(uArch * 5.8 + skinSeed, vRef * 1.4, archSign * 1.7) - 0.5) * 0.042;
+      const uMed = uArch + (_cgNoise(vRef * 3.4, archSign * 3.1, skinSeed) - 0.5) * 0.014;
+      const medSulc = Math.exp(-((uMed / 0.023) ** 2)) * smoothstep(0.12, 0.42, vRef) * (1 - smoothstep(0.92, 1.20, vRef)) * mix(0.56, 0.94, isUp);
+
+      const qP = _voronoi3((uFan + meander) * 9.6 + skinSeed * 0.4, vRef * 0.28 + archSign * 4.7, skinSeed * 0.13);
+      const primSulc = ((1 - smoothstep(0, 0.155, qP.edge)) ** 1.75) * (0.48 + 0.52 * qP.h1);
+      const primPillow = smoothstep(0.05, 0.34, qP.edge) * (1 - 0.22 * qP.r1 * qP.r1);
+
+      const qS = _voronoi3((uFan - meander * 0.6) * 21.0 + 13.7, vRef * 0.68 + archSign * 9.1, skinSeed * 0.29);
+      const secSulc = ((1 - smoothstep(0, 0.175, qS.edge)) ** 1.85) * (0.42 + 0.58 * qS.h1) * 0.42;
+
+      const dryZone = (1 - smoothstep(0.38, 0.78, vRef)) * mix(0.38, 0.85, isUp);
+      const obA = 1 - Math.abs(_cgNoise(uArch * 26 + vRef * 6.5 + skinSeed, vRef * 11, archSign * 2.3) * 2 - 1);
+      const obB = 1 - Math.abs(_cgNoise(uArch * 26 - vRef * 6.5 + 7.9, vRef * 11 + skinSeed, archSign * 3.7) * 2 - 1);
+      const rhombSulc = ((obA ** 4.6) + (obB ** 4.6)) * 0.11 * dryZone;
+
+      const totalSulc = clamp(Math.max(medSulc * 0.86, primSulc * mix(1.06, 0.64, isUp)) + secSulc * mix(1.0, 0.76, isUp) + rhombSulc, 0, 1.10) * sulcEnv;
+      lipPillow = primPillow * (1 - 0.60 * medSulc) * sulcEnv;
+      lipSulcus = clamp(totalSulc, 0, 1) * vermilion;
+      hMeso += (lipPillow * 0.000068 - totalSulc * 0.000132) * mix(1.12, 0.68, isUp) * vermilion;
+
+      const moistZone = ((1 - isUp) * smoothstep(0.06, 0.44, vRef) * (0.66 + 0.34 * smoothstep(0.32, 0.78, vRef))
+        + isUp * 0.42 * smoothstep(0.56, 0.94, vRef))
+        * (1 - smoothstep(1.06, 1.36, vRef))
+        * (1 - 0.50 * smoothstep(0.70, 1.0, auArch));
+      lipMoisture = clamp(moistZone * vermilion * (1 - 0.84 * clamp(totalSulc, 0, 1)), 0, 1);
+    }
+  } else {
+    const amxLip = Math.abs(restP[0] - mouth[0]);
+    const lipSpanX = clamp(1 - ((amxLip / (mouthHW * 1.03)) ** 2), 0, 1);
+    if (lipSpanX > 0.01 && Math.abs(restP[1] - mouth[1]) < 0.016 * sHead && restP[2] > mouth[2] - 0.022 * sHead) {
+      const cupid = 0.00105 * sHead * Math.exp(-((amxLip / (0.0023 * sHead)) ** 2));
+      const upB = mouth[1] + 0.0074 * (lipSpanX ** 0.45) * sHead - cupid;
+      const loB = mouth[1] - 0.0078 * (lipSpanX ** 0.55) * sHead;
+      whiteRoll = Math.exp(-((Math.min(Math.abs(restP[1] - upB), Math.abs(restP[1] - loB)) / (0.00082 * sHead)) ** 2)) * (lipSpanX ** 0.35) * faceZGate;
+      hMeso += whiteRoll * 0.000052;
+      if (pMode < -0.05) {
+        const lipAmt = clamp(-pMode, 0, 1);
+        const uLip = (restP[0] - mouth[0]) / Math.max(0.014, mouthHW);
+        const dyLip = restP[1] - mouth[1];
+        const uFan = uLip * (1 + 11 * Math.abs(dyLip));
+        const qF = _voronoi3(uFan * 9.4 + skinSeed * 0.4, dyLip * 115, restP[2] * 35);
+        const sulcus = (1 - smoothstep(0, 0.17, qF.edge)) ** 1.65;
+        lipPillow = smoothstep(0.06, 0.34, qF.edge) * lipAmt;
+        lipSulcus = clamp(sulcus, 0, 1) * lipAmt;
+        hMeso += (lipPillow * 0.000058 - lipSulcus * 0.000125);
+      }
+    }
+  }
+
+  return { hMeso, cavDark, waterlineWet, lashLine, infraCrease, crowFeet, alarGroove, nasolabial, cheekPillow, whiteRoll, lipSulcus, vermilion, lipMoisture, lipPillow };
+}
+
+/**
+ * Pure CPU mirror of the per-pixel physiological & cosmetic vermilion lip chromophore pass
+ * (`HbO2` Q-band green>blue absorption on fair-to-tan skin, Fitzpatrick V-VI melanotic outer
+ * border -> rose-mauve inner Klein's mucosa, and optional cosmetic lipTint).
+ */
+export function evalLipChromophoresAt(baseSkinLinear, {
+  diffuseLinear = baseSkinLinear,
+  vRef = 0.45,
+  archSign = -1.0,
+  sex = 'female',
+  lipTintLinear = null,
+  lipTintStrength = 0.0,
+  capMott = 1.0,
+} = {}) {
+  const bx = Math.max(0.015, baseSkinLinear[0]);
+  const by = Math.max(0.010, baseSkinLinear[1]);
+  const bz = Math.max(0.008, baseSkinLinear[2]);
+  const isFem = sex === 'female' ? 1.0 : 0.0;
+  const skLum = 0.2126 * bx + 0.7152 * by + 0.0722 * bz;
+  const darkT = 1.0 - smoothstep(0.038, 0.24, skLum);
+  const isUpLip = smoothstep(-0.18, 0.22, archSign);
+  const wetZone = smoothstep(0.32, 0.88, vRef) * (1.0 - 0.30 * smoothstep(1.08, 1.40, vRef));
+  const fairBoost = smoothstep(0.22, 0.56, skLum);
+  const loFair = (1.0 - isUpLip) * (0.16 + 0.18 * fairBoost);
+  const hemeOD = (mix(0.56, 0.74, isFem) + 0.24 * fairBoost + loFair + 0.38 * wetZone) * (1.0 - 0.68 * darkT) * capMott;
+
+  let r = diffuseLinear[0] * Math.exp(-hemeOD * 0.26);
+  let g = diffuseLinear[1] * Math.exp(-hemeOD * 0.84);
+  let b = diffuseLinear[2] * Math.exp(-hemeOD * 0.58);
+
+  const roseScR = mix(0.73, 0.82, isUpLip);
+  const roseScG = mix(0.35, 0.40, isUpLip);
+  const roseScB = mix(0.42, 0.47, isUpLip);
+  const roseMix = (mix(0.32, 0.48, isFem) + 0.16 * wetZone) * (1.0 - 0.85 * darkT);
+  r = mix(r, bx * roseScR + 0.032 * (1 - darkT), roseMix);
+  g = mix(g, by * roseScG + 0.007 * (1 - darkT), roseMix);
+  b = mix(b, bz * roseScB + 0.012 * (1 - darkT), roseMix);
+
+  if (darkT > 0.01) {
+    const outerMel = smoothstep(-0.02, 0.16, vRef) * (1.0 - smoothstep(0.34, 0.78, vRef)) * (0.52 + 0.48 * isUpLip);
+    r *= Math.exp(-darkT * outerMel * 0.30);
+    g *= Math.exp(-darkT * outerMel * 0.48);
+    b *= Math.exp(-darkT * outerMel * 0.44);
+    const innerMuc = smoothstep(0.22, 0.84, vRef);
+    const dmMix = darkT * innerMuc * 0.66;
+    r = mix(r, bx * 1.24 + 0.028, dmMix);
+    g = mix(g, by * 1.0 * 0.72 + 0.0065, dmMix);
+    b = mix(b, bz * 0.84 + 0.0095, dmMix);
+  }
+
+  if (lipTintLinear && lipTintStrength > 0.01) {
+    const cosmW = clamp(lipTintStrength * (1.0 - 0.48 * smoothstep(0.86, 1.20, vRef)), 0, 0.90);
+    const shadeRel = clamp(((diffuseLinear[0] + diffuseLinear[1] + diffuseLinear[2]) / 3) / Math.max(0.02, (bx + by + bz) / 3), 0.52, 1.18);
+    r = mix(r, lipTintLinear[0] * shadeRel, cosmW);
+    g = mix(g, lipTintLinear[1] * shadeRel, cosmW);
+    b = mix(b, lipTintLinear[2] * shadeRel, cosmW);
+  }
+
+  const bLo = mix(-0.115, -0.048, isUpLip);
+  const bHi = mix(0.185, 0.105, isUpLip);
+  const vermilion = smoothstep(bLo, bHi, vRef);
+  return {
+    color: [mix(diffuseLinear[0], r, vermilion), mix(diffuseLinear[1], g, vermilion), mix(diffuseLinear[2], b, vermilion)],
+    vermilion,
+    hemeOD,
+    darkT,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1630,17 +3484,17 @@ export function createRealisticEyeTexture(hex, pupilRatio = 0.31) {
     const cornerYellow = smoothstep(1.04, 1.48, t) * (ca * ca) * (0.65 + 0.35 * F.mottle[o]);
     const vein = F.vein[o] * 0.42;
 
-    scl[0] = (0.70 - 0.04 * far + 0.035 * cornerYellow) * (1 - vein * 0.12);
-    scl[1] = (0.665 - 0.09 * far + 0.018 * cornerYellow) * (1 - vein * 0.74);
-    scl[2] = (0.635 - 0.12 * far - 0.058 * cornerYellow) * (1 - vein * 0.80);
+    scl[0] = (0.55 - 0.07 * far + 0.038 * cornerYellow) * (1 - vein * 0.14);
+    scl[1] = (0.518 - 0.115 * far + 0.020 * cornerYellow) * (1 - vein * 0.76);
+    scl[2] = (0.492 - 0.135 * far - 0.056 * cornerYellow) * (1 - vein * 0.82);
 
     if (t < 1.10) {
       const k = clamp((t - pupilRatio) / (1 - pupilRatio), 0, 1);
       const colRing = Math.exp(-(((k - 0.24 - F.ringJit[o]) / 0.16) ** 2));
-      const limbalDark = (1 - 0.76 * smoothstep(0.74, 0.99, t)) * (0.65 + 0.35 * smoothstep(0, 0.08, k));
-      const pupilOpen = smoothstep(pupilRatio - 0.022, pupilRatio + 0.028, t);
-      const limbusBlend = smoothstep(0.93, 1.07, t);
-      const fib = (0.36 + 0.98 * F.fiber[o]) * (1 - 0.52 * F.crypt[o]);
+      const limbalDark = (1 - 0.86 * smoothstep(0.72, 0.99, t)) * (0.62 + 0.38 * smoothstep(0, 0.08, k));
+      const pupilOpen = smoothstep(pupilRatio - 0.020, pupilRatio + 0.024, t);
+      const limbusBlend = smoothstep(0.94, 1.06, t);
+      const fib = (0.30 + 1.08 * F.fiber[o]) * (1 - 0.58 * F.crypt[o]);
 
       for (let cIdx = 0; cIdx < 3; cIdx++) {
         const stroma = (base[cIdx] * (1 - 0.58 * colRing) + collaretteCol[cIdx] * 0.58 * colRing) * fib * limbalDark;
@@ -1812,6 +3666,36 @@ export function buildRealisticEyes(people, apertures, params, skeleton) {
       }
     }
 
+    // Conformal Lower-Lid & Canthus Contact Shadow Ribbon (prevents glowing white lower sclera!)
+    if (eye.lower.length >= 6) {
+      const sSteps = 28, sRows = 4;
+      const sBase = SP.length / 3;
+      const riseMax = 0.00215 * (R / 0.0144);
+      for (let i = 0; i <= sSteps; i++) {
+        const u = i / sSteps;
+        const loPt = sampleCurve(eye.lower, u);
+        for (let j = 0; j <= sRows; j++) {
+          const f = j / sRows; // 0 at lower lid margin -> 1 faded upward onto sclera
+          const px = loPt[0];
+          const py = loPt[1] - 0.00045 + f * riseMax;
+          const dx = px - center[0], dy = py - center[1];
+          const rProj = cProf(Math.asin(clamp(Math.hypot(dx, dy) / Rc, 0, 0.98))) + 0.00012;
+          const pz = center[2] + Math.sqrt(Math.max(1e-6, rProj * rProj - dx * dx - dy * dy));
+          const nrm = [dx / rProj, dy / rProj, (pz - center[2]) / rProj];
+          SP.push(px, py, pz);
+          SN.push(nrm[0], nrm[1], nrm[2]);
+          const cornerBoost = 1 - 0.65 * Math.sin(Math.PI * u);
+          const alpha = ((1 - f) ** 1.55) * (0.64 + 0.22 * cornerBoost);
+          SC.push(0.10, 0.048, 0.042, alpha);
+          if (i > 0 && j > 0) {
+            const a = sBase + (i - 1) * (sRows + 1) + (j - 1);
+            const b = a + sRows + 1;
+            SI_IDX.push(a, a + 1, b, a + 1, b + 1, b);
+          }
+        }
+      }
+    }
+
     // Wet Lower-Lid Tear Meniscus Strip (catches delicate wet specular sparkle along lower lid line)
     if (eye.lower.length >= 6) {
       const mSteps = 30;
@@ -1827,11 +3711,11 @@ export function buildRealisticEyes(people, apertures, params, skeleton) {
 
         // Concave wet meniscus bridge from outer lower-lid rim up onto the cornea/sclera
         MP.push(loPt[0], loPt[1] - 0.0001, zLid);
-        MN.push(0, 0.52, 0.854);
+        MN.push(0, 0.26, 0.966);
         MP.push(loPt[0], loPt[1] + mh * 0.42, 0.5 * (zLid + zBall) + 0.00006);
-        MN.push(0, 0.68, 0.733);
+        MN.push(0, 0.34, 0.940);
         MP.push(loPt[0], loPt[1] + mh, zBall);
-        MN.push(dx / rBall, 0.45, 0.89);
+        MN.push(dx / rBall, 0.24, 0.94);
 
         if (i > 0) {
           const a = mBase + (i - 1) * 3;
@@ -1944,19 +3828,19 @@ export function buildRealisticEyes(people, apertures, params, skeleton) {
   lidShadowMesh.receiveShadow = false;
   lidShadowMesh.renderOrder = 1;
 
-  // Wet tear meniscus along lower lid margin
+  // Wet tear meniscus along lower lid margin (calibrated to prevent blinding HDR softbox white stripe!)
   const meniscusMat = new THREE.MeshPhysicalMaterial({
     color: 0x000000,
-    roughness: 0.034,
+    roughness: 0.14,
     metalness: 0,
-    ior: 1.44,
-    specularIntensity: 1.0,
-    envMapIntensity: 3.4,
+    ior: 1.38,
+    specularIntensity: 0.26,
+    envMapIntensity: 0.18,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     fog: false,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
     name: 'eyeMeniscus',
   });
   const meniscusMesh = headSkinned(MP, MN, MI, meniscusMat, 'eyeMeniscus');
@@ -2013,8 +3897,8 @@ export function buildBrows(positions, faces, paint, apertures, params, skeleton)
 
   const P = [], N = [], C = [], I = [];
   const rawBrow = calmHair(new THREE.Color(params.hair?.browColor || params.hair?.rootColor || params.hair?.color || '#241a15').toArray());
-  // Natural soft keratin brow pigment (respects warm ash-brown / espresso hues without jet-black harshness)
-  const baseCol = new THREE.Color().fromArray(rawBrow).lerp(new THREE.Color(0x5c4637), 0.38);
+  // Complexion-faithful keratin brow pigment (rich espresso on dark hair, ash-blonde on light hair).
+  const baseCol = new THREE.Color().fromArray(rawBrow).lerp(new THREE.Color(0x4a382c), 0.08);
   const darkCol = baseCol.clone().multiplyScalar(0.56);
   const midCol = baseCol.clone().multiplyScalar(1.38);
 
@@ -2071,7 +3955,8 @@ export function buildBrows(positions, faces, paint, apertures, params, skeleton)
       const baseOp = (0.34 + 0.44 * smoothstep(0.0, 0.32, u))
         * (1 - 0.22 * smoothstep(0.82, 1.0, u))
         * (v < 0 ? 1.14 : 0.78)
-        * (0.78 + 0.22 * Math.exp(-0.8 * v * v));
+        * (0.78 + 0.22 * Math.exp(-0.8 * v * v))
+        * 1.38;
 
       const segs = 4;
       let prevIdx = null;
@@ -2094,7 +3979,7 @@ export function buildBrows(positions, faces, paint, apertures, params, skeleton)
         P.push(px + perpX * hw, py + perpY * hw, pz, px - perpX * hw, py - perpY * hw, pz);
         N.push(perpX * 0.3, perpY * 0.3, 0.95, -perpX * 0.3, -perpY * 0.3, 0.95);
         const shadeF = (0.74 + 0.32 * f) * underDark;
-        const hairAlpha = clamp(baseOp * smoothstep(0.0, 0.18, f + 0.08) * (1 - smoothstep(0.55, 1.0, f)), 0.02, 0.78);
+        const hairAlpha = clamp(baseOp * smoothstep(0.0, 0.18, f + 0.08) * (1 - smoothstep(0.55, 1.0, f)), 0.03, 0.92);
         C.push(
           col.r * shadeF, col.g * shadeF, col.b * shadeF, hairAlpha,
           col.r * shadeF, col.g * shadeF, col.b * shadeF, hairAlpha,
@@ -2187,9 +4072,9 @@ export function buildLashes(apertures, params, skeleton) {
       }
     }
 
-    // 2. ~124 individual curved, tapered, softly fanned upper lashes (subtle winged outer lift for female)
-    const upperCount = female ? 124 : 68;
-    const clumpCount = Math.ceil(upperCount / 3);
+    // 2. Individual curved, tapered, micro-clumped upper lashes staggered across 2 subtle tarsal rows
+    const upperCount = female ? 136 : 76;
+    const clumpCount = Math.ceil(upperCount / 3.5);
     const clumpTargets = [];
     for (let c = 0; c < clumpCount; c++) {
       clumpTargets.push(0.05 + (0.985 - 0.05) * ((c + 0.5) / clumpCount) + (rand() - 0.5) * 0.018);
@@ -2198,6 +4083,7 @@ export function buildLashes(apertures, params, skeleton) {
       const uBase = 0.05 + (0.985 - 0.05) * (k / (upperCount - 1));
       const u = clamp(uBase + (rand() - 0.5) * 0.010, 0.04, 0.99);
       const [px, py, pz] = sampleCurve(upper, u);
+      const rowOff = (k % 2 === 0 ? 1 : -1) * 0.00011 * scale;
 
       let lenMm;
       if (u < 0.48) {
@@ -2212,43 +4098,50 @@ export function buildLashes(apertures, params, skeleton) {
       }
       const len = lenMm * (female ? 1.0 : 0.74) * 0.001 * scale * (0.80 + 0.36 * rand());
 
-      const clumpU = clumpTargets[Math.floor(k / 3)];
-      const clumpPull = (clumpU - u) * side * 0.036 * scale;
+      const clumpU = clumpTargets[Math.min(clumpCount - 1, Math.floor(k / 3.5))];
+      const clumpPull = (clumpU - u) * side * 0.065 * scale;
       const fanX = side * (u - 0.22) * (female ? 0.82 : 0.70) + (rand() - 0.5) * 0.09;
       const liftVar = 0.84 + 0.26 * rand();
 
       const segs = 4;
       const pts = [], widths = [];
       const w0 = (0.00031 + 0.00009 * rand()) * scale;
-      const wTip = 0.000060 * scale;
+      const wTip = 0.000058 * scale;
       for (let j = 0; j <= segs; j++) {
         const f = j / segs;
         const x = px + fanX * len * (0.65 * f + 0.35 * f * f) + clumpPull * f * f;
-        const y = py - 0.00008 * scale + len * (0.04 * f + 0.60 * f * f) * liftVar;
-        const z = pz + 0.00020 * scale + len * (0.70 * f - 0.16 * f * f);
+        const y = py + rowOff - 0.00008 * scale + len * (0.04 * f + 0.60 * f * f) * liftVar;
+        const z = pz + rowOff * 0.5 + 0.00020 * scale + len * (0.70 * f - 0.16 * f * f);
         pts.push([x, y, z]);
         widths.push(w0 + (wTip - w0) * (f ** 0.78));
       }
       pushRibbon(pts, widths, [1, 0, 0.26 * side]);
     }
 
-    // 3. ~36 delicate lower lashes growing from the outer lower tarsal rim
-    const lowerCount = female ? 36 : 26;
+    // 3. Delicate micro-clumped lower lashes growing from the outer lower tarsal rim
+    const lowerCount = female ? 54 : 36;
+    const lowerClumpCount = Math.ceil(lowerCount / 2.5);
+    const lowerClumpTargets = [];
+    for (let c = 0; c < lowerClumpCount; c++) {
+      lowerClumpTargets.push(0.14 + (0.95 - 0.14) * ((c + 0.5) / lowerClumpCount) + (rand() - 0.5) * 0.016);
+    }
     for (let k = 0; k < lowerCount; k++) {
-      const uBase = 0.18 + (0.94 - 0.18) * (k / (lowerCount - 1));
-      const u = clamp(uBase + (rand() - 0.5) * 0.018, 0.16, 0.96);
+      const uBase = 0.14 + (0.95 - 0.14) * (k / (lowerCount - 1));
+      const u = clamp(uBase + (rand() - 0.5) * 0.016, 0.13, 0.96);
       const [px, py, pz] = sampleCurve(lower, u);
 
-      const arch = Math.sin(Math.PI * clamp((u - 0.14) / 0.86, 0, 1));
-      const len = (0.0014 + 0.0013 * (0.35 + 0.65 * u) * arch) * scale * (0.76 + 0.44 * rand());
+      const arch = Math.sin(Math.PI * clamp((u - 0.12) / 0.88, 0, 1));
+      const len = (0.0016 + 0.0015 * (0.35 + 0.65 * u) * arch) * scale * (0.78 + 0.42 * rand());
+      const lClumpU = lowerClumpTargets[Math.min(lowerClumpCount - 1, Math.floor(k / 2.5))];
+      const lClumpPull = (lClumpU - u) * side * 0.042 * scale;
       const fanX = side * (u - 0.35) * 0.58 + (rand() - 0.5) * 0.10;
       const segs = 3;
       const pts = [], widths = [];
-      const w0 = (0.00016 + 0.00005 * rand()) * scale;
-      const wTip = 0.000050 * scale;
+      const w0 = (0.000185 + 0.00005 * rand()) * scale;
+      const wTip = 0.000048 * scale;
       for (let j = 0; j <= segs; j++) {
         const f = j / segs;
-        const x = px + fanX * len * f;
+        const x = px + fanX * len * f + lClumpPull * f * f;
         const y = py - 0.00012 * scale + len * (-0.42 * f - 0.24 * f * f);
         const z = pz + 0.00018 * scale + len * (0.66 * f - 0.14 * f * f);
         pts.push([x, y, z]);
@@ -2272,7 +4165,7 @@ export function buildLashes(apertures, params, skeleton) {
   const lashColor = hair.multiplyScalar(0.50).lerp(new THREE.Color('#120c09'), 0.58);
   const mat = new THREE.MeshStandardMaterial({
     color: lashColor,
-    roughness: 0.50,
+    roughness: 0.36,
     metalness: 0,
     side: THREE.DoubleSide,
     name: 'lashes',

@@ -1,10 +1,10 @@
 // Flesh at the dancer's joints: the learned correctives on top of the simulated skin, where the dress does not lie. The dress was simulated on the skin
 // without them, so under and beside it the skin stays as it was.
-import { createCorrective, loadCorrectives } from '../correctives.js';
+import { createCorrective, loadCorrectives } from '../../src/correctives.js';
 
 /** `add(M, first, X)`: M: movement of all bones of the bake, the rig's from `first` on; X: skin, changed in place. */
 export async function dancerFlesh(people, character, clothRest, { rounds = 16 } = {}) {
-  const learned = await loadCorrectives(async (f) => (await fetch(new URL(`../model/${f}`, import.meta.url))).arrayBuffer()), { rig } = people, S = character.rest.positions, core = createCorrective(people, learned, character.person, S, character.rest.joints), nv = rig.vertices, n = core.used.length;
+  const learned = await loadCorrectives(async (f) => (await fetch(new URL(`../../model/${f}`, import.meta.url))).arrayBuffer()), { rig } = people, S = character.rest.positions, core = createCorrective(people, learned, character.person, S, character.rest.joints), nv = rig.vertices, n = core.used.length;
   let hem = 9, top = -9; for (let i = 1; i < clothRest.length; i += 3) { hem = Math.min(hem, clothRest[i]); top = Math.max(top, clothRest[i]); }
   const cell = 0.05, grid = new Map(), key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`, fade = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }; for (let i = 0; i < clothRest.length; i += 3) { const k = key(clothRest[i], clothRest[i + 1], clothRest[i + 2]); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); }
   const armBone = rig.names.map((b) => /Clavicle|UpperArm|Forearm|Hand|arm|elbow|shoulder/i.test(b)), bare = new Float32Array(n);

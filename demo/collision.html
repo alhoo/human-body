@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Car collision &amp; tissue trauma lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Collision simulation and tissue trauma viewer">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading body model…</p>
+      <div class="hud-pill" id="hud" aria-live="off">t = 0.000 s</div>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="overview">Overview</button>
+        <button type="button" data-focus="side">Impact side</button>
+        <button type="button" data-focus="legs">Legs &amp; bumper</button>
+        <button type="button" data-focus="torso">Torso &amp; hood</button>
+        <button type="button" data-focus="head">Head &amp; neck</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Collision &amp; tissue trauma</h1>
+
+      <div class="pick" style="margin-top:0">
+        <label for="scenario">Scenario</label>
+        <select id="scenario">
+          <option value="sedan_40">Sedan pedestrian collision (40 km/h)</option>
+          <option value="sedan_60">Sedan high-speed crash (60 km/h)</option>
+          <option value="suv_45">SUV high-front collision (45 km/h)</option>
+          <option value="sedan_18">Sedan low-speed tap (18 km/h)</option>
+          <option value="trip_12">Running trip &amp; track fall (12 km/h)</option>
+          <option value="drop_5m">Vertical drop onto floor (5.0 m)</option>
+          <option value="pendulum_9">Crash-test pendulum 25 kg (9 m/s)</option>
+        </select>
+      </div>
+
+      <div class="gene">
+        <label for="speed" id="speed-label">Impact speed</label>
+        <input type="range" id="speed" min="10" max="80" step="1" value="40">
+        <output id="speed-out" for="speed">40 km/h</output>
+      </div>
+
+      <div class="gene">
+        <label for="strength">Tissue survival multiplier</label>
+        <input type="range" id="strength" min="0.5" max="2.5" step="0.05" value="1.0">
+        <output id="strength-out" for="strength">1.00×</output>
+      </div>
+
+      <div class="row" style="margin-top:8px">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="senior" aria-pressed="false">80-yr</button>
+        <button type="button" id="athletic" aria-pressed="false">Athletic</button>
+        <button type="button" id="random">Other</button>
+      </div>
+
+      <div class="row" style="margin-top:8px">
+        <div class="switch" role="group" aria-label="Orientation" style="flex:1">
+          <button type="button" data-orient="side" aria-pressed="true">Side-on</button>
+          <button type="button" data-orient="front" aria-pressed="false">Front-on</button>
+          <button type="button" data-orient="walk" aria-pressed="false">Walking</button>
+        </div>
+      </div>
+
+      <label style="display:block;margin-top:8px"><input type="checkbox" id="clothes" checked> Street clothes</label>
+
+      <div class="row" style="margin-top:10px">
+        <button type="button" id="run-sim" style="flex:1">Re-run simulation</button>
+      </div>
+
+      <fieldset>
+        <legend>Playback</legend>
+        <div class="gene" style="padding-top:0">
+          <label for="timeline">Time</label>
+          <input type="range" id="timeline" min="0" max="1.6" step="0.004" value="0">
+          <output id="timeline-out" for="timeline">0.00 s</output>
+        </div>
+        <div class="row">
+          <button type="button" id="play" aria-pressed="true">Pause</button>
+          <div class="switch four" role="group" aria-label="Playback speed" style="flex:1">
+            <button type="button" data-rate="0.1" aria-pressed="false">0.1×</button>
+            <button type="button" data-rate="0.25" aria-pressed="true">0.25×</button>
+            <button type="button" data-rate="0.5" aria-pressed="false">0.5×</button>
+            <button type="button" data-rate="1" aria-pressed="false">1×</button>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>View mode</legend>
+        <div class="switch wrap" role="group" aria-label="View mode">
+          <button type="button" data-view="skin" aria-pressed="true">Skin &amp; wounds</button>
+          <button type="button" data-view="xray" aria-pressed="false">X-ray trauma</button>
+          <button type="button" data-view="anatomy" aria-pressed="false">Internal anatomy</button>
+        </div>
+      </fieldset>
+
+      <dl id="summary"></dl>
+
+      <h2>Peak force vs survival limit</h2>
+      <div class="switch wrap" role="group" aria-label="Filter tissues" style="grid-template-columns:repeat(5,1fr);margin-bottom:8px">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="bone" aria-pressed="false">Bones</button>
+        <button type="button" data-filter="tendon" aria-pressed="false">Tendons</button>
+        <button type="button" data-filter="muscle" aria-pressed="false">Muscles</button>
+        <button type="button" data-filter="skin" aria-pressed="false">Skin</button>
+      </div>
+      <table id="forces" aria-label="Tissue force telemetry"></table>
+
+      <p class="note">Physics uses a 17-segment Winter 2009 ragdoll with age/build joint limits and per-person survival forces (N) for skin, tendons, muscles, and bones. Click any row to focus the camera on that tissue. For games and crash-test visualization; not for medical diagnosis.</p>
+    </aside>
+  </main>
+  <script type="module" src="collisionPage.js"></script>
+</body>
+</html>

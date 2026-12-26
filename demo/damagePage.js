@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SKIN_TONES } from '../src/vendor/params.js';
-import { DANCE_LOOPS, poseDanceLocal, poseWalker } from '../shared/actors.js';
-import { stridePhase, strideSpeed, walkGait } from '../shared/stride.js';
+import { createGait, loadGait } from '../src/gait.js';
+import { createMotionClip, loadDanceClip, poseDanceProcedural, poseIdle } from '../src/motion.js';
 import {
   DAMAGE_PRESETS,
   DAMAGE_REGIONS,
@@ -48,6 +48,7 @@ const state = {
   stage: +(query.get('stage') ?? 0.12),
   tracks: +(query.get('tracks') ?? 2),
   mode: query.get('mode') ?? 'rest',
+  focus: query.get('focus') ?? 'full',
   clothes: query.get('clothes') === '1',
   time: 0,
   distance: 0,
@@ -100,11 +101,26 @@ scene.add(new THREE.HemisphereLight(0xf3f6ff, 0x8b8175, 0.95));
 const keyLight = new THREE.DirectionalLight(0xfff3e6, 2.65);
 keyLight.position.set(-2.6, 3.1, 2.9);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.mapSize.set(4096, 4096);
 Object.assign(keyLight.shadow.camera, { left: -1.6, right: 1.6, top: 2.1, bottom: -0.2, near: 0.5, far: 9 });
+keyLight.shadow.radius = 2.8;
 keyLight.shadow.bias = -0.00025;
 keyLight.shadow.normalBias = 0.006;
-scene.add(keyLight);
+scene.add(keyLight, keyLight.target);
+
+function updateShadowFrustum(macro) {
+  if (macro) {
+    keyLight.target.position.copy(controls.target);
+    keyLight.position.copy(controls.target).add(new THREE.Vector3(-2.6, 3.1, 2.9));
+    Object.assign(keyLight.shadow.camera, { left: -0.45, right: 0.45, top: 0.45, bottom: -0.45, near: 0.5, far: 9 });
+  } else {
+    keyLight.target.position.set(0, 0, 0);
+    keyLight.position.set(-2.6, 3.1, 2.9);
+    Object.assign(keyLight.shadow.camera, { left: -1.6, right: 1.6, top: 2.1, bottom: -0.2, near: 0.5, far: 9 });
+  }
+  keyLight.target.updateMatrixWorld();
+  keyLight.shadow.camera.updateProjectionMatrix();
+}
 
 const fillLight = new THREE.DirectionalLight(0xc8daf4, 0.68);
 fillLight.position.set(2.8, 1.9, 2.2);
@@ -121,7 +137,32 @@ floor.receiveShadow = true;
 scene.add(floor);
 
 let people = null;
+let gaitData = null;
 let actor = null;
+let walkCycle = null;
+const clipData = {};
+const clipPending = {};
+let clipPlayers = {};
+let clipActor = null;
+function syncClipPlayers() {
+  if (clipActor !== actor) {
+    clipPlayers = {};
+    clipActor = actor;
+  }
+  if (!actor) return;
+  for (const [k, d] of Object.entries(clipData)) {
+    if (!clipPlayers[k]) clipPlayers[k] = createMotionClip(d, actor);
+  }
+}
+async function ensureClip(name) {
+  if (clipData[name]) { syncClipPlayers(); return; }
+  if (clipPending[name]) return clipPending[name];
+  clipPending[name] = loadDanceClip(name).then((d) => {
+    clipData[name] = d;
+    syncClipPlayers();
+  }).catch((err) => console.error(err));
+  return clipPending[name];
+}
 const stageSpot = new THREE.Group();
 scene.add(stageSpot);
 
@@ -196,22 +237,48 @@ function renderLesionTable() {
 
 function applyPose() {
   if (!actor) return;
-  const { root, rig, scaleFactor } = actor;
-  if (state.mode === 'walk') {
-    const gait = walkGait(strideSpeed(1.18, 1 / scaleFactor));
-    poseWalker(root, rig, stridePhase(state.distance, 1.18, 1 / scaleFactor), {
-      time: state.time,
-      walkSpeed: gait.walkSpeed,
-      gaitParams: gait.gaitParams,
-      autoSync: false,
-    });
-    actor.sync();
+  if (state.mode === 'walk' && walkCycle) {
+    walkCycle.pose(state.time);
   } else if (state.mode === 'dance') {
-    poseDanceLocal(root, rig, 'groove', state.time % DANCE_LOOPS.groove.seconds, { autoSync: false });
-    actor.sync();
+    poseDanceProcedural(actor, 'athleticGroove', state.time);
+  } else if (state.mode === 'shuffle' || state.mode === 'salsa') {
+    syncClipPlayers();
+    const player = clipPlayers[state.mode];
+    if (player) player.apply(state.time);
+    else { ensureClip(state.mode); poseIdle(actor, state.time); }
   } else {
-    poseWalker(root, rig, 0, { walking: false, time: 0, walkSpeed: 0, autoSync: false });
-    actor.sync();
+    poseIdle(actor, state.time);
+    if (state.focus === 'palm') {
+      const byName = actor.character.human.byName;
+      const DEG = Math.PI / 180;
+      const setE = (n, x, y, z) => { if (byName[n]) byName[n].quaternion.setFromEuler(new THREE.Euler(x * DEG, y * DEG, z * DEG, 'YXZ')); };
+      setE('Bip01_L_Clavicle', 0, 0, -2);
+      setE('Bip01_L_UpperArm', -52, 8, -20);
+      setE('Bip01_L_Forearm', -112, 4, 16);
+      actor.root.updateMatrixWorld(true);
+      const handBone = byName.Bip01_L_Hand;
+      const Lh = actor.character.handData?.left;
+      if (handBone && Lh) {
+        const yRest = new THREE.Vector3(...Lh.along).normalize();
+        const zRest = new THREE.Vector3(...Lh.dorsal).negate().normalize();
+        const xRest = new THREE.Vector3().crossVectors(yRest, zRest).normalize();
+        yRest.crossVectors(zRest, xRest).normalize();
+        const mRest = new THREE.Matrix4().makeBasis(xRest, yRest, zRest);
+        const qRest = new THREE.Quaternion().setFromRotationMatrix(mRest);
+        const zTgt = new THREE.Vector3(0.05, 0.05, 1.0).normalize();
+        const yTgt = new THREE.Vector3(0.06, 0.99, -0.05).normalize();
+        const xTgt = new THREE.Vector3().crossVectors(yTgt, zTgt).normalize();
+        yTgt.crossVectors(zTgt, xTgt).normalize();
+        const mTgt = new THREE.Matrix4().makeBasis(xTgt, yTgt, zTgt);
+        const qTgt = new THREE.Quaternion().setFromRotationMatrix(mTgt);
+        const qParent = new THREE.Quaternion();
+        handBone.parent.getWorldQuaternion(qParent);
+        handBone.quaternion.copy(qParent.invert().multiply(qTgt.multiply(qRest.invert())));
+      }
+      actor.character.human.setHand('left', { curl: -0.62, spread: 0.54 });
+      actor.character.human.solve();
+      actor.root.updateMatrixWorld(true);
+    }
   }
 }
 
@@ -246,6 +313,7 @@ function restToCurrentWorld(restPos, restNorm) {
 
 function focusView(name) {
   if (!actor) return;
+  state.focus = name;
   applyPose();
   const c = actor.character;
   const H = c.person.height;
@@ -257,6 +325,22 @@ function focusView(name) {
     const { point } = restToCurrentWorld([0, L.eyeY - 0.03, L.frontZ], [0.18, 0.04, 0.98]);
     controls.target.copy(point);
     camera.position.copy(point).add(new THREE.Vector3(0.10, 0.03, 0.44));
+  } else if (name === 'palm') {
+    const Lh = c.handData?.left;
+    const handBone = c.human.byName.Bip01_L_Hand;
+    if (Lh && handBone) {
+      c.group.updateMatrixWorld(true);
+      const restMid = [
+        Lh.wrist[0] + Lh.along[0] * Lh.palmLen * 0.62,
+        Lh.wrist[1] + Lh.along[1] * Lh.palmLen * 0.62,
+        Lh.wrist[2] + Lh.along[2] * Lh.palmLen * 0.62,
+      ];
+      const palmN = new THREE.Vector3(...Lh.dorsal).negate().transformDirection(handBone.matrixWorld).normalize();
+      const { point } = restToCurrentWorld(restMid, Lh.dorsal.map((v) => -v));
+      controls.target.copy(point);
+      const camDir = palmN.clone().add(new THREE.Vector3(-0.06, 0.03, 0.06)).normalize();
+      camera.position.copy(point).addScaledVector(camDir, 0.44);
+    }
   } else if (name === 'shoulder') {
     focusRegion('left_shoulder', 0.36);
     return;
@@ -271,6 +355,7 @@ function focusView(name) {
     return;
   }
   controls.update();
+  updateShadowFrustum(name !== 'full');
 }
 
 function focusRegion(regionName, dist = 0.32) {
@@ -278,10 +363,19 @@ function focusRegion(regionName, dist = 0.32) {
   applyPose();
   const list = actor.character.damages.list();
   const match = list.find((l) => l.region === regionName);
+  const H = actor.character.person.height;
+  const fallback = {
+    left_shoulder: [[0.18, H * 0.81, 0.02], [0.55, 0.35, 0.76]],
+    right_forearm: [[-0.26, H * 0.60, 0.04], [-0.55, 0.10, 0.82]],
+    chest: [[0.0, H * 0.74, 0.12], [0.0, 0.10, 0.99]],
+    right_knee: [[-0.10, H * 0.28, 0.08], [-0.12, 0.10, 0.99]],
+  };
   let restP, restN;
   if (match) {
     restP = match.center;
     restN = match.normal;
+  } else if (fallback[regionName]) {
+    [restP, restN] = fallback[regionName];
   } else {
     const m = actor.character.meshes.body;
     const rp = m.geometry.getAttribute('restPos');
@@ -293,6 +387,7 @@ function focusRegion(regionName, dist = 0.32) {
   const camDir = normal.clone().add(new THREE.Vector3(-0.18, 0.14, 0.15)).normalize();
   camera.position.copy(point).addScaledVector(camDir, dist);
   controls.update();
+  updateShadowFrustum(true);
 }
 
 function focusLesion(index) {
@@ -307,6 +402,7 @@ function focusLesion(index) {
   const camDir = normal.clone().add(new THREE.Vector3(-0.16, 0.12, 0.10)).normalize();
   camera.position.copy(point).addScaledVector(camDir, dist);
   controls.update();
+  updateShadowFrustum(true);
 }
 
 function buildActor() {
@@ -326,6 +422,7 @@ function buildActor() {
     },
   });
   actor.root.scale.setScalar(1 / actor.scaleFactor);
+  walkCycle = gaitData ? createGait(gaitData, actor, { seed: state.seed, variation: 0 }).at(1.18) : null;
   actor.root.traverse((o) => {
     if (!o.isMesh) return;
     if (/^(fingerNails|eyes|cornea|eyeLidShadow|eyeMeniscus|eyeCaruncle|brows|lashes|teeth)$/.test(o.name)) return;
@@ -457,6 +554,7 @@ $('heal-step').addEventListener('click', () => {
 
 $('clear-all').addEventListener('click', () => {
   if (!actor) return;
+  state.preset = 'none';
   actor.character.damages.clear();
   $('preset').value = 'none';
   renderLesionTable();
@@ -470,6 +568,7 @@ $('clothes').addEventListener('change', (e) => {
 
 document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
   state.mode = b.dataset.mode;
+  if (state.mode === 'shuffle' || state.mode === 'salsa') ensureClip(state.mode);
   updateOutputs();
   applyPose();
 }));
@@ -508,7 +607,7 @@ updateOutputs();
 resize();
 
 try {
-  people = await loadHumans();
+  [people, gaitData] = await Promise.all([loadHumans(), loadGait()]);
   buildActor();
   focusView(query.get('focus') ?? 'full');
   $('status').textContent = '';

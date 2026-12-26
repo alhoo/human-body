@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hair, Wind &amp; NeDO Rod Physics Lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Generated human with production NeDO hair and wind physics">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading human model &amp; hair_rods.wasm…</p>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="portrait">Portrait</button>
+        <button type="button" data-focus="closeup">30 cm Close-up</button>
+        <button type="button" data-focus="profile">Wind Profile</button>
+        <button type="button" data-focus="full">Full Body</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Hair &amp; Wind Lab</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="random">Random DNA</button>
+      </div>
+
+      <dl id="facts"></dl>
+
+      <div class="pick">
+        <label for="style">Hairstyle (data-driven groom)</label>
+        <select id="style"></select>
+      </div>
+      <div class="pick">
+        <label for="hair-color">Melanin colour</label>
+        <select id="hair-color"></select>
+      </div>
+      <div class="gene">
+        <label for="age">Age (drives greying)</label>
+        <input type="range" id="age" min="18" max="82" step="1" value="28">
+        <output id="age-out" for="age">28</output>
+      </div>
+
+      <h2>WindField Aerodynamics</h2>
+      <div class="pick">
+        <label for="wind-preset">Wind preset</label>
+        <select id="wind-preset"></select>
+      </div>
+      <div class="gene">
+        <label for="wind-speed">Mean speed</label>
+        <input type="range" id="wind-speed" min="0" max="20" step="0.2" value="3.0">
+        <output id="wind-speed-out" for="wind-speed">3.0 m/s</output>
+      </div>
+      <div class="gene">
+        <label for="wind-dir">Wind azimuth</label>
+        <input type="range" id="wind-dir" min="0" max="360" step="5" value="30">
+        <output id="wind-dir-out" for="wind-dir">30°</output>
+      </div>
+      <div class="gene">
+        <label for="wind-gust">Kaimal gusts</label>
+        <input type="range" id="wind-gust" min="0" max="0.75" step="0.02" value="0.26">
+        <output id="wind-gust-out" for="wind-gust">0.26</output>
+      </div>
+      <div class="gene">
+        <label for="wind-turb">Curl turbulence</label>
+        <input type="range" id="wind-turb" min="0" max="0.75" step="0.02" value="0.20">
+        <output id="wind-turb-out" for="wind-turb">0.20</output>
+      </div>
+
+      <h2>Motion &amp; Render Tier</h2>
+      <div class="pick">
+        <label for="motion-clip">Character motion</label>
+        <select id="motion-clip">
+          <option value="idle">Idle breathing</option>
+          <option value="shake" selected>Head turn &amp; nod</option>
+          <option value="spin">Sway &amp; spin (stress)</option>
+          <option value="shuffle">Shuffle dance (mocap)</option>
+          <option value="salsa">Salsa dance (mocap)</option>
+        </select>
+      </div>
+      <div class="pick">
+        <label for="render-tier">Render &amp; LOD tier</label>
+        <select id="render-tier">
+          <option value="hero-cards" selected>Hero GPU cards (WebGL2)</option>
+          <option value="hero-strands">Hero 52k GPU strands (close-up)</option>
+          <option value="mid">Mid LOD (52 guides)</option>
+          <option value="far">Far LOD (0 ms skinned)</option>
+        </select>
+      </div>
+      <div class="gene">
+        <label for="time-scale">Time scale</label>
+        <input type="range" id="time-scale" min="0.1" max="1.5" step="0.05" value="1.0">
+        <output id="time-scale-out" for="time-scale">1.00×</output>
+      </div>
+      <div class="row">
+        <button type="button" id="toggle-pause">Pause</button>
+        <button type="button" id="preroll">Pre-roll 1 s</button>
+      </div>
+
+      <p class="note">NeDO incremental-potential elastic rods (WASM SIMD + DER twist for curls), per-bone 3D SDF collision, Kaimal gust + curl-noise WindField with hair optical-depth self-shielding, GPU guide-texture reconstruction, and Marschner R/TT/TRT melanin shading.</p>
+    </aside>
+  </main>
+  <script type="module" src="windPage.js"></script>
+</body>
+</html>

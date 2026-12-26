@@ -5,6 +5,8 @@ import { screenPrint } from './surfaces.js';
 
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createEvenHems, edgesOf } from '../hems.js';
+import { hoodDown } from '../hoodDown.js';
 import { BONE, BONES } from './bases.js';
 import {
   adjacency, clamp, clipByField, edgeDistance, fbm3, rng, smoothPositions, smoothstep, writeSkin,
@@ -245,7 +247,7 @@ export function bodyCoords(host) {
 // Shell builders
 // ---------------------------------------------------------------------------
 
-function bodyShell(host, field, { offset, loose = 0, extra = null, hemWidth = 0.022 }) {
+function bodyShell(host, field, { offset, loose = 0, extra = null, hemWidth = 0.022, evenHems = null }) {
   const B = host.body;
   const clipped = clipByField({ positions: B.positions, normals: B.normals, indices: B.indices, skinIndex: B.skinIndex, skinWeight: B.skinWeight }, field);
   if (!clipped.indices.length) return null;
@@ -295,12 +297,69 @@ function bodyShell(host, field, { offset, loose = 0, extra = null, hemWidth = 0.
     }
     P.set(q);
   }
+  const evened = evenHems && Float32Array.from({ length: nv }, (_, i) => evenHems(clipped.source[i], P[i * 3 + 1]));
+  if (evened) { const even = createEvenHems(clipped.indices, P, evened); for (let pass = 0; pass < 3; pass++) even(P, N); }
+  // Re-enforce minimum outward skin clearance after rim relaxation so narrow straps over convex
+  // shoulders/clavicles (where underlying skin within margin stays unculled) never z-fight.
+  for (let i = 0; i < nv; i++) {
+    const dx = P[i * 3] - base[i * 3], dy = P[i * 3 + 1] - base[i * 3 + 1], dz = P[i * 3 + 2] - base[i * 3 + 2];
+    const along = dx * N[i * 3] + dy * N[i * 3 + 1] + dz * N[i * 3 + 2];
+    const min = Math.max(0.0022, off[i] * 0.82);
+    if (along < min) {
+      const d = min - along;
+      P[i * 3] += N[i * 3] * d; P[i * 3 + 1] += N[i * 3 + 1] * d; P[i * 3 + 2] += N[i * 3 + 2] * d;
+    }
+  }
   const hem = new Float32Array(nv);
-  for (let i = 0; i < nv; i++) hem[i] = 1 - clamp(rimDist[i] / hemWidth, 0, 1);
+  const inside = distanceFromEdge(P, clipped.indices, rimDist, hemWidth * 2);
+  for (let i = 0; i < nv; i++) hem[i] = 1 - clamp(inside[i] / hemWidth, 0, 1);
   return {
     positions: P, indices: clipped.indices, skinIndex: clipped.skinIndex, skinWeight: clipped.skinWeight,
-    hem, part: new Float32Array(nv), source: clipped.source, rimDist, cut: clipped.rim,
+    hem, part: new Float32Array(nv), source: clipped.source, rimDist, cut: clipped.rim, evenHems: evened,
   };
+}
+
+// How far points near an edge are from it in a straight line. `rimDist` goes along the sides of the triangles, and a seam
+// drawn by it would not run parallel to the edge.
+function distanceFromEdge(P, indices, rimDist, upTo) {
+  const out = Float32Array.from(rimDist), sides = edgesOf(indices, P.length / 3);
+  for (let i = 0; i < out.length; i++) {
+    if (rimDist[i] > upTo) continue;
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+    let best = Infinity;
+    for (const [a, b] of sides) {
+      const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2], ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az;
+      const t = clamp(((x - ax) * ux + (y - ay) * uy + (z - az) * uz) / (ux * ux + uy * uy + uz * uz || 1), 0, 1);
+      best = Math.min(best, (ax + t * ux - x) ** 2 + (ay + t * uy - y) ** 2 + (az + t * uz - z) ** 2);
+    }
+    out[i] = Math.sqrt(best);
+  }
+  return out;
+}
+
+// A collar stands well off the skin and is stiff. Taking over which bones move the skin right below it, which changes within
+// a centimetre between neck and shoulder, would crumple it; that is evened out along it. `where(i)`: 0 to 1, how much at a point.
+function stiffen(shell, where, passes = 40) {
+  const { skinIndex: K, skinWeight: W, positions: P } = shell, n = P.length / 3, adj = adjacency(n, shell.indices);
+  const share = Float32Array.from({ length: n }, (_, i) => where(i)), here = [...share.keys()].filter((i) => share[i] > 0), bones = new Set();
+  for (const i of here) for (let k = i * 4; k < i * 4 + 4; k++) if (W[k]) bones.add(K[k]);
+  const all = new Map(here.map((i) => [i, []]));
+  for (const b of bones) {
+    let w = new Float32Array(n);
+    for (let k = 0; k < K.length; k++) if (K[k] === b) w[k >> 2] += W[k];
+    for (let pass = 0; pass < passes; pass++) {
+      const next = w.slice();
+      for (const i of here) {
+        let sum = 0;
+        for (let k = adj.offsets[i]; k < adj.offsets[i + 1]; k++) sum += w[adj.list[k]];
+        next[i] += 0.6 * share[i] * (sum / (adj.offsets[i + 1] - adj.offsets[i] || 1) - w[i]);
+      }
+      w = next;
+    }
+    for (const i of here) if (w[i] > 1e-4) all.get(i).push([b, w[i]]);
+  }
+  for (const i of here) writeSkin(K, W, i, all.get(i));
+  shell.stiff = share;
 }
 
 // Laplacian smoothing where hem vertices only follow their hem neighbours, keeping hems clean.
@@ -709,14 +768,15 @@ function sphereMesh(center, r, bone, detail = 3, fuzz = 0.12) {
   return { positions: P, indices: new Uint32Array(g.index.array), skinIndex: si, skinWeight: sw, hem: new Float32Array(n), part: new Float32Array(n) };
 }
 
-function cordMesh(start, length, radius, bone) {
+function cordMesh(start, length, radius, bone, zAt = null) {
   const segs = 8, rows = 8;
   const pos = [], idx = [];
   for (let r = 0; r <= rows; r++) {
     const y = start[1] - length * r / rows;
+    const z = Math.max(start[2] + 0.002 * r, zAt ? zAt(y) + radius : -Infinity); // hangs straight, or on what lies under it
     for (let s = 0; s <= segs; s++) {
       const a = s / segs * Math.PI * 2;
-      pos.push(start[0] + Math.cos(a) * radius, y, start[2] + Math.sin(a) * radius + 0.002 * r);
+      pos.push(start[0] + Math.cos(a) * radius, y, z + Math.sin(a) * radius);
     }
   }
   for (let r = 0; r < rows; r++) for (let s = 0; s < segs; s++) {
@@ -733,7 +793,11 @@ function cordMesh(start, length, radius, bone) {
 // Garment patterns -> shells
 // ---------------------------------------------------------------------------
 
-// Neckline: a vertex is covered when it is below the collar line OR far enough from the neck axis.
+// Where two cuts meet the cloth has no corner but a bend: the larger and the smaller of two distances, rounded over `r` metres.
+const either = (a, b, r) => (a + b + Math.hypot(a - b, r)) / 2;
+const both = (a, b, r) => (a + b - Math.hypot(a - b, r)) / 2;
+
+// Neckline: a vertex is covered when it is below the collar line OR far enough from the neck axis. Returns how far, in metres.
 function necklineField(spec, c, x, y, z) {
   const s = c.s;
   const th = Math.atan2(x, z - c.neckZ);
@@ -742,23 +806,58 @@ function necklineField(spec, c, x, y, z) {
   const d = (spec.depth ?? 0.03) * s;
   const top = c.rimY - 0.007 * s - y;
   if (spec.neck === 'turtle') return top;
-  let R, low;
+  const jaw = c.collarY + (0.075 - 0.06 * front) * s - y; // what is that far out higher up is the jaw, no shoulder
+  let R, low, round = 0.03 * s;
   switch (spec.neck) {
-    case 'v': {
-      const v = Math.max(0, 1 - Math.abs(th) / 0.6);
-      R = c.neckR + 0.013 * s + v * 0.02 * s;
-      low = c.collarY - 0.02 * s - v * d;
+    case 'v':
+      R = c.neckR + 0.015 * s;
+      low = c.collarY - 0.022 * s;
       break;
-    }
     case 'scoop':
       R = c.neckR + 0.03 * s + front * 0.025 * s;
       low = c.collarY - 0.025 * s - front ** 2 * d;
+      round = 0.045 * s;
       break;
     default:
-      R = c.neckR + 0.012 * s + front * 0.006 * s;
-      low = c.collarY - 0.03 * s - front ** 2 * 0.012 * s;
+      R = c.neckR + 0.014 * s + front * 0.008 * s;
+      low = c.collarY - 0.032 * s - front ** 2 * 0.014 * s;
   }
-  return Math.min(top, Math.max(low - y, dist - R));
+  let f = either(low - y, dist - R, round);
+  if (spec.neck === 'v') {
+    // The V runs straight from the sides of the neck down to its tip on the chest.
+    const tip = c.collarY - 0.02 * s - d, wide = R * 0.92, high = c.collarY + 0.004 * s - tip;
+    const slope = wide / high, side = (Math.hypot(x, 0.004 * s) - Math.min(wide, (y - tip) * slope)) / Math.hypot(1, slope);
+    f = both(f, Math.max(side, (c.neckZ + 0.02 * s - z) * 2), 0.016 * s);
+  }
+  return Math.min(top, jaw, f);
+}
+
+// Armholes of a sleeveless top. The skin where arm and trunk meet lies folded in the armpit and is no line to cut cloth
+// along, so each armhole is an oval around it: close to it on the shoulder, and a little below the pit, as a real one is
+// cut. Both are cut alike. An oval that ends below the top of the shoulder leaves a cap of cloth on it, so if one goes over
+// the top the other does too. Returns for a point of the trunk how far outside the nearest armhole it lies, in metres.
+const ARMHOLE = { top: 0.032, drop: 0.026, side: 0.012, deep: 0.055, over: 0.006 };
+function armholes(host) {
+  const c = bodyCoords(host), { positions: P, indices: I } = host.body, seams = [];
+  const onArm = (v) => c.arm[v] > 0.5 && c.armT[v] >= 0 && c.armT[v] < 1;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; // of both sides, as if both were the left one
+  for (let t = 0; t < I.length; t++) {
+    const a = I[t], b = I[t % 3 === 2 ? t - 2 : t + 1];
+    if (onArm(a) === onArm(b) || (onArm(a) ? c.arm[b] > 0.5 : c.arm[a] > 0.5)) continue;
+    const v = onArm(a) ? b : a, p = [Math.abs(P[v * 3]), P[v * 3 + 1], P[v * 3 + 2]]; // its trunk side: all of that has to go
+    seams.push(p);
+    for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  }
+  if (!seams.length) return () => Infinity;
+  const x0 = (lo[0] + hi[0]) / 2, z0 = (lo[2] + hi[2]) / 2, z1 = (hi[2] - lo[2]) / 2 + ARMHOLE.side * c.s;
+  const ridge = [-Infinity, -Infinity]; // the top of each shoulder over the middle of its oval
+  for (let v = 0; v < P.length; v += 3) if (Math.abs(Math.abs(P[v]) - x0) < 0.012 * c.s && Math.abs(P[v + 2] - z0) < z1 && P[v + 1] < hi[1] + 0.08 * c.s) { const side = P[v] > 0 ? 0 : 1; ridge[side] = Math.max(ridge[side], P[v + 1]); }
+  let up = hi[1] + ARMHOLE.top * c.s; const down = lo[1] - ARMHOLE.drop * c.s;
+  if (up > Math.min(...ridge)) up = Math.max(up, Math.max(...ridge) + ARMHOLE.over * c.s);
+  const at = [x0, (up + down) / 2, z0], r = [ARMHOLE.deep * c.s, (up - down) / 2, z1];
+  const norm = (x, y, z) => Math.hypot((Math.abs(x) - at[0]) / r[0], (y - at[1]) / r[1], (z - at[2]) / r[2]);
+  const grow = Math.max(1, 1.03 * Math.max(...seams.map((p) => norm(...p))));
+  return (x, y, z) => (norm(x, y, z) / grow - 1) * r[1];
 }
 
 function topShell(host, spec, layer = 0, opts = {}) {
@@ -771,6 +870,7 @@ function topShell(host, spec, layer = 0, opts = {}) {
   const field = new Float32Array(n);
   const segLen = 0.27 * c.s;
   const cz = host.joints[BONE.Bip01_Pelvis][2];
+  const armhole = sleeve < 0 ? armholes(host) : null;
   for (let i = 0; i < n; i++) {
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
     if (c.leg[i] > 0.6 && y < c.crotch + 0.04) { field[i] = -1; continue; }
@@ -780,10 +880,11 @@ function topShell(host, spec, layer = 0, opts = {}) {
       continue;
     }
     let f = Math.min(y - hemY, necklineField(spec, c, x, y, z));
+    if (armhole) f = Math.min(f, armhole(x, y, z));
     if (opts.open && z > cz) {
       // Worn open: the fronts hang apart, a little wider toward the hem.
       const half = (0.012 + 0.03 * smoothstep(c.collarY - 0.05 * c.s, hemY, y) * opts.open) * c.s;
-      f = Math.min(f, Math.abs(x) - half);
+      f = both(f, Math.abs(x) - half, 0.02 * c.s);
     }
     field[i] = f;
   }
@@ -793,6 +894,8 @@ function topShell(host, spec, layer = 0, opts = {}) {
     offset: spec.offset + layer * 0.0045,
     loose: spec.loose,
     hemWidth: spec.rib ? 0.035 : 0.02,
+    // All its edges but the lower one, which is even as it is and fits under the waistband of a skirt.
+    evenHems: (v, y) => (c.arm[v] > 0.5 ? 1 : smoothstep(hemY + 0.02 * c.s, hemY + 0.08 * c.s, y)),
     extra: (i, src, rd, p, nrm) => {
       let e = 0;
       if (spec.collar && p[1] > chestY && rd < 0.035) e += spec.collar * (1 - rd / 0.035);
@@ -808,6 +911,7 @@ function topShell(host, spec, layer = 0, opts = {}) {
       return e;
     },
   });
+  if (shell && (spec.collar || spec.offset >= 0.01)) stiffen(shell, (i) => (shell.source[i] >= 0 && c.arm[shell.source[i]] > 0.5 ? 0 : smoothstep(c.collarY - 0.12 * c.s, c.collarY - 0.07 * c.s, shell.positions[i * 3 + 1]) * smoothstep(0.075, 0.04, shell.rimDist[i])));
   if (shell && !opts.noDrape) {
     const drape = (spec.drape || 0) * (opts.drapeScale ?? 1);
     drapeTorso(host, shell, { drape, topY: c.yT(host.sex === 'female' ? 0.74 : 0.8), hemY });
@@ -997,7 +1101,7 @@ function gloveShell(host, spec) {
   const field = new Float32Array(n);
   const segLen = 0.26 * c.s;
   for (let i = 0; i < n; i++) {
-    if (c.armT[i] < 0 || c.arm[i] < 0.5) { field[i] = -1; continue; }
+    if (c.armT[i] < 0 || c.armT[i] > 4 || c.arm[i] < 0.5) { field[i] = -1; continue; }
     let f = (c.armT[i] - (2 - spec.cuff)) * segLen;
     if (spec.fingerless) f = Math.min(f, (2.42 - c.armT[i]) * segLen);
     field[i] = f;
@@ -1073,6 +1177,9 @@ export function fabricMaterial(item) {
     clearcoat: item.shine ? 0.8 : fab.clearcoat || 0,
     clearcoatRoughness: 0.35,
     side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
     specularIntensity: fab.id === 7 || fab.id === 9 || fab.id === 13 ? 0.8 : 0.35,
   });
   const uniforms = {
@@ -1239,6 +1346,9 @@ function toGarmentMesh(data, item, skeleton, name) {
   g.computeVertexNormals();
   const mat = fabricMaterial(item);
   if (item.text && item.printArea) mat.map = screenPrint(g, item);
+  g.userData.evenHems = data.evenHems ?? null; // 0 to 1: how much its edges are evened out there (hems.js)
+  g.userData.stiff = data.stiff ?? null; // 0 to 1: how little it goes into the folds of the skin (clothOnSkin.js)
+  g.userData.source = data.source ?? null; // the point of the body each point was cut from, -1 if none
   g.userData.panelStart = data.panelStart;
   if (data.panelMeta) g.userData.panelMeta = data.panelMeta;
   return skinned(g, mat, skeleton, name);
@@ -1255,6 +1365,9 @@ function mergeParts(parts) {
     const n = p.positions.length / 3;
     if (p.panelStart !== undefined) out.panelStart = ov + p.panelStart;
     if (p.panelMeta) out.panelMeta = p.panelMeta;
+    if (p.evenHems) (out.evenHems ??= new Float32Array(nv)).set(p.evenHems, ov);
+    if (p.stiff) (out.stiff ??= new Float32Array(nv)).set(p.stiff, ov);
+    if (p.source) (out.source ??= new Int32Array(nv).fill(-1)).set(p.source, ov);
     out.positions.set(p.positions, ov * 3); out.hem.set(p.hem, ov); out.part.set(p.part, ov);
     out.skinIndex.set(p.skinIndex, ov * 4); out.skinWeight.set(p.skinWeight, ov * 4);
     for (let i = 0; i < p.indices.length; i++) out.indices[oi + i] = p.indices[i] + ov;
@@ -1270,6 +1383,57 @@ function mergeParts(parts) {
 const UNDER_TOP = { sleeve: -1, hem: 0.63, neck: 'scoop', depth: 0.1, offset: 0.003, loose: 1, fabric: 'jersey' };
 const UNDER_VEST = { sleeve: -1, hem: 0.16, neck: 'scoop', depth: 0.06, offset: 0.003, loose: 1, fabric: 'jersey' };
 const UNDER_BOTTOM = { waist: 0.17, leg: 0.06, offset: 0.0025, loose: 0, fabric: 'jersey' };
+
+// The points of the body nobody can see under a shell: those deeper than `margin` inside its edge, and deeper where the edge
+// stands off the body, as that of a collar or a wide cuff does, since one looks in under it there.
+function outOfSight(host, shell, margin) {
+  const B = host.body.positions, P = shell.positions, out = [], edge = [];
+  const gap = (i) => { const v = shell.source[i]; return Math.hypot(P[i * 3] - B[v * 3], P[i * 3 + 1] - B[v * 3 + 1], P[i * 3 + 2] - B[v * 3 + 2]); };
+  const deep = (g) => margin + 3.7 * Math.max(0, g - 0.008);
+  for (let i = 0; i < shell.source.length; i++) if (shell.cut[i]) edge.push([i, deep(gap(i))]);
+  const most = edge.reduce((m, [, d]) => Math.max(m, d), margin);
+  for (let i = 0; i < shell.source.length; i++) {
+    const d = shell.rimDist[i];
+    if (shell.cut[i] || d <= margin) continue;
+    let need = margin, best = Infinity;
+    if (d < most) for (const [e, far] of edge) {
+      const l = (P[i * 3] - P[e * 3]) ** 2 + (P[i * 3 + 1] - P[e * 3 + 1]) ** 2 + (P[i * 3 + 2] - P[e * 3 + 2]) ** 2;
+      if (l < best) { best = l; need = far; }
+    }
+    if (d > need) out.push(shell.source[i]);
+  }
+  return out;
+}
+
+/** Lays `inner` under `outer` where it would stick out through it, such as a thick hoodie under a thin shirt. Next to the
+ *  opening it goes down gradually, so that there is no step. */
+function layUnder(host, inner, outer, gap = 0.003) {
+  const { positions: B, normals: N } = host.body, P = inner.positions, n = inner.source.length;
+  const height = (shell, i, v) => [0, 1, 2].reduce((sum, k) => sum + (shell.positions[i * 3 + k] - B[v * 3 + k]) * N[v * 3 + k], 0);
+  const above = new Map();
+  outer.source.forEach((v, i) => { if (v >= 0) above.set(v, Math.min(above.get(v) ?? Infinity, height(outer, i, v))); });
+  const own = new Float32Array(n), adj = adjacency(n, inner.indices);
+  for (let i = 0; i < n; i++) {
+    const v = inner.source[i], top = v >= 0 ? above.get(v) : undefined;
+    if (top !== undefined) own[i] = Math.max(0, height(inner, i, v) - Math.max(0.0015, top - gap));
+  }
+  let down = own;
+  for (let pass = 0; pass < 12; pass++) {
+    const next = Float32Array.from(own);
+    for (let i = 0; i < n; i++) {
+      let sum = 0; const from = adj.offsets[i], to = adj.offsets[i + 1];
+      for (let k = from; k < to; k++) sum += down[adj.list[k]];
+      if (to > from) next[i] = Math.max(own[i], sum / (to - from));
+    }
+    down = next;
+  }
+  for (let i = 0; i < n; i++) {
+    const v = inner.source[i];
+    if (v < 0 || !down[i]) continue;
+    const d = Math.min(down[i], Math.max(0, height(inner, i, v) - 0.0015));
+    for (let k = 0; k < 3; k++) P[i * 3 + k] -= N[v * 3 + k] * d;
+  }
+}
 
 export function dress(character, outfit) {
   if (character.detailHands) {
@@ -1298,7 +1462,7 @@ export function dress(character, outfit) {
   const cover = (shell, margin = 0.012, target = covered) => {
     if (shell?.covered) for (const v of shell.covered) target[v] = 1;
     if (!shell?.source) return;
-    for (let i = 0; i < shell.source.length; i++) if (shell.rimDist[i] > margin && !shell.cut[i]) target[shell.source[i]] = 1;
+    for (const v of outOfSight(host, shell, margin)) target[v] = 1;
   };
   const skel = character.skeleton;
   const c = bodyCoords(host);
@@ -1360,9 +1524,10 @@ export function dress(character, outfit) {
       const innerHoodUp = !!(innerSpec.hood && !topSpec.hood && outfit.inner.hoodUp && host.head);
       const extras = [];
       if (innerSpec.hood && !topSpec.hood) {
-        if (!innerHoodUp) extras.push(hoodPad(host));
+        const hood = innerHoodUp ? null : loweredHood(host, innerSpec, { over: topSpec });
+        if (hood) extras.push(hood);
         if (innerHoodUp) { extras.push(hoodUpShell(host)); hoodUp = true; }
-        for (const s of [1, -1]) extras.push(cordMesh([s * 0.035 * c.s, c.collarY - 0.012 * c.s, frontZAt(host, s * 0.035 * c.s, c.collarY - 0.02 * c.s) + 0.008], 0.13 * c.s, 0.0025, BONE.Bip01_Spine2));
+        if (sh) extras.push(...hoodStrings(host, hood, { sheet: sh, length: 0.13 }));
       }
       innerBuild = { sh, extras, item };
       cover(sh);
@@ -1400,9 +1565,7 @@ export function dress(character, outfit) {
       // inner tee can never poke through the outer back or shoulders during walk/action poses.
       if (innerBuild.sh && sh?.source) {
         const topCov = new Uint8Array(host.body.positions.length / 3);
-        for (let i = 0; i < sh.source.length; i++) {
-          if (sh.rimDist[i] > 0.018 && !sh.cut[i]) topCov[sh.source[i]] = 1;
-        }
+        for (const v of outOfSight(host, sh, 0.018)) topCov[v] = 1;
         const iSrc = innerBuild.sh.source;
         const iIdx = innerBuild.sh.indices;
         const kept = [];
@@ -1411,7 +1574,10 @@ export function dress(character, outfit) {
           if (iSrc[a] >= 0 && iSrc[b] >= 0 && iSrc[d] >= 0 && topCov[iSrc[a]] && topCov[iSrc[b]] && topCov[iSrc[d]]) continue;
           kept.push(a, b, d);
         }
+        layUnder(host, innerBuild.sh, sh);
         innerBuild.sh.indices = new Uint32Array(kept);
+        // Where it was cut away under the outer layer it has no hem.
+        for (const side of edgesOf(kept, iSrc.length)) for (const i of side) if (!innerBuild.sh.cut[i]) innerBuild.sh.evenHems[i] = 0;
       }
       const mergedInner = mergeParts([innerBuild.sh, ...innerBuild.extras]);
       if (mergedInner) { meshes.push(toGarmentMesh(mergedInner, innerBuild.item, skel, 'inner')); worn.push(mergedInner.positions); }
@@ -1419,11 +1585,10 @@ export function dress(character, outfit) {
     const parts = [sh];
     hoodUp = hoodUp || !!(topSpec.hood && outfit.top.hoodUp && host.head);
     const outerHoodUp = !!(topSpec.hood && outfit.top.hoodUp && host.head);
-    if (topSpec.hood && !outerHoodUp) parts.push(hoodPad(host));
+    const hood = topSpec.hood && !outerHoodUp ? loweredHood(host, topSpec, { open }) : null;
+    if (hood) parts.push(hood);
     if (outerHoodUp) parts.push(hoodUpShell(host));
-    if (topSpec.hood && !open) {
-      for (const s of [1, -1]) parts.push(cordMesh([s * 0.035 * c.s, c.collarY - 0.012 * c.s, frontZAt(host, s * 0.035 * c.s, c.collarY - 0.02 * c.s) + 0.008 + (outerHoodUp ? 0.01 : 0)], (outerHoodUp ? 0.17 : 0.13) * c.s, 0.0025, BONE.Bip01_Spine2));
-    }
+    if (topSpec.hood && !open && sh) parts.push(...hoodStrings(host, hood, { sheet: sh, length: outerHoodUp ? 0.17 : 0.13, lift: outerHoodUp ? 0.01 : 0 }));
     if (topSpec.skirt) {
       const yTop = c.yT(topSpec.hem + 0.028);
       const yBottom = legHeight(host, topSpec.skirt.to);
@@ -2088,27 +2253,55 @@ function strapTube(pts, radius, bone) {
   return { positions: new Float32Array(pos), indices: new Uint32Array(idx), skinIndex: si, skinWeight: sw, hem: new Float32Array(n), part: new Float32Array(n).fill(2) };
 }
 
-// A hood lying down: a thick soft roll across the upper back and around the neck.
-function hoodPad(host) {
+// The hood of a top worn down. `over`: what is worn over that top, with the hood outside.
+function loweredHood(host, spec, { open = 0, over = null } = {}) {
   const c = bodyCoords(host);
-  const P = host.body.positions;
-  const n = P.length / 3;
-  const field = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-    if (c.arm[i] > 0.3) { field[i] = -1; continue; }
-    const th = Math.abs(Math.atan2(x, z - c.neckZ));
-    const back = (th - 1.45) * 0.1;
-    field[i] = Math.min(back, (y - (c.collarY - 0.16 * c.s)), (c.collarY + 0.005 - y), (0.13 * c.s - Math.abs(x)));
-  }
-  const sh = bodyShell(host, field, {
-    offset: 0.02,
-    loose: 10,
-    hemWidth: 0.02,
-    extra: (i, src, rd) => 0.03 * smoothstep(0, 0.05, rd),
+  const layer = (t, extra) => ({ field: (x, y, z) => necklineField(t, c, x, y, z), offset: t.offset + extra, collar: t.collar });
+  return hoodDown(host.body, {
+    s: c.s, neckZ: c.neckZ, top: c.collarY + 0.075 * c.s, bones: { head: BONE.Bip01_Head, neck: BONE.Bip01_Neck },
+    layers: [layer(spec, 0.002), ...(over ? [layer(over, 0.0065)] : [])],
+    front: spec.neck === 'v' ? 0.6 : open ? 0.35 : -0.12,
   });
-  if (sh) sh.source = null;
-  return sh;
+}
+
+// The strings of a hood, one on each side of the throat. `hood`: the hood if it is down; they come out of its edge.
+function hoodStrings(host, hood, { sheet, length, lift = 0 }) {
+  const c = bodyCoords(host), out = [];
+  for (const m of [1, -1]) {
+    const x = m * 0.032 * c.s;
+    const at = [x, c.collarY - 0.012 * c.s, frontZAt(host, x, c.collarY - 0.02 * c.s) + 0.008 + lift];
+    if (hood) {
+      const P = hood.positions;
+      let best = Infinity;
+      for (let i = 0; i < P.length; i += 3) {
+        if (hood.hem[i / 3] > 0.7 || hood.hem[i / 3] < 0.3 || P[i + 2] < c.neckZ) continue; // on the outside, just below the edge
+        const d = Math.abs(P[i] - x);
+        if (d < best - 0.002 || (d < best + 0.002 && P[i + 2] > at[2])) { best = Math.min(best, d); at[1] = P[i + 1]; at[2] = P[i + 2] + 0.001; }
+      }
+    }
+    // The furthest any cloth stands out along the string.
+    const near = [];
+    for (const { positions: S } of [sheet, hood ?? {}]) for (let i = 0; i < (S?.length ?? 0); i += 3) if (Math.abs(S[i] - x) < 0.014 * c.s && S[i + 2] > c.neckZ && S[i + 1] < at[1] + 0.02) near.push([S[i + 1], S[i + 2]]);
+    const zAt = (y) => near.reduce((z, [py, pz]) => (Math.abs(py - y) < 0.014 * c.s ? Math.max(z, pz) : z), -Infinity);
+    const cord = cordMesh(at, length * c.s, 0.0025, BONE.Bip01_Spine2, zAt), n = cord.positions.length / 3, ring = 9;
+    // Each ring of it goes along with one point of the body, so that it stays round.
+    const { positions: B, skinIndex, skinWeight } = host.body;
+    cord.source = new Int32Array(n);
+    cord.stiff = new Float32Array(n).fill(1);
+    for (let i = 0; i < n; i += ring) {
+      const y = cord.positions[i * 3 + 1];
+      let best = Infinity, v = 0;
+      for (let j = 0; j < B.length / 3; j++) {
+        if (B[j * 3 + 2] < c.neckZ || c.arm[j] > 0.3) continue;
+        const d = (B[j * 3] - x) ** 2 + (B[j * 3 + 1] - y) ** 2;
+        if (d < best && B[j * 3 + 1] < c.collarY) { best = d; v = j; }
+      }
+      cord.source.fill(v, i, i + ring);
+      for (let k = i; k < i + ring; k++) for (let q = 0; q < 4; q++) { cord.skinIndex[k * 4 + q] = skinIndex[v * 4 + q]; cord.skinWeight[k * 4 + q] = skinWeight[v * 4 + q]; }
+    }
+    out.push(cord);
+  }
+  return out;
 }
 
 function scarfShell(host, cfg = {}, outerOffset = 0.012, worn = []) {

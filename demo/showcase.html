@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Forty-Seven Genes: the human-body film stage</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #161c1a; color: #e3e2da; font: 400 14px/1.4 "Host Grotesk", system-ui, sans-serif; }
+    #screen { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+    #bar { position: fixed; inset: auto 0 0; display: flex; gap: 12px; align-items: center; padding: 12px 16px; background: rgb(22 28 26 / .82); }
+    #bar button { min-width: 72px; padding: 8px 14px; border: 0; border-radius: 999px; background: #9fc7b8; color: #161c1a; font: 600 14px/1 inherit; cursor: pointer; }
+    #bar input { flex: 1; accent-color: #9fc7b8; }
+    #bar output { font: 500 12px/1 "JetBrains Mono", Menlo, monospace; min-width: 96px; text-align: right; }
+    #wait { position: fixed; inset: 0; display: grid; place-items: center; }
+  </style>
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="screen" width="1920" height="1080" aria-label="Film stage"></canvas>
+  <div id="wait">Building the cast…</div>
+  <div id="bar" hidden><button type="button" id="play">Play</button><input type="range" id="seek" min="0" max="73" step="0.01" value="0" aria-label="Time in the film"><output id="clock">0.00 s</output></div>
+  <script type="module" src="showcase.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-// Bake a compact 508 KB per-vertex subsurface anatomy lookup (`experiments/human-body/model/subsurface.bin`)
+// Bake a compact 508 KB per-vertex subsurface anatomy lookup (`model/subsurface.bin`)
 // directly from the Phase 3 BodyParts3D + GNM `anatomy-female` and `anatomy-male` models.
 //
 // Format: magic "HBS1" (4B) + uint32 vertices (32520) + 2 blocks (female, male) of 32520 * 8 bytes:
@@ -13,13 +13,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
-import { people } from '../../experiments/human-body/node.mjs';
-import { DNA_DIMENSIONS, GENE, decodePerson } from '../../experiments/human-body/dna.js';
-import { fitAnatomy, parseAnatomy } from '../../experiments/human-body/anatomy.js';
-import { computeNormals } from '../../experiments/character-generator/geometry.js';
+import { people } from '../test/node.mjs';
+import { DNA_DIMENSIONS, GENE, decodePerson } from '../src/dna.js';
+import { fitAnatomy, parseAnatomy } from '../src/anatomy.js';
+import { computeNormals } from '../src/vendor/geometry.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const modelDir = path.resolve(here, '../../experiments/human-body/model');
+const modelDir = path.resolve(here, '../model');
 const V = people.rig.vertices; // 32520
 
 function loadSexAnatomy(sex) {

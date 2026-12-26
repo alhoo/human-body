@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { checkSkins, makePerson, people, regionLitres, solvePoses } from './person.js';
 import { matrices, poseOf, setPose, skinned, sweeps } from './poses.js';
 import { whoIs } from './train.mjs';
-import { createCorrective, loadCorrectives } from '../correctives.js';
+import { createCorrective, loadCorrectives } from '../../src/correctives.js';
 const learned = await loadCorrectives(async (f) => { const b = fs.readFileSync(new URL(`../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }), of = { elbow: 1, palm: 1, arm: 0, knee: 4, hip: 3, leg: 3, legs: 3, back: 12, squat: 3 };
 for (const who of process.argv.slice(2).map(Number)) {
   const t0 = performance.now(), me = await makePerson(whoIs(who)), list = sweeps(me.limits).filter((s) => !process.env.ONLY || new RegExp(process.env.ONLY).test(s.name)), n = me.S.length, A = new Float32Array(n * (list.length + 1)), B = A.slice(), fix = createCorrective(people, learned, me.person, me.S, me.joints); A.set(me.S); B.set(me.S);

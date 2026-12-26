@@ -23,3 +23,18 @@ export function skinAlbedo(hex) {
   const sat = 0.7 + 0.17 * smoothstep(0.08, 0.5, l);
   return c.map((v, i) => (l + (v - l) * (i === 2 ? sat - 0.05 : sat)) * 0.93);
 }
+
+/**
+ * Derive epidermal melanin and dermal chromophore visibility multipliers from a linear RGB skin
+ * albedo so hemoglobin redness, veins, and freckles scale optically across Fitzpatrick I–VI tones.
+ */
+export function skinChromophoreProfile(colorLinear) {
+  const r = colorLinear[0] ?? 0.4;
+  const g = colorLinear[1] ?? 0.25;
+  const b = colorLinear[2] ?? 0.18;
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const melanin = clamp(1 - smoothstep(0.025, 0.48, luma), 0, 1);
+  const melaninShield = 0.34 + 0.66 * smoothstep(0.03, 0.34, luma);
+  const freckleBase = 0.18 + 0.82 * smoothstep(0.04, 0.42, luma);
+  return { luma, melanin, melaninShield, freckleBase };
+}

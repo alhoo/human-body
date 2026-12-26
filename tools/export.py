@@ -1,4 +1,4 @@
-"""Phase 1: write the generator's data for the browser.   python3 -I tools/human-body/export.py -> experiments/human-body/model/
+"""Phase 1: write the generator's data for the browser.   python3 -I tools/export.py -> model/
 
 A generated body is average + covariates + axes, all linear on the skin, so each sex needs only its own few dozen shapes and
 nothing is lost by leaving GNM's other modes behind. Shapes are 16-bit; the largest rounding error is printed.
@@ -17,7 +17,7 @@ from population import SOFT_AXES, SOFT_GROWTH, features, grown
 from raster import HERE
 from learn import STATURE
 
-OUT = HERE.parents[1] / "experiments/human-body/model"
+OUT = HERE.parents[0] / "model"
 SKEW = 6
 # what a tailor would read: survey keys predicted from DNA without building the mesh
 TAPE = ["stature", "bulk", "waist_girth_iliac", "waist_girth", "hip_girth", "chest_girth", "shoulder_girth", "neck_girth", "arm_girth", "wrist_girth", "thigh_girth",
@@ -111,7 +111,7 @@ def main():
         meta["sexes"][sex] = dict(stature=STATURE[bool(f)], height=rd(p["height"][f]), bmi=rd(p["bmi"][f]), curve=rd(p["curve"][f]), r=round(float(p["r"][f]), 4),
                                   tape=rd(W.T), joints=rd(b.Tj + J[:, :, 0], 5), jointShapes=rd(J[:, :, 1:].transpose(2, 0, 1), 5), asianLeg=round(leg[f][0] / crotch, 3))
         print("   crotch height of soldiers of Asian descent at the same height: %+.0f mm (se %.0f) = %+.2f on the leg axis" % (leg[f][0] * 1e3, leg[f][1] * 1e3, leg[f][0] / crotch))
-        # reference bodies for experiments/human-body/human-body.test.mjs, computed here without the export
+        # reference bodies for test/human-body.test.mjs, computed here without the export
         pick = np.linspace(0, len(keep) - 1, 60).astype(int)
         for _ in range(6):
             body = dict(age=int(r.integers(18, 80)), height=round(float(r.normal(STATURE[bool(f)], 0.07)), 4), bmi=round(float(np.exp(r.normal(3.35, 0.22))), 3))

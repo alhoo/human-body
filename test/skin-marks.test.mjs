@@ -1,5 +1,5 @@
 import './nodeCanvasShim.mjs';
-// node --test experiments/human-body/skin-marks.test.mjs
+// node --test test/skin-marks.test.mjs
 // Quantitative verification of procedural melanocytic nevi (moles, lentigines, beauty marks)
 // and congenital birthmarks (cafe-au-lait, port-wine, melanocytic, hypopigmented), anatomical
 // exclusions, epidemiological regional/age/complexion distributions, Y-band RGBA32F GPU packing,

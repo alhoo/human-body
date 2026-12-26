@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, '../../..');
+const repoRoot = path.resolve(__dirname, '../..');
 
 const rawOut = process.argv[2] ?? 'out/dance-face.mp4';
 const outFile = path.resolve(__dirname, rawOut);
@@ -35,7 +35,7 @@ const SHOT = {
 
 function checkPort(port) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/experiments/human-body/dance/index.html', timeout: 1000, agent: false }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/demo/dance/index.html', timeout: 1000, agent: false }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -71,7 +71,7 @@ try {
   page.on('pageerror', (e) => console.error('pageerror:', e.message));
   page.on('console', (m) => { if (m.type() === 'error') console.error('console.error:', m.text()); });
 
-  await page.goto(`http://127.0.0.1:${port}/experiments/human-body/dance/index.html?ratio=1&only=body&dress=satin&t=${from}`);
+  await page.goto(`${process.env.BASE_URL ?? `http://127.0.0.1:${port}`}/demo/dance/index.html?ratio=1&only=body&dress=satin&t=${from}`);
   await page.waitForFunction(() => document.title === 'ready', null, { timeout: 180000 });
 
   // Apply medium-portrait camera and prime frame `from` so binocular gaze locks onto the portrait lens

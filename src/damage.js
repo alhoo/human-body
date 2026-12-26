@@ -2,7 +2,7 @@
 //
 // Supports six distinct physiological lesion families in stationary 3D rest space (`vRestP` / `vRestN`)
 // across both `head` and `body` meshes (crossing neck/collarbone seams with zero discontinuity) and
-// portable to WebGPU TSL (`apps/game-client/src/render/cast/characterMaterials.ts`):
+// portable to WebGPU TSL shader pipelines:
 //
 //   1. `bruise`        — Subcutaneous hematoma/ecchymosis: intact overlying epidermal pores, 3D soft-tissue
 //                        swelling, irregular fascial capillary mottling, and 4-phase biochemical chromophore
@@ -95,7 +95,7 @@ export const DAMAGE_TYPES = Object.freeze({
     id: 3,
     key: 'mosquito_bite',
     label: 'Mosquito bite',
-    radiusU: 0.0135, // outer axon-reflex flare radius (~13.5 mm)
+    radiusU: 0.0115, // outer axon-reflex flare radius (~11.5 mm)
     radiusV: 0.0044, // raised blanched wheal radius (~4.4 mm)
     severity: 0.85,
     healingHours: 60,
@@ -202,6 +202,44 @@ function cellularPores3(px, py, pz) {
     }
   }
   return Math.max(0.0, 1.0 - Math.sqrt(dMin) / 0.48) ** 1.70;
+}
+
+// Domain-warped 3D organic cellular cushion field (rounded biological lobes, zero straight polygon walls)
+function voronoiLobule3(px, py, pz) {
+  const wx = (cgNoise3(px * 0.52 + 3.1, py * 0.52 + 7.4, pz * 0.52 + 1.9) - 0.5) * 0.68;
+  const wy = (cgNoise3(px * 0.52 + 14.3, py * 0.52 + 2.8, pz * 0.52 + 9.2) - 0.5) * 0.68;
+  const wz = (cgNoise3(px * 0.52 + 6.7, py * 0.52 + 19.1, pz * 0.52 + 4.5) - 0.5) * 0.68;
+  const qx = px + wx, qy = py + wy, qz = pz + wz;
+  const ix = Math.floor(qx), iy = Math.floor(qy), iz = Math.floor(qz);
+  const fx = qx - ix, fy = qy - iy, fz = qz - iz;
+  let d1 = 8.0, d2 = 8.0;
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cx = ix + dx, cy = iy + dy, cz = iz + dz;
+        const jx = cgHash3(cx, cy, cz);
+        const jy = cgHash3(cx + 17.3, cy + 5.1, cz + 9.7);
+        const jz = cgHash3(cx + 3.9, cy + 23.7, cz + 13.1);
+        const rx = dx + 0.14 + 0.72 * jx - fx;
+        const ry = dy + 0.14 + 0.72 * jy - fy;
+        const rz = dz + 0.14 + 0.72 * jz - fz;
+        const dist2 = rx * rx + ry * ry + rz * rz;
+        if (dist2 < d1) {
+          d2 = d1;
+          d1 = dist2;
+        } else if (dist2 < d2) {
+          d2 = dist2;
+        }
+      }
+    }
+  }
+  const r1 = Math.sqrt(d1);
+  const r2 = Math.sqrt(d2);
+  const edge = r2 - r1;
+  const cleft = smoothstep(0.0, 0.38, edge);
+  const crown = 1.0 - 0.48 * clamp(d1 / 0.52, 0.0, 1.0);
+  const dome = cleft * cleft * (3.0 - 2.0 * cleft) * crown;
+  return [dome, edge];
 }
 
 // ---------------------------------------------------------------------------
@@ -907,7 +945,7 @@ export function computeLesionBoundRadius(lesion) {
   const { typeId, radiusU, radiusV } = lesion;
   if (typeId === 1) return Math.max(radiusU, radiusV) * 1.48; // bruise diffused bilirubin margin
   if (typeId === 2) return Math.max(radiusU, radiusV) * 1.45; // rash satellite papules
-  if (typeId === 3) return Math.max(radiusU, radiusV * 2.8) * 1.38; // mosquito axon-reflex flare
+  if (typeId === 3) return Math.max(radiusU, radiusV * 2.75) * 1.72; // mosquito axon-reflex flare + warp margin
   if (typeId === 4) {
     const tracks = Math.max(1, Math.min(4, Math.floor(lesion.seedAux)));
     const spanV = radiusV * 6.5 + (tracks - 1) * Math.max(radiusV * 5.2, 0.0036);
@@ -1034,9 +1072,11 @@ export function evaluateDamageAt(
   let breach = 0;
   let specOcc = 1;
   let poreKeep = 1;
+  let pullX = 0, pullY = 0, pullZ = 0;
+  const tissueWeights = { dermis: 0, fat: 0, muscle: 0, tendon: 0, bone: 0, cartilage: 0, fibro: 0 };
 
   if (innerCavity > 0.45 || !lesions.length) {
-    return { color: [r, g, b], rough, trans, oil, heightM, breach, specOcc, poreKeep };
+    return { color: [r, g, b], rough, trans, oil, heightM, breach, specOcc, poreKeep, skinPull: [0, 0, 0], tissueWeights };
   }
 
   const px = restP[0], py = restP[1], pz = restP[2];
@@ -1053,7 +1093,8 @@ export function evaluateDamageAt(
     const facing = smoothstep(-0.12, 0.28, nx * L.normal[0] + ny * L.normal[1] + nz * L.normal[2]);
     const wN = dx * L.normal[0] + dy * L.normal[1] + dz * L.normal[2];
     const slabLim = clamp(L.boundR * 0.72, 0.0055, 0.036);
-    const gate = facing * (1.0 - smoothstep(slabLim * 0.65, slabLim, Math.abs(wN))) * (1.0 - smoothstep(0.08, 0.45, innerCavity));
+    const boundFade = 1.0 - smoothstep(L.boundR * 0.76, L.boundR * 0.98, Math.hypot(dx, dy, dz));
+    const gate = facing * boundFade * (1.0 - smoothstep(slabLim * 0.65, slabLim, Math.abs(wN))) * (1.0 - smoothstep(0.08, 0.45, innerCavity));
     if (gate <= 1e-4) continue;
 
     const u = dx * L.tangent[0] + dy * L.tangent[1] + dz * L.tangent[2];
@@ -1117,337 +1158,602 @@ export function evaluateDamageAt(
       g *= mix(1, periphTint[1], periphW * (1 - 0.55 * core));
       b *= mix(1, periphTint[2], periphW * (1 - 0.55 * core));
 
+      const petechAA = 1.0 - smoothstep(0.0005, 0.0018, pixFoot);
+      const petech = cellularPores3(px * 820 + sx, py * 820 + sy, pz * 820 + sz)
+        * smoothstep(0.08, 0.42, rNorm) * core * wFresh * petechAA * sev * (0.28 - 0.12 * melanin);
+      r *= Math.exp(-petech * 0.18);
+      g *= Math.exp(-petech * 0.78);
+      b *= Math.exp(-petech * 0.78);
+
       const swell = smoothstep(0.98, 0.0, rNorm) * (1 - 0.80 * stage) * sev;
       heightM += 0.00048 * swell;
       rough = clamp(rough - 0.035 * swell, 0.14, 0.95);
       trans *= 1.0 - 0.38 * Math.max(wCore, periphW * 0.5);
     } else if (L.typeId === 2) {
-      // 2. RASH: blotchy erythematous macules + 3D raised cellular papules + dry micro-desquamation
+      // 2. RASH: multi-island erythematous macules + distinct raised inflammatory papules + dry micro-desquamation
       const qx = u / rU + wbX * 0.62 + wmX * 0.26;
       const qy = v / rV + wbY * 0.62 + wmY * 0.26;
       const rNorm = Math.hypot(qx, qy);
       const env = 1.0 - smoothstep(0.38, 1.15, rNorm);
-      const patchField = 0.54 * cgFbm3(px * 76 + sx, py * 76 + sy, pz * 76 + sz)
-        + 0.46 * cgNoise3(px * 168 + sx + 8.4, py * 168 + sy + 8.4, pz * 168 + sz + 8.4);
-      const macule = smoothstep(0.52 - 0.34 * env * sev, 0.68 - 0.22 * env * sev, patchField)
+      const patchField = 0.44 * cgFbm3(px * 76 + sx, py * 76 + sy, pz * 76 + sz)
+        + 0.34 * cgNoise3(px * 195 + sx + 8.4, py * 195 + sy + 8.4, pz * 195 + sz + 8.4)
+        + 0.22 * cgNoise3(px * 440 + sx + 19.1, py * 440 + sy + 19.1, pz * 440 + sz + 19.1);
+      const macule = smoothstep(0.50 - 0.22 * env * sev, 0.70 - 0.14 * env * sev, patchField)
         * (1.0 - smoothstep(0.76, 1.34, rNorm));
       const pWx = px + wfX * 0.00055, pWy = py + wfY * 0.00055, pWz = pz + wmX * 0.00055;
-      const papBroad = cellularPores3(pWx * 330 + sx, pWy * 330 + sy, pWz * 330 + sz) ** 1.65;
-      const papFine = cellularPores3(pWx * 680 + sx + 4.2, pWy * 680 + sy + 4.2, pWz * 680 + sz + 4.2) ** 1.75;
-      const papule = 0.62 * papBroad + 0.52 * papFine;
+      const papBroad = cellularPores3(pWx * 260 + sx, pWy * 260 + sy, pWz * 260 + sz) ** 1.45;
+      const papFine = cellularPores3(pWx * 590 + sx + 4.2, pWy * 590 + sy + 4.2, pWz * 590 + sz + 4.2) ** 1.55;
+      const papule = clamp(0.66 * papBroad + 0.56 * papFine, 0, 1.2);
       const papuleAA = 1.0 - smoothstep(0.0008, 0.0024, pixFoot);
-      const papuleMask = papule * smoothstep(0.34, 0.80, patchField) * (1.0 - smoothstep(0.35, 1.18, rNorm)) * sev;
+      const papuleMask = papule * smoothstep(0.28, 0.72, patchField) * (1.0 - smoothstep(0.35, 1.18, rNorm)) * sev;
 
-      const eryR = mix(0.86, 0.72, melanin), eryG = mix(0.31, 0.34, melanin), eryB = mix(0.34, 0.38, melanin);
-      const flush = clamp((macule * 0.80 + papuleMask * 0.50) * sev * (1 - 0.45 * stage), 0, 0.94);
-      r *= mix(1, eryR, flush);
-      g *= mix(1, eryG, flush);
-      b *= mix(1, eryB, flush);
+      const heme = clamp((macule * 0.42 + papuleMask * 0.78) * sev * (1.0 - 0.45 * stage), 0.0, 1.05) * (1.0 - 0.44 * melanin);
+      r *= Math.exp(-heme * 0.09);
+      g *= Math.exp(-heme * 0.76);
+      b *= Math.exp(-heme * 0.70);
 
       // Subtle dry flaky stratum-corneum micro-scales (skin-relative so never chalky white in linear RGB)
-      const flake = smoothstep(0.78, 0.92, cgNoise3(px * 1150 + sx, py * 1150 + sy, pz * 1150 + sz))
+      const flake = smoothstep(0.78, 0.92, cgNoise3(px * 1350 + sx, py * 1350 + sy, pz * 1350 + sz))
         * macule * (0.20 + 0.80 * stage) * papuleAA * sev;
       r = mix(r, Math.min(0.85, r * 1.22 + 0.025), flake * 0.30);
       g = mix(g, Math.min(0.80, g * 1.24 + 0.022), flake * 0.30);
       b = mix(b, Math.min(0.78, b * 1.24 + 0.022), flake * 0.30);
 
-      heightM += (0.00046 * papuleMask + 0.00018 * macule * sev) * papuleAA;
-      rough = clamp(rough + (0.12 * macule + 0.14 * flake) * sev, 0.14, 0.95);
-      oil *= 1.0 - 0.55 * macule * sev;
+      heightM += (0.00058 * papuleMask + 0.00014 * macule * sev) * papuleAA;
+      rough = clamp(rough + (0.14 * macule + 0.16 * flake) * sev, 0.14, 0.95);
+      oil *= 1.0 - 0.62 * macule * sev;
     } else if (L.typeId === 3) {
-      // 3. MOSQUITO BITE: blotchy axon-reflex flare + lobulated C^2 convex edematous wheal dome
+      // 3. MOSQUITO BITE: blotchy axon-reflex flare + organic lobulated C^2 Gaussian-paraboloid wheal dome
       //    (acute translucent capillary blanching -> day-2 pink urticarial papule) + microscopic proboscis pinpoint
       const rWhealBase = Math.max(0.0022, Math.min(rU, rV));
       const papulePhase = smoothstep(0.16, 0.68, stage);
       const rWheal = rWhealBase * mix(1.0, 0.62, papulePhase);
       const rFlare = Math.max(rU, rWhealBase * 2.75) * mix(1.0, 0.68, papulePhase);
 
-      // Subtle anatomical Langer-line oval anisotropy + zero-anchored urticarial pseudopod lobulation
-      const anis = 0.83 + 0.13 * fract(seed * 0.371);
-      const rEll = Math.hypot(u, v / anis);
+      // Langer-line oval anisotropy + zero-anchored multi-lobe urticarial pseudopod irregularity
+      const anis = 0.74 + 0.16 * fract(seed * 0.371);
+      const dAnisX = u, dAnisY = v / anis;
+      const rEll = Math.hypot(dAnisX, dAnisY);
       const invW = 1.0 / Math.max(0.0020, rWhealBase);
-      const lobeMacro = cgFbm3(px * invW * 1.18 + sx, py * invW * 1.18 + sy, pz * invW * 1.18 + sz) - 0.47;
-      const lobeMed = cgNoise3(px * invW * 2.55 + sx * 1.7 + 11.3, py * invW * 2.55 + sy * 1.7 + 11.3, pz * invW * 2.55 + sz * 1.7 + 11.3) - 0.5;
-      const lobeFine = cgNoise3(px * invW * 5.10 + sx * 2.3 + 27.1, py * invW * 5.10 + sy * 2.3 + 27.1, pz * invW * 5.10 + sz * 2.3 + 27.1) - 0.5;
-      const radialAnchor = smoothstep(0.0, rWheal * 0.55, rEll);
-      const pseudoAmp = mix(1.0, 0.52, papulePhase);
-      const qWheal = Math.max(0.0, rEll / rWheal + radialAnchor * pseudoAmp * (0.36 * lobeMacro + 0.19 * lobeMed + 0.07 * lobeFine));
+      const radialAnchor = smoothstep(0.0, rWheal * 0.45, rEll);
+      const pseudoAmp = mix(1.0, 0.48, papulePhase);
+      const urtX = cgNoise3(px * invW * 1.55 + sx, py * invW * 1.55 + sy, pz * invW * 1.55 + sz) - 0.5;
+      const urtY = cgNoise3(px * invW * 1.55 + sx + 17.3, py * invW * 1.55 + sy + 17.3, pz * invW * 1.55 + sz + 17.3) - 0.5;
+      const rWarped = Math.hypot(
+        dAnisX + urtX * rWheal * 0.38 * radialAnchor * pseudoAmp,
+        dAnisY + urtY * rWheal * 0.38 * radialAnchor * pseudoAmp,
+      );
+      const lobeMed = cgNoise3(px * invW * 3.10 + sx * 1.7 + 11.3, py * invW * 3.10 + sy * 1.7 + 11.3, pz * invW * 3.10 + sz * 1.7 + 11.3) - 0.5;
+      const lobeFine = cgNoise3(px * invW * 5.80 + sx * 2.3 + 27.1, py * invW * 5.80 + sy * 2.3 + 27.1, pz * invW * 5.80 + sz * 2.3 + 27.1) - 0.5;
+      const qDome = Math.max(0.0, rWarped / rWheal + radialAnchor * pseudoAmp * (0.12 * lobeMed));
+      const qWheal = Math.max(0.0, qDome + radialAnchor * pseudoAmp * (0.18 * lobeMed + 0.10 * lobeFine));
 
-      // Strictly convex C^2 dual-scale edematous dome (zero flat donut plateau!)
-      const dBroad = clamp(1.0 - (qWheal / 1.26) ** 2, 0.0, 1.0);
-      const dCrown = clamp(1.0 - (qWheal / 0.86) ** 2, 0.0, 1.0);
-      const whealTime = 1.0 - 0.60 * smoothstep(0.10, 0.96, stage);
-      const whealDome = (0.66 * (dBroad ** 1.55) + 0.34 * (dCrown ** 1.45)) * whealTime;
+      // Pure C-infinity dual-Gaussian dermal edema swelling: taut smooth 3D dome (qDome) + organic pseudopod margin (qWheal)
+      const domeCore = Math.exp(-((qDome / 0.68) ** 1.90));
+      const domeSkirt = Math.exp(-((qDome / 1.14) ** 1.80));
+      const whealTime = 1.0 - 0.24 * smoothstep(0.08, 0.55, stage) - 0.52 * smoothstep(0.55, 1.0, stage);
+      const whealDome = (0.64 * domeCore + 0.36 * domeSkirt) * whealTime * (1.0 - smoothstep(1.60, 2.20, qDome));
 
-      // Cutaneous axon-reflex flare: continuous rosy halo near wheal, breaking into vascular blotches at outer edge
-      const flareAnis = 0.88 + 0.10 * fract(seed * 0.613);
-      const dFlareX = u + wbX * rFlare * 0.28 + wmX * rFlare * 0.14;
-      const dFlareY = v * flareAnis + wbY * rFlare * 0.28 + wmY * rFlare * 0.14;
+      // Soft diffuse rosy axon-reflex flare breaking organically into blotchy arteriolar islands
+      const flareAnis = 0.84 + 0.12 * fract(seed * 0.613);
+      const dFlareX = u + wbX * rFlare * 0.26 + wmX * rFlare * 0.13;
+      const dFlareY = (v / flareAnis) + wbY * rFlare * 0.26 + wmY * rFlare * 0.13;
       const qFlare = Math.hypot(dFlareX, dFlareY) / Math.max(0.003, rFlare);
-      const flareEnv = clamp(1.0 - smoothstep(0.14, 1.12, qFlare), 0.0, 1.0) ** 1.18;
-      const vascPatch = 0.56 * cgFbm3(px * 135 + sx * 1.3, py * 135 + sy * 1.3, pz * 135 + sz * 1.3)
-        + 0.44 * cgNoise3(px * 290 + sx + 6.7, py * 290 + sy + 6.7, pz * 290 + sz + 6.7);
-      const outerBreakup = smoothstep(0.46, 1.02, qFlare);
-      const mottFlare = mix(0.80 + 0.20 * vascPatch, 0.22 + 0.78 * smoothstep(0.26, 0.76, vascPatch), outerBreakup);
-      const flareTime = (1.0 - 0.68 * smoothstep(0.12, 0.70, stage)) * (1.0 - 0.30 * stage);
+      const flareEnv = Math.exp(-((qFlare / 0.58) ** 1.55)) * (1.0 - smoothstep(0.70, 1.04, qFlare));
+      const vascPatch = 0.54 * cgFbm3(px * 155 + sx * 1.3, py * 155 + sy * 1.3, pz * 155 + sz * 1.3)
+        + 0.46 * cgNoise3(px * 330 + sx + 6.7, py * 330 + sy + 6.7, pz * 330 + sz + 6.7);
+      const outerBreakup = smoothstep(0.30, 0.84, qFlare);
+      const mottFlare = mix(0.76 + 0.24 * vascPatch, smoothstep(0.30, 0.78, vascPatch), outerBreakup);
+      const flareTime = (1.0 - 0.66 * smoothstep(0.12, 0.68, stage)) * (1.0 - 0.32 * stage);
       const flare = flareEnv * mottFlare * flareTime;
 
-      // Acute intradermal fluid-pressure capillary blanching physically compresses dermal capillaries
-      const blanchProf = clamp(1.0 - (qWheal / 1.02) ** 2, 0.0, 1.0) ** 1.18;
-      const acuteBlanch = 1.0 - smoothstep(0.06, 0.48, stage);
+      // Soft Gaussian capillary-compression blanching over acute wheal crown (no sharp ring outline!)
+      const blanchProf = Math.exp(-((qWheal / 0.76) ** 1.68)) * (1.0 - smoothstep(1.05, 1.48, qWheal));
+      const acuteBlanch = 1.0 - smoothstep(0.06, 0.46, stage);
       const wBlanch = clamp(blanchProf * acuteBlanch * sev, 0, 1);
 
-      // Inflamed wheal-base collar + persistent subacute papular erythema (suppressed where edema compresses capillaries)
-      const rimEry = smoothstep(0.32, 0.82, qWheal) * (1.0 - smoothstep(0.92, 1.40, qWheal));
-      const bodyEry = (1.0 - smoothstep(0.35, 1.18, qWheal)) * mix(0.24, 0.90, papulePhase) * (1.0 - 0.55 * smoothstep(0.65, 1.0, stage));
-      const rawEry = (flare * 0.92 + rimEry * 0.48 * whealTime + bodyEry * 0.72) * (1.0 - 0.86 * wBlanch);
-      const eryTotal = clamp(rawEry * sev, 0, 1.15);
+      const bodyEry = Math.exp(-((qWheal / 0.92) ** 1.65)) * mix(0.30, 0.92, papulePhase) * (1.0 - 0.60 * smoothstep(0.68, 1.0, stage));
+      const rawEry = (flare * 0.92 + bodyEry * 0.76) * (1.0 - 0.92 * wBlanch);
+      const eryTotal = clamp(rawEry * sev, 0, 1.05);
       const hemeStr = eryTotal * (1.0 - 0.46 * melanin);
-      r *= Math.exp(-hemeStr * 0.09);
-      g *= Math.exp(-hemeStr * 0.76);
-      b *= Math.exp(-hemeStr * 0.70);
+      r *= Math.exp(-hemeStr * 0.08);
+      g *= Math.exp(-hemeStr * 0.72);
+      b *= Math.exp(-hemeStr * 0.66);
 
-      const blanchR = Math.min(0.94, baseColorLinear[0] * mix(1.03, 1.06, melanin) + mix(0.015, 0.005, melanin));
-      const blanchG = Math.min(0.88, baseColorLinear[1] * mix(1.06, 1.03, melanin) + mix(0.016, 0.002, melanin));
-      const blanchB = Math.min(0.82, baseColorLinear[2] * mix(1.06, 1.01, melanin) + mix(0.014, 0.002, melanin));
-      const blanchMix = wBlanch * mix(0.76, 0.38, melanin);
+      const blanchR = Math.min(0.95, baseColorLinear[0] * mix(1.04, 1.055, melanin) + mix(0.020, 0.005, melanin));
+      const blanchG = Math.min(0.90, baseColorLinear[1] * mix(1.07, 1.032, melanin) + mix(0.019, 0.003, melanin));
+      const blanchB = Math.min(0.84, baseColorLinear[2] * mix(1.065, 1.015, melanin) + mix(0.016, 0.002, melanin));
+      const blanchMix = wBlanch * mix(0.82, 0.38, melanin);
       r = mix(r, blanchR, blanchMix);
       g = mix(g, blanchG, blanchMix);
       b = mix(b, blanchB, blanchMix);
 
-      // Soft apical salivary hyperemia blush (~0.80 mm) + microscopic feathered proboscis pinpoint (~0.22 mm)
-      const punctR = Math.max(0.00022, pixFoot * 1.15);
+      // Soft apical salivary hyperemia micro-blush (~0.68 mm) + microscopic feathered proboscis pinpoint (~0.18 mm)
+      const punctR = Math.max(0.00018, pixFoot * 1.08);
       const punctAA = 1.0 - smoothstep(0.00055, 0.0020, pixFoot);
-      const rPunct = Math.hypot(u + wfX * punctR * 0.30, v + wfY * punctR * 0.30);
-      const rBlush = Math.max(0.00076, rWheal * 0.18);
-      const apicalBlush = Math.exp(-((rPunct / rBlush) ** 2)) * (1.0 - 0.38 * stage) * sev;
-      const blushHeme = apicalBlush * (0.42 - 0.18 * melanin);
+      const rPunct = Math.hypot(u + wfX * punctR * 0.34, v + wfY * punctR * 0.34);
+      const rBlush = Math.max(0.00068, rWheal * 0.16);
+      const apicalBlush = Math.exp(-((rPunct / rBlush) ** 2)) * (1.0 - 0.35 * stage) * sev;
+      const blushHeme = apicalBlush * (0.34 - 0.14 * melanin);
       r *= Math.exp(-blushHeme * 0.08);
-      g *= Math.exp(-blushHeme * 0.76);
-      b *= Math.exp(-blushHeme * 0.72);
+      g *= Math.exp(-blushHeme * 0.72);
+      b *= Math.exp(-blushHeme * 0.68);
 
-      const punctum = Math.exp(-((rPunct / punctR) ** 2)) * punctAA * (1.0 - 0.45 * smoothstep(0.72, 1.0, stage));
+      const punctum = Math.exp(-((rPunct / punctR) ** 2)) * punctAA * (1.0 - 0.45 * smoothstep(0.74, 1.0, stage));
       const pW = clamp(punctum * sev, 0, 1);
-      const punctHeme = pW * (0.86 - 0.30 * melanin);
-      r *= Math.exp(-punctHeme * 0.56);
-      g *= Math.exp(-punctHeme * 1.48);
-      b *= Math.exp(-punctHeme * 1.42);
+      const punctHeme = pW * (0.72 - 0.25 * melanin);
+      r *= Math.exp(-punctHeme * 0.50);
+      g *= Math.exp(-punctHeme * 1.38);
+      b *= Math.exp(-punctHeme * 1.32);
       breach = Math.max(breach, pW * 0.72);
 
-      const rDimple = Math.max(0.00038, punctR * 1.65);
+      const rDimple = Math.max(0.00034, punctR * 1.65);
       const punctDimple = Math.exp(-((rPunct / rDimple) ** 2)) * punctAA * (1.0 - 0.50 * stage);
       const wDome = clamp(whealDome * sev, 0, 1);
-      heightM += (0.00076 * whealDome - 0.000034 * punctDimple) * sev;
-      rough = clamp(rough - 0.105 * wDome + 0.12 * pW, 0.14, 0.95);
-      oil = clamp(oil + 0.052 * wDome * (1 - pW), 0.02, 0.65);
-      trans = clamp(trans + 0.12 * wDome, 0.04, 1.0);
-      poreKeep = Math.min(poreKeep, 1.0 - 0.78 * wDome);
+      heightM += (0.00108 * whealDome - 0.000022 * punctDimple) * sev;
+      rough = clamp(rough - 0.095 * wDome + 0.10 * pW, 0.14, 0.95);
+      oil = clamp(oil + 0.048 * wDome * (1 - pW), 0.02, 0.65);
+      trans = clamp(trans + 0.14 * wDome, 0.04, 1.0);
+      poreKeep = Math.min(poreKeep, 1.0 - 0.75 * wDome);
+      pullX -= (L.tangent[0] * u + L.bitangent[0] * v) * (0.10 * wDome);
+      pullY -= (L.tangent[1] * u + L.bitangent[1] * v) * (0.10 * wDome);
+      pullZ -= (L.tangent[2] * u + L.bitangent[2] * v) * (0.10 * wDome);
     } else if (L.typeId === 4) {
-      // 4. SCRATCH: C-infinity summed multi-track excoriation furrows (zero Voronoi midpoint kink!)
+      // 4. SCRATCH: ragged torn excoriation + tight peeled matte keratin flaps -> craggy Voronoi charcoal-mahogany eschar
       const tracks = Math.max(1, Math.min(4, Math.floor(L.seedAux)));
-      const hw = clamp(rV, 0.00028, 0.0018);
-      const pitch = Math.max(hw * 5.2, 0.0036);
+      const hw = clamp(rV, 0.00028, 0.0028);
+      const pitch = Math.max(hw * 5.4, 0.0038);
       const s = u / rU;
-      if (Math.abs(s) < 1.24) {
-        const bend = (wbY * 0.22 + 0.08 * Math.sin(s * 2.6 + seed)) * Math.min(rU * 0.18, 0.0075) + wfY * 0.00042;
-        const wEff = Math.max(hw, pixFoot * 1.12);
+      if (Math.abs(s) < 1.26) {
+        const bend = (wbY * 0.24 + 0.09 * Math.sin(s * 2.8 + seed)) * Math.min(rU * 0.19, 0.0080) + wfY * 0.00048;
         const aa = 1.0 - smoothstep(hw * 1.1, hw * 7.2, pixFoot);
-        const pNoise = 0.72 + 0.28 * cgNoise3(px * 95 + sx, py * 95 + sy, pz * 95 + sz);
-        let core = 0, lip = 0, flare = 0;
+        const pNoise = 0.74 + 0.26 * cgNoise3(px * 95 + sx, py * 95 + sy, pz * 95 + sz);
+        let core = 0, lip = 0, flare = 0, nearestDv = 0, pullW = 0;
         for (let k = 0; k < 4; k++) {
           if (k >= tracks) break;
           const offIdx = k - 0.5 * (tracks - 1);
-          const splay = 1.0 + 0.14 * s * Math.sin(seed + k * 1.7);
+          const splay = 1.0 + 0.15 * s * Math.sin(seed + k * 1.7);
           const vTrack = offIdx * pitch * splay;
           const lenJit = 1.0 - 0.12 * Math.abs(offIdx);
           const sEff = Math.abs(s / lenJit);
           if (sEff > 1.14) continue;
+          const chatter = 0.76 + 0.42 * cgNoise3(s * 14.0 + sx + k * 5.3, k * 3.1, seed)
+            + 0.22 * (cgNoise3(s * 42.0 + sy, k * 7.7, seed) - 0.5);
+          const wEff = Math.max(hw * clamp(chatter, 0.58, 1.42), pixFoot * 1.15);
           const dv = (v + bend) - vTrack;
           const dv2 = dv * dv;
-          const pressure = smoothstep(1.04, 0.62, sEff) * pNoise;
-          const trCore = Math.exp(-dv2 / (wEff * wEff)) * pressure;
-          // Smooth Mexican-hat / difference-of-Gaussians inflamed lip (C-infinity everywhere, zero abs kink!)
-          const trLip = Math.max(0, Math.exp(-dv2 / ((wEff * 2.35) ** 2)) - Math.exp(-dv2 / ((wEff * 1.25) ** 2))) * 1.65 * pressure;
-          const trFlare = Math.exp(-dv2 / (Math.max(wEff * 6.0, 0.0030) ** 2)) * smoothstep(1.10, 0.48, sEff);
+          const rawQ = Math.abs(dv) / wEff;
+          const edgeTear = ((cgNoise3(px * 760 + sx + k * 11.0, py * 760 + sy + k * 11.0, pz * 760 + sz + k * 11.0) - 0.5) * 0.34
+            + (cgNoise3(px * 1950 + sy + k * 7.0, py * 1950 + sz + k * 7.0, pz * 1950 + sx + k * 7.0) - 0.5) * 0.20)
+            * smoothstep(0.0, 0.45, rawQ);
+          const qLat = Math.max(0.0, rawQ + edgeTear);
+          const pressure = smoothstep(1.04, 0.58, sEff) * pNoise;
+          const trCore = smoothstep(1.14, 0.52, qLat) * pressure;
+          const trLip = smoothstep(1.56, 1.04, qLat) * smoothstep(0.58, 1.02, qLat) * pressure;
+          const trFlare = Math.exp(-dv2 / (Math.max(wEff * 5.2, 0.0028) ** 2)) * smoothstep(1.10, 0.45, sEff);
+          const trPull = Math.exp(-dv2 / (Math.max(wEff * 4.8, 0.0036) ** 2)) * pressure;
+          if (trPull > pullW) { pullW = trPull; nearestDv = dv; }
           core = Math.min(1.0, core + trCore);
           lip = Math.min(1.0, lip + trLip);
           flare = Math.max(flare, trFlare);
         }
         if (flare > 1e-4 || core > 1e-4) {
-          const fW = clamp(flare * sev * (1 - 0.5 * stage) * 0.68, 0, 0.85);
+          const wWet = 1.0 - smoothstep(0.08, 0.36, stage);
+          const wScab = smoothstep(0.20, 0.44, stage) * (1.0 - smoothstep(0.76, 0.96, stage));
+          const wScar = smoothstep(0.74, 0.98, stage);
+
+          const fW = clamp(flare * sev * (1 - 0.52 * stage) * 0.68, 0, 0.85);
           r *= mix(1, mix(0.88, 0.74, melanin), fW);
           g *= mix(1, mix(0.38, 0.40, melanin), fW);
           b *= mix(1, mix(0.40, 0.43, melanin), fW);
 
-          // Subtle disrupted stratum-corneum micro-desquamation right on the torn lip
-          const flake = smoothstep(0.76, 0.93, cgNoise3(px * 1450 + sx, py * 1450 + sy, pz * 1450 + sz)) * lip * aa * sev;
-          r = mix(r, Math.min(0.82, r * 1.16 + 0.015), flake * 0.24);
-          g = mix(g, Math.min(0.76, g * 1.16 + 0.012), flake * 0.24);
-          b = mix(b, Math.min(0.74, b * 1.16 + 0.012), flake * 0.24);
+          // Faint yellowish-tan perilesional resolving bruise stain around mature eschar (Ref 3)
+          const escharHalo = flare * (1 - core) * wScab * sev * 0.38 * (1 - 0.45 * melanin);
+          r *= mix(1, 0.92, escharHalo);
+          g *= mix(1, 0.78, escharHalo);
+          b *= mix(1, 0.56, escharHalo);
 
-          const bead = 0.64 + 0.36 * cgNoise3(px * 580 + sx, py * 580 + sy, pz * 580 + sz);
-          const cutMask = clamp(core * sev * (0.78 + 0.42 * aa), 0, 1);
-          const wWet = 1.0 - smoothstep(0.08, 0.38, stage);
-          const wScab = smoothstep(0.18, 0.45, stage) * (1.0 - smoothstep(0.76, 0.96, stage));
-          const wScar = smoothstep(0.74, 0.98, stage);
+          // Tight ragged matte off-white peeled stratum-corneum flaps hugging the fresh torn rim (Ref 2)
+          const flapNoise = 0.52 * cgNoise3(px * 1550 + sx, py * 1550 + sy, pz * 1550 + sz)
+            + 0.48 * cgNoise3(px * 3400 + sy, py * 3400 + sz, pz * 3400 + sx);
+          const keratinFlap = smoothstep(0.50, 0.74, flapNoise) * lip * (1 - 0.88 * wScab) * (1 - wScar) * aa * sev;
+          r = mix(r, mix(0.80, 0.58, melanin), keratinFlap * 0.82);
+          g = mix(g, mix(0.74, 0.51, melanin), keratinFlap * 0.82);
+          b = mix(b, mix(0.69, 0.46, melanin), keratinFlap * 0.82);
 
-          const furrowR = wWet * 0.28 + wScab * 0.12 * (0.7 + 0.6 * bead) + wScar * 0.60;
-          const furrowG = wWet * 0.020 + wScab * 0.022 * (0.7 + 0.5 * bead) + wScar * 0.31;
-          const furrowB = wWet * 0.024 + wScab * 0.018 * (0.7 + 0.5 * bead) + wScar * 0.33;
-          r = mix(r, furrowR, cutMask);
-          g = mix(g, furrowG, cutMask);
-          b = mix(b, furrowB, cutMask);
+          const bead = cgNoise3(px * 520 + sx, py * 520 + sy, pz * 520 + sz);
+          const transFiss = smoothstep(0.70, 0.91, cgNoise3(u * 460 + sx, v * 110 + sy, seed * 2.3));
+          const crustFbm = 0.60 * cgFbm3(px * 560 + sx * 1.4, py * 560 + sy * 1.4, pz * 560 + sz * 1.4)
+            + 0.40 * cgNoise3(px * 1450 + sy, py * 1450 + sz, pz * 1450 + sx);
+          const crustCrack = smoothstep(0.76, 0.92, cgNoise3(u * 520 + crustFbm * 2.4 + sx, v * 150 + sy, seed * 3.1));
+          const cutMask = clamp(core * sev * (0.84 + 0.36 * aa), 0, 1);
+
+          // Wet amber-coral serous/fibrin trough + crimson micro-fissures (Ref 2) -> craggy charcoal-mahogany eschar (Ref 3)
+          const wetMix = clamp(0.45 * bead + 0.55 * transFiss, 0, 1);
+          const wetR = mix(0.42, 0.12, wetMix), wetG = mix(0.068, 0.008, wetMix), wetB = mix(0.052, 0.010, wetMix);
+          const scabEdge = 1.0 - smoothstep(0.22, 0.68, core);
+          const plateShade = 1.0 - 0.65 * crustCrack;
+          const scabR = mix((0.008 + 0.030 * crustFbm) * plateShade, 0.12, scabEdge);
+          const scabG = mix((0.003 + 0.008 * crustFbm) * plateShade, 0.015, scabEdge);
+          const scabB = mix((0.004 + 0.008 * crustFbm) * plateShade, 0.019, scabEdge);
+
+          r = mix(r, wWet * wetR + wScab * scabR + wScar * 0.62, cutMask);
+          g = mix(g, wWet * wetG + wScab * scabG + wScar * 0.34, cutMask);
+          b = mix(b, wWet * wetB + wScab * scabB + wScar * 0.35, cutMask);
           breach = Math.max(breach, cutMask);
 
-          heightM += (-0.00030 * core * aa * (1 - 0.55 * wScar) + 0.000095 * lip * aa * (1 - 0.6 * stage)) * sev;
-          const targetRough = wWet * 0.19 + wScab * 0.80 + wScar * 0.52;
-          const targetOil = wWet * 0.50 + wScab * 0.04 + wScar * 0.16;
-          rough = clamp(mix(rough, targetRough, cutMask), 0.14, 0.95);
-          oil = clamp(mix(oil, targetOil, cutMask), 0.02, 0.65);
+          // Radial skin tension puckering pleats pulling surrounding Langer lines inward toward contracted eschar (Ref 3)
+          const puck = pullW * (1 - core * 0.75) * wScab * sev;
+          const pleatWave = (0.65 * Math.sin(u * 460 + wmX * 3.2 + seed) + 0.35 * Math.sin(u * 940 + wfX * 2.5)) * puck * aa;
+          pullX -= (L.tangent[0] * (u * 0.18) + L.bitangent[0] * nearestDv) * (0.52 * puck);
+          pullY -= (L.tangent[1] * (u * 0.18) + L.bitangent[1] * nearestDv) * (0.52 * puck);
+          pullZ -= (L.tangent[2] * (u * 0.18) + L.bitangent[2] * nearestDv) * (0.52 * puck);
+
+          const furrowH = -0.00032 * wWet + (0.00040 * (0.42 + 0.85 * crustFbm) - 0.00015 * crustCrack) * wScab - 0.00008 * wScar;
+          heightM += (core * furrowH + 0.00012 * lip * (1 - 0.55 * stage) + 0.000065 * keratinFlap + 0.000095 * pleatWave) * aa * sev;
+          const targetRough = wWet * 0.082 + wScab * clamp(0.62 + 0.28 * (1 - crustFbm) + 0.10 * crustCrack, 0.62, 0.94) + wScar * 0.50;
+          const targetOil = wWet * 0.64 + wScab * 0.06 + wScar * 0.16;
+          rough = clamp(mix(rough, targetRough, cutMask) + 0.24 * keratinFlap, 0.05, 0.95);
+          oil = clamp(mix(oil, targetOil, cutMask) * (1 - 0.72 * keratinFlap), 0.01, 0.78);
         }
       }
     } else if (L.typeId === 5) {
-      // 5. LIGHT WOUND: directional epidermal abrasion / graze + raw papillary dermis + petechiae
-      const qx = u / rU + wbX * 0.40 + wmX * 0.22 + wfX * 0.10;
-      const qy = v / rV + wbY * 0.40 + wmY * 0.22 + wfY * 0.10;
+      // 5. LIGHT WOUND: diffuse hyperemia + crisp ragged discontinuous skid tracks + vivid raised dark-ruby clot pockets
+      const rEll = Math.hypot(u / rU, v / rV);
+      const qx = u / rU + wbX * 0.36 + wmX * 0.18 + wfX * 0.08;
+      const qy = v / rV + wbY * 0.36 + wmY * 0.18 + wfY * 0.08;
       const rPatch = Math.hypot(qx, qy);
-      const vStri = v + wmY * 0.0009;
-      const stri = 0.55 * cgNoise3(u * 65 + sx, vStri * 1250 + sy, seed * 3.1)
-        + 0.45 * cgNoise3(u * 110 + sx + 5, vStri * 2400 + sy + 5, seed * 7.7);
       const aa = 1.0 - smoothstep(0.00035, 0.0018, pixFoot);
 
-      const halo = (1.0 - smoothstep(0.65, 1.52, rPatch)) * (1.0 - 0.55 * stage);
-      r *= mix(1, mix(0.90, 0.72, melanin), halo * sev * 0.65);
-      g *= mix(1, mix(0.46, 0.42, melanin), halo * sev * 0.65);
-      b *= mix(1, mix(0.48, 0.46, melanin), halo * sev * 0.65);
-
-      const denude = smoothstep(1.04, 0.46, rPatch - 0.34 * (stri - 0.5));
-      const rawMask = clamp(denude * sev, 0, 1);
-      const cuff = denude * (1.0 - denude) * 4.0 * smoothstep(0.36, 0.76, cgNoise3(px * 820 + sx, py * 820 + sy, pz * 820 + sz));
-
-      const petechiae = cellularPores3(px * 860 + sx, py * 860 + sy, pz * 860 + sz) * smoothstep(0.42, 0.84, stri);
-      const gougeBlood = smoothstep(0.58, 0.86, stri);
       const wWet = 1.0 - smoothstep(0.10, 0.42, stage);
       const wCrust = smoothstep(0.22, 0.55, stage) * (1.0 - smoothstep(0.80, 0.98, stage));
       const wHeal = smoothstep(0.76, 1.0, stage);
 
-      // Unpigmented raw coral-crimson papillary dermis + petechial capillary droplets + crust plates
-      let bedR = mix(0.52, 0.20, clamp(gougeBlood * 0.65 + petechiae * 0.80, 0, 1));
-      let bedG = mix(0.135, 0.020, clamp(gougeBlood * 0.65 + petechiae * 0.80, 0, 1));
-      let bedB = mix(0.145, 0.024, clamp(gougeBlood * 0.65 + petechiae * 0.80, 0, 1));
-      const crustPlate = smoothstep(0.34, 0.68, 0.6 * stri + 0.4 * cgFbm3(px * 220 + sx, py * 220 + sy, pz * 220 + sz));
-      bedR = bedR * wWet + mix(0.34, 0.14, crustPlate) * wCrust + 0.64 * wHeal;
-      bedG = bedG * wWet + mix(0.085, 0.026, crustPlate) * wCrust + 0.36 * wHeal;
-      bedB = bedB * wWet + mix(0.075, 0.020, crustPlate) * wCrust + 0.38 * wHeal;
+      // Broad diffuse warm erythematous hyperemia over intact surrounding Langer skin (Ref 1)
+      const halo = (1.0 - smoothstep(0.32, 1.56, rPatch)) * (1.0 - 0.55 * stage);
+      const haloHeme = halo * sev * 0.46 * (1.0 - 0.45 * melanin);
+      r *= Math.exp(-haloHeme * 0.10);
+      g *= Math.exp(-haloHeme * 0.72);
+      b *= Math.exp(-haloHeme * 0.68);
 
-      r = mix(r, bedR, rawMask);
-      g = mix(g, bedG, rawMask);
-      b = mix(b, bedB, rawMask);
+      // Crisp high-frequency ragged discontinuous directional skid striations leaving spared skin slivers (Ref 1)
+      const vTrack = v + wbY * 0.0011 + wmY * 0.00045 + wfY * 0.00016;
+      const trCoarse = cgNoise3(u * 95 + sx, vTrack * 1450 + sy, seed * 2.7);
+      const trSharp = cgNoise3(u * 210 + sx + 9.2, vTrack * 3300 + sy + 4.1, seed * 6.3);
+      const trStutter = cgNoise3(u * 145 + sy + 3.4, vTrack * 380 + sx, seed * 1.9);
+      const skidScore = (0.48 * trCoarse + 0.52 * trSharp) * (0.52 + 0.68 * trStutter);
+      const envPatch = 1.0 - smoothstep(0.42, 1.16, rPatch);
 
-      // Ragged torn epidermal cuff (skin-relative desquamation, never chalky white!)
-      const cuffW = clamp(cuff * sev * (1 - 0.6 * wHeal) * aa, 0, 0.45);
-      r = mix(r, Math.min(0.82, baseColorLinear[0] * 1.14 + 0.02), cuffW * 0.32);
-      g = mix(g, Math.min(0.76, baseColorLinear[1] * 1.08 + 0.015), cuffW * 0.32);
-      b = mix(b, Math.min(0.74, baseColorLinear[2] * 1.06 + 0.015), cuffW * 0.32);
-      breach = Math.max(breach, rawMask);
+      const gougeWarp = (trCoarse - 0.5) * 0.42 * smoothstep(0.0, 0.22, rEll);
+      const rGouge = Math.hypot(u / (rU * 0.46), v / (rV * 0.11)) + gougeWarp;
+      const impactCore = 1.0 - smoothstep(0.24, 0.88, rGouge);
+      const trackMask = smoothstep(0.66 - 0.24 * envPatch, 0.79 - 0.18 * envPatch, skidScore)
+        * (1.0 - smoothstep(0.32, 1.20, rPatch));
+      const denude = clamp(Math.max(trackMask, impactCore * (0.90 + 0.10 * trSharp)), 0, 1);
+      const rawMask = clamp(denude * sev, 0, 1);
 
-      heightM += (-0.00026 * denude - 0.00014 * denude * (stri - 0.5) * aa) * sev * (1 - 0.6 * wHeal);
-      const targetRough = wWet * 0.20 + wCrust * 0.82 + wHeal * 0.54;
-      const targetOil = wWet * 0.50 + wCrust * 0.04 + wHeal * 0.16;
-      rough = clamp(mix(rough, targetRough, rawMask), 0.14, 0.95);
-      oil = clamp(mix(oil, targetOil, rawMask), 0.02, 0.65);
+      // 2-3 vivid, ragged, lumpy, mirror-wet dark-ruby coagulated blood clot pockets (Ref 1)
+      const signU = fract(seed * 0.73) > 0.5 ? 1 : -1;
+      const signV = fract(seed * 0.19) > 0.5 ? 1 : -1;
+      const p1u = (0.22 + 0.55 * fract(seed * 0.31)) * rU * signU;
+      const p1v = (0.18 + 0.50 * fract(seed * 0.47)) * rV * signV;
+      const p2u = -0.78 * p1u + wbX * rU * 0.25;
+      const p2v = -0.85 * p1v + wbY * rV * 0.25;
+      const clotLobe = 0.58 * cgFbm3(px * 480 + sx, py * 480 + sy, pz * 480 + sz)
+        + 0.42 * cgNoise3(px * 1150 + sy, py * 1150 + sz, pz * 1150 + sx);
+      const g1 = Math.exp(-(((u - p1u) / (rU * 0.30)) ** 2 + ((v - p1v) / (rV * 0.15)) ** 2));
+      const g2 = Math.exp(-(((u - p2u) / (rU * 0.26)) ** 2 + ((v - p2v) / (rV * 0.13)) ** 2));
+      const clotPocket = clamp(smoothstep(0.45, 0.60, Math.max(g1, g2) * (0.52 + 0.88 * clotLobe)) * (1.0 - smoothstep(0.82, 1.28, rPatch)) * smoothstep(0.08, 0.18, rEll), 0, 1);
+
+      const gritNoise = 0.54 * cgNoise3(px * 1350 + sx + 3, py * 1350 + sy + 3, pz * 1350 + sz + 3)
+        + 0.46 * cgNoise3(px * 2600 + sy + 7, py * 2600 + sz + 7, pz * 2600 + sx + 7);
+      const gritDots = smoothstep(0.68, 0.82, gritNoise)
+        * smoothstep(0.38, 0.78, skidScore) * (1.0 - smoothstep(0.20, 1.18, rPatch)) * (1.0 - 0.85 * impactCore) * aa;
+
+      const deepTrack = clamp(smoothstep(0.56, 0.86, skidScore) * 0.75 + impactCore * 0.85, 0, 1);
+      const clotW = clamp(clotPocket * 0.98 + gritDots * 0.85, 0, 1);
+      const shallowR = mix(0.32, 0.34, deepTrack), shallowG = mix(0.092, 0.028, deepTrack), shallowB = mix(0.052, 0.028, deepTrack);
+      const clotT = smoothstep(0.35, 0.85, clotLobe);
+      const wetR = mix(shallowR, mix(0.20, 0.055, clotT), clotW);
+      const wetG = mix(shallowG, mix(0.008, 0.002, clotT), clotW);
+      const wetB = mix(shallowB, mix(0.011, 0.004, clotT), clotW);
+
+      const crustPlate = smoothstep(0.34, 0.70, 0.58 * skidScore + 0.42 * clotLobe);
+      const cMix = Math.max(crustPlate, clotW);
+      const bedR = wetR * wWet + mix(0.30, 0.09, cMix) * wCrust + 0.64 * wHeal;
+      const bedG = wetG * wWet + mix(0.075, 0.016, cMix) * wCrust + 0.36 * wHeal;
+      const bedB = wetB * wWet + mix(0.062, 0.014, cMix) * wCrust + 0.38 * wHeal;
+
+      const effMask = clamp(Math.max(rawMask, (clotPocket + gritDots * 0.85) * sev), 0, 1);
+      r = mix(r, bedR, effMask);
+      g = mix(g, bedG, effMask);
+      b = mix(b, bedB, effMask);
+
+      // Delicate ragged micro-scale keratin edge hugging tracks (no large white polka-dots)
+      const cuff = denude * (1.0 - denude) * 4.0 * smoothstep(0.58, 0.84, cgNoise3(px * 2200 + sx, py * 2200 + sy, pz * 2200 + sz));
+      const cuffW = clamp(cuff * sev * (1 - 0.7 * wHeal) * aa * (1 - clotPocket), 0, 0.55);
+      r = mix(r, mix(0.76, 0.54, melanin), cuffW * 0.22);
+      g = mix(g, mix(0.70, 0.48, melanin), cuffW * 0.22);
+      b = mix(b, mix(0.64, 0.44, melanin), cuffW * 0.22);
+      breach = Math.max(breach, effMask);
+
+      heightM += ((-0.00024 * denude * (0.65 + 0.72 * deepTrack) + 0.00042 * clotPocket * (0.35 + 0.95 * clotLobe)) * (1 - 0.6 * wHeal) + 0.00003 * cuffW) * sev;
+      const wetTrackRough = mix(0.32, 0.10, deepTrack) * (1 - 0.60 * clotPocket) + 0.048 * clotPocket;
+      const targetRough = wWet * wetTrackRough + wCrust * 0.82 + wHeal * 0.54;
+      const targetOil = wWet * mix(0.34, 0.86, Math.max(deepTrack * 0.65, clotPocket)) + wCrust * 0.04 + wHeal * 0.16;
+      rough = clamp(mix(rough, targetRough, effMask) + 0.16 * cuffW, 0.048, 0.95);
+      oil = clamp(mix(oil, targetOil, effMask), 0.02, 0.88);
     } else if (L.typeId === 6) {
-      // 6. FLESH WOUND: deep parted fusiform laceration + rolled margins + wet vascular flesh & clot
+      // 6. FLESH WOUND: thick scalloped rolled lips + dense dried-blood crumbs + Phase 3 subsurface anatomy
       const s = u / rU;
-      if (Math.abs(s) < 1.44) {
+      if (Math.abs(s) < 1.46) {
+        const sub = L.subsurface;
+        const dermisM = Math.max(0.0008, sub?.dermisM > 0.0001 ? sub.dermisM : 0.0015);
+        const fatM = Math.max(0.00025, sub?.fatM > 0.00005 ? sub.fatM : 0.0038);
+        const deepCode = sub?.deepCode ?? 0.0;
+        const fibreAngle = sub?.fibreAngleRad ?? 0.0;
+
         const W = Math.max(0.0018, rV);
-        const vCenter = (wbY * 0.28 + wmY * 0.15) * Math.min(W * 1.35, 0.0068) + wfY * 0.00048;
-        const dLat = Math.abs(v - vCenter);
+        const vCenter = (wbY * 0.28 + wmY * 0.16) * Math.min(W * 1.25, 0.0062) + wfY * 0.00042;
+        const vRel = v - vCenter;
+        const dLat = Math.abs(vRel);
         const spindle = Math.max(0, 1.0 - s * s);
         const contract = 1.0 - 0.58 * smoothstep(0.55, 1.0, stage);
-        const jag = 0.82 + 0.32 * cgNoise3(px * 145 + sx, py * 145 + sy, pz * 145 + sz);
-        const halfGape = W * (spindle ** 0.72) * jag * contract;
 
-        // 1. Surrounding traumatic contusion & inflammatory erythema halo
-        const haloNorm = Math.hypot(s * 0.82, (v - vCenter) / Math.max(W * 3.8, 0.014));
-        const contusion = (1.0 - smoothstep(0.22, 1.05, haloNorm + 0.18 * wbX)) * (1.0 - 0.5 * stage);
-        r *= mix(1, mix(0.70, 0.56, melanin), contusion * sev * 0.72);
-        g *= mix(1, mix(0.32, 0.30, melanin), contusion * sev * 0.72);
-        b *= mix(1, mix(0.42, 0.38, melanin), contusion * sev * 0.72);
+        // Independent left/right torn walls + inward dermal flap tab (Refs 4 & 5)
+        const tearPos = 0.76 + 0.34 * cgFbm3(s * 3.4 + seed * 1.7, 1.7, seed) + 0.18 * cgNoise3(s * 9.2 + seed * 3.1, 4.3, seed);
+        const tearNeg = 0.76 + 0.34 * cgFbm3(s * 3.1 + seed * 3.1 + 11.3, 8.2, seed) + 0.18 * cgNoise3(s * 8.7 + seed * 1.7 + 19.1, 2.9, seed);
+        const flapCenter = (fract(seed * 0.417) - 0.5) * 0.75;
+        const flapNotch = 0.24 * Math.exp(-(((s - flapCenter) / 0.23) ** 2));
+        const sideMix = smoothstep(-W * 0.45, W * 0.45, vRel);
+        const asymTear = mix(tearNeg, Math.max(0.38, tearPos - flapNotch), sideMix);
+        const halfGape = W * (spindle ** 0.70) * asymTear * contract;
 
-        // 2. Swollen rolled dermal wound margins & wet blood smear
-        const edgeBand = Math.max(0.00042, pixFoot * 1.15);
-        const inGash = halfGape > 1e-5 && Math.abs(s) < 1.02
-          ? smoothstep(halfGape + edgeBand, halfGape - edgeBand, dLat)
-          : 0;
-        const depthFrac = halfGape > 1e-5
-          ? clamp(1.0 - ((dLat / (halfGape + 1e-5)) ** 2), 0, 1) * (spindle ** 0.45)
-          : 0;
-        const marginDist = Math.max(0, dLat - halfGape);
-        const lipCenter = halfGape + 0.0017;
-        const marginRoll = Math.exp(-0.5 * (((dLat - lipCenter) / 0.0017) ** 2)) * smoothstep(1.12, 0.08, Math.abs(s));
-
-        // Inflamed tense rolled lip + subtle asymmetric wet blood smear
-        r *= mix(1, 0.82, marginRoll * sev * 0.55);
-        g *= mix(1, 0.30, marginRoll * sev * 0.55);
-        b *= mix(1, 0.34, marginRoll * sev * 0.55);
-
-        const smearNoise = cgFbm3(px * 190 + sx + 4, py * 190 + sy + 4, pz * 190 + sz + 4);
         const wWet = 1.0 - smoothstep(0.12, 0.48, stage);
         const wClot = smoothstep(0.24, 0.58, stage) * (1.0 - smoothstep(0.78, 0.98, stage));
         const wScar = smoothstep(0.76, 1.0, stage);
-        const smear = (v > vCenter ? 1 : 0.35)
-          * Math.exp(-marginDist / Math.max(W * 1.4, 0.004))
-          * smoothstep(0.46, 0.78, smearNoise) * smoothstep(0.95, 0.2, Math.abs(s)) * (1 - inGash) * (1 - wScar);
-        const smearW = clamp(smear * sev * 0.72, 0, 0.82);
-        r = mix(r, mix(0.16, 0.28, wWet), smearW);
-        g = mix(g, 0.018, smearW);
-        b = mix(b, 0.020, smearW);
 
-        // 3. Open subdermal vascularized flesh bed, cut dermal cliff wall & deep maroon clot trough
+        const haloNorm = Math.hypot(s * 0.86, vRel / Math.max(W * 2.9, 0.011));
+        const contusion = (1.0 - smoothstep(0.20, 0.98, haloNorm + 0.18 * wbX)) * (1.0 - 0.55 * stage);
+        const contHeme = contusion * sev * 0.42 * (1.0 - 0.42 * melanin);
+        r *= Math.exp(-contHeme * 0.18);
+        g *= Math.exp(-contHeme * 0.72);
+        b *= Math.exp(-contHeme * 0.58);
+
+        const edgeBand = Math.max(0.00040, pixFoot * 1.25);
+        const edgeBandH = Math.max(0.00090, pixFoot * 2.4);
+        const inGash = halfGape > 1e-5 && Math.abs(s) < 1.02
+          ? smoothstep(halfGape + edgeBand, Math.max(0, halfGape - edgeBand), dLat)
+          : 0;
+        const inGashH = halfGape > 1e-5 && Math.abs(s) < 1.02
+          ? smoothstep(halfGape + edgeBandH, Math.max(0, halfGape - edgeBandH), dLat)
+          : 0;
+        const depthFrac = halfGape > 1e-5
+          ? clamp(1.0 - ((dLat / (halfGape + 1e-5)) ** 2), 0, 1) * (spindle ** 0.42)
+          : 0;
+        const marginDist = Math.max(0, dLat - halfGape);
+
+        // Thick, fleshy, bulbous scalloped 3D rolled lips (Ref 5) + moist everted inner rim + blanched dermal tab (Ref 4)
+        const lipWidth = clamp(W * 0.56, 0.0022, 0.0046);
+        const buckle = clamp(
+          0.62 + 0.52 * cgFbm3(px * 155 + sx, py * 155 + sy, pz * 155 + sz)
+            + 0.34 * (cgNoise3(px * 430 + sy, py * 430 + sz, pz * 430 + sx) - 0.5),
+          0.30,
+          1.45,
+        );
+        const lipDist = dLat - (halfGape + lipWidth * 0.42);
+        const marginRoll = Math.exp(-0.5 * ((lipDist / (lipWidth * 0.55)) ** 2)) * smoothstep(1.12, 0.05, Math.abs(s)) * buckle;
+        r *= mix(1, 0.78, marginRoll * sev * 0.52);
+        g *= mix(1, 0.25, marginRoll * sev * 0.52);
+        b *= mix(1, 0.28, marginRoll * sev * 0.52);
+
+        const evertedLip = Math.exp(-0.5 * (((dLat - (halfGape + 0.00055)) / 0.00105) ** 2))
+          * smoothstep(1.06, 0.06, Math.abs(s)) * buckle * (1 - 0.55 * inGash) * (1 - wScar * 0.7);
+        const evW = clamp(evertedLip * sev * 0.62, 0, 0.78);
+        r = mix(r, 0.44, evW);
+        g = mix(g, 0.11, evW);
+        b = mix(b, 0.12, evW);
+
+        const tabWeight = smoothstep(0.82, 1.15, buckle);
+        const ischemicRim = Math.exp(-0.5 * (((dLat - (halfGape + 0.00042)) / 0.00042) ** 2))
+          * smoothstep(1.02, 0.10, Math.abs(s)) * tabWeight * (1 - inGash) * (1 - 0.65 * wScar);
+        const blanchW = clamp(ischemicRim * sev * 0.56, 0, 0.64);
+        r = mix(r, Math.min(0.86, baseColorLinear[0] * 1.12 + 0.065), blanchW);
+        g = mix(g, Math.min(0.72, baseColorLinear[1] * 0.96 + 0.042), blanchW);
+        b = mix(b, Math.min(0.68, baseColorLinear[2] * 0.94 + 0.038), blanchW);
+
+        // Dense granular dried-blood crumbs, crusty dark-mahogany rim clots & Langer-ridge smears (Refs 4 & 5)
+        const splatEnv = Math.exp(-marginDist / Math.max(W * 2.3, 0.010)) * smoothstep(1.16, 0.04, Math.abs(s))
+          * (0.45 + 0.85 * cgFbm3(px * 135 + sx + 6.1, py * 135 + sy + 6.1, pz * 135 + sz + 6.1));
+        const grainCoarse = cgNoise3(px * 680 + sx + 2.3, py * 680 + sy + 2.3, pz * 680 + sz + 2.3);
+        const grainFine = cgNoise3(px * 1750 + sy + 5.7, py * 1750 + sz + 5.7, pz * 1750 + sx + 5.7);
+        const grainMicro = cgNoise3(px * 3400 + sz, py * 3400 + sx, pz * 3400 + sy);
+        const wipeStreak = cgFbm3(u * 130 + sx + 4, v * 320 + sy + 4, seed * 2.1);
+        const asymSide = vRel > 0 ? 1.0 : 0.66;
+        const rimClot = Math.exp(-0.5 * (((dLat - (halfGape + 0.00085)) / 0.0011) ** 2))
+          * smoothstep(0.46, 0.74, 0.55 * wipeStreak + 0.45 * grainCoarse) * smoothstep(1.08, 0.04, Math.abs(s));
+        const specks = smoothstep(0.63, 0.75, (0.52 * grainCoarse + 0.48 * grainFine) * (0.65 + 0.55 * splatEnv))
+          * smoothstep(0.18, 0.55, splatEnv) * (0.55 + 0.45 * grainMicro);
+        const smudge = asymSide * Math.exp(-marginDist / Math.max(W * 1.45, 0.0052))
+          * smoothstep(0.56, 0.84, 0.70 * wipeStreak + 0.30 * grainCoarse) * smoothstep(1.04, 0.12, Math.abs(s));
+        const crustResidue = clamp((Math.max(rimClot * 0.96, specks * 0.94) + smudge * 0.48) * (1 - inGash) * (1 - wScar) * sev, 0, 0.95);
+        const resDark = 0.40 + 0.60 * grainFine;
+        r = mix(r, (0.028 + 0.088 * resDark) * mix(0.8, 1.15, wWet), crustResidue);
+        g = mix(g, 0.004 + 0.010 * resDark, crustResidue);
+        b = mix(b, 0.005 + 0.009 * resDark, crustResidue);
+
+        const lipPull = Math.exp(-marginDist / Math.max(W * 1.8, 0.0055)) * (1 - inGash) * sev * (0.35 + 0.65 * stage);
+        const sgnV = vRel >= 0 ? 1 : -1;
+        pullX += L.bitangent[0] * sgnV * 0.00055 * lipPull;
+        pullY += L.bitangent[1] * sgnV * 0.00055 * lipPull;
+        pullZ += L.bitangent[2] * sgnV * 0.00055 * lipPull;
+
+        const clotWarpX = (cgFbm3(px * 145 + sx, py * 145 + sy, pz * 145 + sz) - 0.47) * 0.0032;
+        const clotWarpY = (cgFbm3(px * 145 + sx + 13.7, py * 145 + sy + 13.7, pz * 145 + sz + 13.7) - 0.47) * 0.0032;
+        const clotWarpZ = (cgFbm3(px * 145 + sx + 29.1, py * 145 + sy + 29.1, pz * 145 + sz + 29.1) - 0.47) * 0.0032;
+        const wcx = px + clotWarpX, wcy = py + clotWarpY, wcz = pz + clotWarpZ;
+        const clotBroad = cgFbm3(wcx * 235 + sx * 1.7, wcy * 235 + sy * 1.7, wcz * 235 + sz * 1.7) - 0.47;
+        const clotFbm = cgFbm3(wcx * 510 + sx * 2.3, wcy * 510 + sy * 2.3, wcz * 510 + sz * 2.3) - 0.47;
+        const clotFine = cgNoise3(wcx * 1020 + sy, wcy * 1020 + sz, wcz * 1020 + sx) - 0.5;
+        const clotMounds = clotBroad * 0.95 + clotFbm * 0.58 + clotFine * 0.22;
+        let floorRelief = clotMounds;
         const gashW = clamp(inGash * sev, 0, 1);
         if (gashW > 1e-4) {
-          const fascicle = cgFbm3(u * 240 + sx, v * 520 + sy, seed * 5.0);
-          const lobule = cellularPores3(px * 620 + sx, py * 620 + sy, pz * 620 + sz);
-          const cutWall = 1.0 - smoothstep(0.0, 0.34, depthFrac);
-          const deepPool = smoothstep(0.38, 0.88, depthFrac + 0.16 * (fascicle - 0.47));
-          const cavityAO = 1.0 - 0.62 * (depthFrac ** 0.75) * sev * (1 - 0.65 * wScar);
+          const rawSev = clamp(L.severity, 0.05, 1.0);
+          const maxDepthM = (0.0022 + 0.0105 * (rawSev ** 1.15)) * clamp(W / 0.0048, 0.65, 1.45) * contract;
+          const cutDepthM = maxDepthM * (Math.max(0, depthFrac) ** 0.72);
+          const transBand = 0.00055;
 
-          // Cut dermal wall (blanched pink-coral dermis) -> vivid crimson muscle/fascia -> dark maroon venous clot
-          let fleshR = mix(0.38 + 0.12 * lobule, 0.085, deepPool);
-          let fleshG = mix(0.032 + 0.018 * lobule, 0.008, deepPool);
-          let fleshB = mix(0.038 + 0.018 * lobule, 0.011, deepPool);
-          fleshR = mix(fleshR, 0.56, cutWall * 0.48);
-          fleshG = mix(fleshG, 0.15, cutWall * 0.48);
-          fleshB = mix(fleshB, 0.16, cutWall * 0.48);
+          const wDermis = 1.0 - smoothstep(Math.max(0, dermisM - transBand * 0.6), dermisM + transBand * 0.6, cutDepthM);
+          const wDeep = smoothstep(Math.max(0, dermisM + fatM - transBand), dermisM + fatM + transBand, cutDepthM);
+          const wFat = Math.max(0, 1.0 - wDermis - wDeep);
 
-          const clotR = 0.095 + 0.05 * fascicle, clotG = 0.014, clotB = 0.014;
-          const scarR = 0.58, scarG = 0.30, scarB = 0.34;
-          const outR = (fleshR * wWet + clotR * wClot + scarR * wScar) * cavityAO;
-          const outG = (fleshG * wWet + clotG * wClot + scarG * wScar) * cavityAO;
-          const outB = (fleshB * wWet + clotB * wClot + scarB * wScar) * cavityAO;
+          tissueWeights.dermis = Math.max(tissueWeights.dermis, wDermis * gashW);
+          tissueWeights.fat = Math.max(tissueWeights.fat, wFat * gashW);
 
-          r = mix(r, outR, gashW);
-          g = mix(g, outG, gashW);
-          b = mix(b, outB, gashW);
+          // Layer 1: Moist pink-coral cut reticular dermis shelf + severed arterioles
+          const arteriole = cellularPores3(px * 960 + sx, py * 960 + sy, pz * 960 + sz);
+          const dermR = mix(0.56, 0.22, arteriole), dermG = mix(0.21, 0.016, arteriole), dermB = mix(0.19, 0.018, arteriole);
+
+          // Layer 2: Domain-warped plump golden-yellow subcutaneous adipose cushions + wavy crimson septa
+          const lobA = voronoiLobule3(px * 290 + sx * 1.3, py * 290 + sy * 1.3, pz * 290 + sz * 1.3);
+          const lobB = voronoiLobule3(px * 660 + sx * 2.1, py * 660 + sy * 2.1, pz * 660 + sz * 2.1);
+          const fatDome = clamp(lobA[0] * (0.76 + 0.28 * lobB[0]), 0, 1);
+          const fatSepta = clamp(
+            (1.0 - smoothstep(0.03, 0.22, lobA[1])) * (0.55 + 0.45 * cgNoise3(px * 880 + sx, py * 880 + sy, pz * 880 + sz)) * 0.92
+              + (1.0 - smoothstep(0.02, 0.16, lobB[1])) * 0.28,
+            0,
+            1,
+          );
+          const fatR = mix(0.76, 0.20, fatSepta * 0.88);
+          const fatG = mix(0.50, 0.018, fatSepta * 0.88);
+          const fatB = mix(0.105, 0.020, fatSepta * 0.88);
+          const fatBlood = 0.03 + 0.10 * (1.0 - fatDome) + 0.68 * fatSepta;
+
+          // Layer 3: Deep anatomical structure (aperiodic warped muscle / silvery collagen cords / ivory Haversian bone / cartilage)
+          const ca = Math.cos(fibreAngle), sa = Math.sin(fibreAngle);
+          const uFib = u * ca + v * sa;
+          const vFib = -u * sa + v * ca;
+          const fibWarpX = cgFbm3(uFib * 95 + sx, vFib * 240 + sy, seed * 3.7) - 0.47;
+          const fibWarpY = cgFbm3(uFib * 110 + sy + 7.1, vFib * 260 + sx + 4.3, seed * 5.1) - 0.47;
+          const uW = uFib + fibWarpX * 0.0042;
+          const vW = vFib + fibWarpY * 0.0020;
+
+          let deepR = 0.22, deepG = 0.016, deepB = 0.018;
+          let deepBump = clotMounds;
+          let deepBlood = clamp(0.48 - 0.58 * clotMounds + 0.24 * smoothstep(0.32, 0.92, depthFrac), 0.10, 0.96);
+
+          if (deepCode < 1.5) {
+            const tendonMix = clamp(deepCode, 0, 1);
+            tissueWeights.muscle = Math.max(tissueWeights.muscle, wDeep * (1 - tendonMix) * gashW);
+            tissueWeights.tendon = Math.max(tissueWeights.tendon, wDeep * tendonMix * gashW);
+
+            // Aperiodic domain-warped skeletal muscle myofibrils + chaotic wet clot mounds (zero polygons / zero stripes)
+            const fascA = cgFbm3(uW * 125 + sx, vW * 680 + sy, seed * 2.3);
+            const fascB = cgNoise3(uW * 270 + sy, vW * 1550 + sx, seed * 6.7);
+            const fascGrain = clamp(0.56 * fascA + 0.44 * fascB, 0, 1);
+            const perimysium = smoothstep(0.75, 0.93, cgNoise3(uW * 150 + sz, vW * 860 + sx, seed * 4.9));
+            const musR = mix(mix(0.085, 0.30, fascGrain), 0.46, perimysium * 0.36);
+            const musG = mix(mix(0.005, 0.022, fascGrain), 0.18, perimysium * 0.36);
+            const musB = mix(mix(0.007, 0.024, fascGrain), 0.18, perimysium * 0.36);
+            const musBump = clamp((fascGrain - 0.48) * 0.48 + clotMounds * 0.85, -0.75, 0.75);
+            const musBlood = clamp(0.48 - 0.58 * clotMounds + 0.24 * smoothstep(0.32, 0.92, depthFrac), 0.10, 0.96);
+
+            // Pearlescent silvery-ivory rounded collagen tendon macro-cords + paratenon vessels
+            const cordCleft = Math.abs(cgNoise3(uW * 70 + sy, vW * 380 + sx, seed * 1.7) - 0.5) * 2.0;
+            const cordCrown = smoothstep(0.04, 0.42, cordCleft);
+            const fibril = cgNoise3(uW * 220, vW * 2400, seed * 4.4);
+            const tenR = mix(0.30, 0.68 + 0.10 * fibril, cordCrown);
+            const tenG = mix(0.032, 0.63 + 0.09 * fibril, cordCrown);
+            const tenB = mix(0.034, 0.54 + 0.08 * fibril, cordCrown);
+            const tenBump = (cordCrown - 0.42) * 0.58 + (fibril - 0.5) * 0.14;
+            const tenBlood = mix(0.72, 0.045, cordCrown);
+
+            deepR = mix(musR, tenR, tendonMix);
+            deepG = mix(musG, tenG, tendonMix);
+            deepB = mix(musB, tenB, tendonMix);
+            deepBump = mix(musBump, tenBump, tendonMix);
+            deepBlood = mix(musBlood, tenBlood, tendonMix);
+          } else if (deepCode < 2.5) {
+            tissueWeights.bone = Math.max(tissueWeights.bone, wDeep * gashW);
+            const boneGrain = 0.60 * cgNoise3(u * 130 + sx, v * 820 + sy, seed * 2.9)
+              + 0.40 * cgNoise3(u * 280 + sy, v * 1750 + sx, seed * 5.3);
+            const periosteum = 1.0 - smoothstep(0.0, 0.50, wDeep);
+            const rivulet = smoothstep(0.74, 0.88, cgFbm3(px * 220 + sx, py * 220 + sy, pz * 220 + sz))
+              * smoothstep(0.0025, 0.0070, Math.hypot(u, v));
+            deepR = mix(0.74 + 0.06 * boneGrain, 0.38, periosteum * 0.65);
+            deepG = mix(0.67 + 0.05 * boneGrain, 0.048, periosteum * 0.65);
+            deepB = mix(0.54 + 0.04 * boneGrain, 0.045, periosteum * 0.65);
+            deepBump = (boneGrain - 0.5) * 0.14;
+            deepBlood = mix(0.035 + 0.035 * (1.0 - boneGrain), 0.78, clamp(periosteum * 0.85 + rivulet * 0.90, 0, 1));
+          } else if (deepCode < 3.5) {
+            tissueWeights.cartilage = Math.max(tissueWeights.cartilage, wDeep * gashW);
+            const chondral = cgNoise3(px * 380 + sx, py * 380 + sy, pz * 380 + sz);
+            deepR = 0.64 + 0.05 * chondral;
+            deepG = 0.68 + 0.05 * chondral;
+            deepB = 0.67 + 0.05 * chondral;
+            deepBump = (chondral - 0.5) * 0.12;
+            deepBlood = 0.05 + 0.04 * (1.0 - chondral);
+          } else {
+            tissueWeights.fibro = Math.max(tissueWeights.fibro, wDeep * gashW);
+            const stroma = smoothstep(0.58, 0.84, cgFbm3(px * 340 + sx, py * 340 + sy, pz * 340 + sz));
+            deepR = mix(0.64, 0.58, stroma);
+            deepG = mix(0.45, 0.44, stroma);
+            deepB = mix(0.14, 0.40, stroma);
+            deepBump = (fatDome - 0.42) * 0.72;
+            deepBlood = fatBlood;
+          }
+
+          floorRelief = clamp(
+            wDermis * (clotFbm * 0.48)
+              + wFat * ((fatDome - 0.45) * 0.90 - fatSepta * 0.25)
+              + wDeep * deepBump,
+            -0.75,
+            0.75,
+          );
+          const dermBlood = 0.14 + 0.22 * smoothstep(0.0, 0.35, depthFrac);
+          const tisR = dermR * Math.exp(-dermBlood * 1.05) * wDermis
+            + fatR * Math.exp(-fatBlood * 1.05) * wFat
+            + deepR * Math.exp(-deepBlood * 1.05) * wDeep;
+          const tisG = dermG * Math.exp(-dermBlood * 5.80) * wDermis
+            + fatG * Math.exp(-fatBlood * 5.80) * wFat
+            + deepG * Math.exp(-deepBlood * 5.80) * wDeep;
+          const tisB = dermB * Math.exp(-dermBlood * 6.10) * wDermis
+            + fatB * Math.exp(-fatBlood * 6.10) * wFat
+            + deepB * Math.exp(-deepBlood * 6.10) * wDeep;
+
+          const undercut = smoothstep(0.01, 0.12, depthFrac) * (1.0 - smoothstep(0.14, 0.38, depthFrac));
+          const cavityAO = (1.0 - 0.48 * (Math.max(0, depthFrac) ** 0.80) * sev * (1 - 0.65 * wScar))
+            * (1.0 - 0.52 * undercut * (1 - wScar));
+
+          const clotR = 0.068 + 0.055 * (clotFbm + 0.5), clotG = 0.009, clotB = 0.010;
+          const scarR = 0.58, scarG = 0.31, scarB = 0.34;
+          r = mix(r, (tisR * wWet + clotR * wClot + scarR * wScar) * cavityAO, gashW);
+          g = mix(g, (tisG * wWet + clotG * wClot + scarG * wScar) * cavityAO, gashW);
+          b = mix(b, (tisB * wWet + clotB * wClot + scarB * wScar) * cavityAO, gashW);
           breach = Math.max(breach, gashW);
 
-          const wetRough = wWet * 0.145 + wClot * 0.74 + wScar * 0.48;
-          const wetOil = wWet * 0.60 + wClot * 0.06 + wScar * 0.18;
-          rough = clamp(mix(rough, wetRough, gashW), 0.13, 0.95);
-          oil = clamp(mix(oil, wetOil, gashW), 0.02, 0.65);
-          trans *= 1.0 - 0.65 * gashW * (1 - wScar);
-          specOcc = Math.min(specOcc, 1.0 - 0.42 * deepPool * gashW * wClot);
+          const wetRough = wWet * 0.050 + wClot * 0.76 + wScar * 0.48;
+          const wetOil = wWet * 0.84 + wClot * 0.05 + wScar * 0.18;
+          rough = clamp(mix(rough, wetRough, gashW), 0.045, 0.95);
+          oil = clamp(mix(oil, wetOil, gashW), 0.02, 0.90);
+          trans *= 1.0 - 0.70 * gashW * (1 - wScar);
+          specOcc = Math.min(specOcc, 1.0 - 0.45 * deepBlood * gashW * wClot);
         }
 
-        if (smearW > 0.02) {
-          rough = clamp(mix(rough, mix(0.68, 0.18, wWet), smearW), 0.14, 0.95);
-          oil = clamp(mix(oil, mix(0.06, 0.52, wWet), smearW), 0.02, 0.65);
+        if (evW > 0.02) {
+          rough = clamp(mix(rough, 0.17, evW), 0.05, 0.95);
+          oil = clamp(mix(oil, 0.55, evW), 0.02, 0.90);
         }
-        const fascH = cgFbm3(u * 240 + sx, v * 520 + sy, seed * 5.0) - 0.47;
-        heightM += (-0.00145 * (depthFrac ** 0.65) * inGash * (1 - 0.65 * wScar)
-          + 0.00038 * marginRoll * (1 - 0.5 * stage)
-          + 0.00014 * fascH * inGash * (1 - wScar)) * sev;
+        if (crustResidue > 0.02) {
+          rough = clamp(mix(rough, mix(0.66, 0.22, rimClot * wWet), crustResidue), 0.05, 0.95);
+          oil = clamp(mix(oil, mix(0.05, 0.48, rimClot * wWet), crustResidue), 0.02, 0.85);
+        }
+        const aaFloor = 1.0 - smoothstep(0.00055, 0.0022, pixFoot);
+        heightM += (-0.00195 * (depthFrac ** 0.65) * inGashH * (1 - 0.65 * wScar)
+          + 0.00125 * marginRoll * (1 - 0.5 * stage)
+          + 0.00072 * floorRelief * aaFloor * inGashH * (1 - wScar)
+          + 0.00024 * rimClot * (1 - inGash) * (1 - wScar)) * sev;
       }
     }
   }
@@ -1461,6 +1767,8 @@ export function evaluateDamageAt(
     breach: clamp(breach, 0, 1),
     specOcc,
     poreKeep: clamp(poreKeep, 0.12, 1),
+    skinPull: [pullX, pullY, pullZ],
+    tissueWeights,
   };
 }
 
@@ -1472,6 +1780,48 @@ export function evaluateDamageAt(
 export const DAMAGE_SKIN_GLSL = /* glsl */`
 uniform int uDamageCount;
 uniform sampler2D uDamageTex;
+
+// Domain-warped 3D organic cellular cushion field (rounded biological lobes, zero straight polygon walls)
+vec2 hbVoronoiLobule( vec3 p ) {
+  vec3 warp = vec3(
+    cgNoise( p * 0.52 + vec3( 3.1, 7.4, 1.9 ) ) - 0.5,
+    cgNoise( p * 0.52 + vec3( 14.3, 2.8, 9.2 ) ) - 0.5,
+    cgNoise( p * 0.52 + vec3( 6.7, 19.1, 4.5 ) ) - 0.5
+  ) * 0.68;
+  vec3 q = p + warp;
+  vec3 ip = floor( q );
+  vec3 fp = fract( q );
+  float d1 = 8.0;
+  float d2 = 8.0;
+  for ( int z = -1; z <= 1; z++ ) {
+    for ( int y = -1; y <= 1; y++ ) {
+      for ( int x = -1; x <= 1; x++ ) {
+        vec3 nb = vec3( float( x ), float( y ), float( z ) );
+        vec3 cell = ip + nb;
+        vec3 jit = vec3(
+          cgHash( cell ),
+          cgHash( cell + vec3( 17.3, 5.1, 9.7 ) ),
+          cgHash( cell + vec3( 3.9, 23.7, 13.1 ) )
+        );
+        vec3 r = nb + 0.14 + 0.72 * jit - fp;
+        float dist2 = dot( r, r );
+        if ( dist2 < d1 ) {
+          d2 = d1;
+          d1 = dist2;
+        } else if ( dist2 < d2 ) {
+          d2 = dist2;
+        }
+      }
+    }
+  }
+  float r1 = sqrt( d1 );
+  float r2 = sqrt( d2 );
+  float edge = r2 - r1;
+  float cleft = smoothstep( 0.0, 0.38, edge );
+  float crown = 1.0 - 0.48 * clamp( d1 / 0.52, 0.0, 1.0 );
+  float dome = cleft * cleft * ( 3.0 - 2.0 * cleft ) * crown;
+  return vec2( dome, edge );
+}
 
 struct HbDamageOut {
   vec3 color;
@@ -1515,21 +1865,22 @@ HbDamageOut hbEvaluateDamages(
   for ( int i = 0; i < 32; i++ ) {
     if ( i >= uDamageCount ) break;
     float rowV = ( float( i ) + 0.5 ) / 32.0;
-    vec4 row0 = texture2D( uDamageTex, vec2( 0.125, rowV ) );
+    vec4 row0 = texture2D( uDamageTex, vec2( 0.10, rowV ) );
     vec3 d = restP - row0.xyz;
     float boundR = row0.w;
     if ( dot( d, d ) > boundR * boundR ) continue;
 
-    vec4 row1 = texture2D( uDamageTex, vec2( 0.375, rowV ) );
+    vec4 row1 = texture2D( uDamageTex, vec2( 0.30, rowV ) );
     vec3 n0 = row1.xyz;
     float facing = smoothstep( -0.12, 0.28, dot( nRest, n0 ) );
     float wN = dot( d, n0 );
     float slabLim = clamp( boundR * 0.72, 0.0055, 0.036 );
-    float gate = facing * ( 1.0 - smoothstep( slabLim * 0.65, slabLim, abs( wN ) ) ) * innerGate;
+    float boundFade = 1.0 - smoothstep( boundR * 0.76, boundR * 0.98, length( d ) );
+    float gate = facing * boundFade * ( 1.0 - smoothstep( slabLim * 0.65, slabLim, abs( wN ) ) ) * innerGate;
     if ( gate <= 0.0001 ) continue;
 
-    vec4 row2 = texture2D( uDamageTex, vec2( 0.625, rowV ) );
-    vec4 row3 = texture2D( uDamageTex, vec2( 0.875, rowV ) );
+    vec4 row2 = texture2D( uDamageTex, vec2( 0.50, rowV ) );
+    vec4 row3 = texture2D( uDamageTex, vec2( 0.70, rowV ) );
     vec3 t0 = row2.xyz;
     vec3 b0 = normalize( cross( n0, t0 ) );
     float u = dot( d, t0 );
@@ -1595,280 +1946,531 @@ HbDamageOut hbEvaluateDamages(
         + wYellow * 0.95 * cYellow ) / pSum;
       res.color *= mix( vec3( 1.0 ), periphTint, periphW * ( 1.0 - 0.55 * core ) );
 
+      float petechAA = 1.0 - smoothstep( 0.0005, 0.0018, pixFoot );
+      float petech = petechAA > 0.01
+        ? hbCellularPores( restP * 820.0 + sVec ) * smoothstep( 0.08, 0.42, rNorm ) * core * wFresh * petechAA * sev * ( 0.28 - 0.12 * melanin )
+        : 0.0;
+      res.color *= exp( -petech * vec3( 0.18, 0.78, 0.78 ) );
+
       float swell = smoothstep( 0.98, 0.0, rNorm ) * ( 1.0 - 0.80 * stage ) * sev;
       res.heightM += 0.00048 * swell;
       res.rough = clamp( res.rough - 0.035 * swell, 0.14, 0.95 );
       res.trans *= 1.0 - 0.38 * max( wCore, periphW * 0.5 );
 
     } else if ( typeId < 2.5 ) {
-      // 2. RASH: blotchy erythematous macules + 3D raised cellular papules + dry micro-desquamation
+      // 2. RASH: multi-island erythematous macules + distinct raised inflammatory papules + dry micro-desquamation
       vec2 q = vec2( u / rU, v / rV ) + wBroad * 0.62 + wMed * 0.26;
       float rNorm = length( q );
       float env = 1.0 - smoothstep( 0.38, 1.15, rNorm );
-      float patchField = 0.54 * cgFbm( restP * 76.0 + sVec ) + 0.46 * cgNoise( restP * 168.0 + sVec + 8.4 );
-      float macule = smoothstep( 0.52 - 0.34 * env * sev, 0.68 - 0.22 * env * sev, patchField )
+      float patchField = 0.44 * cgFbm( restP * 76.0 + sVec )
+        + 0.34 * cgNoise( restP * 195.0 + sVec + 8.4 )
+        + 0.22 * cgNoise( restP * 440.0 + sVec + 19.1 );
+      float macule = smoothstep( 0.50 - 0.22 * env * sev, 0.70 - 0.14 * env * sev, patchField )
         * ( 1.0 - smoothstep( 0.76, 1.34, rNorm ) );
       float papuleAA = 1.0 - smoothstep( 0.0008, 0.0024, pixFoot );
       vec3 pWarp = restP + vec3( wFine.x, wFine.y, wMed.x ) * 0.00055;
       float papule = papuleAA > 0.01
-        ? 0.62 * pow( hbCellularPores( pWarp * 330.0 + sVec ), 1.65 )
-          + 0.52 * pow( hbCellularPores( pWarp * 680.0 + sVec + 4.2 ), 1.75 )
+        ? clamp(
+            0.66 * pow( hbCellularPores( pWarp * 260.0 + sVec ), 1.45 )
+              + 0.56 * pow( hbCellularPores( pWarp * 590.0 + sVec + 4.2 ), 1.55 ),
+            0.0,
+            1.2
+          )
         : 0.0;
-      float papuleMask = papule * smoothstep( 0.34, 0.80, patchField ) * ( 1.0 - smoothstep( 0.35, 1.18, rNorm ) ) * sev;
+      float papuleMask = papule * smoothstep( 0.28, 0.72, patchField ) * ( 1.0 - smoothstep( 0.35, 1.18, rNorm ) ) * sev;
 
-      vec3 ery = mix( vec3( 0.86, 0.31, 0.34 ), vec3( 0.72, 0.34, 0.38 ), melanin );
-      float flush = clamp( ( macule * 0.80 + papuleMask * 0.50 ) * sev * ( 1.0 - 0.45 * stage ), 0.0, 0.94 );
-      res.color *= mix( vec3( 1.0 ), ery, flush );
+      float heme = clamp( ( macule * 0.42 + papuleMask * 0.78 ) * sev * ( 1.0 - 0.45 * stage ), 0.0, 1.05 ) * ( 1.0 - 0.44 * melanin );
+      res.color *= exp( -heme * vec3( 0.09, 0.76, 0.70 ) );
 
-      float flake = smoothstep( 0.78, 0.92, cgNoise( restP * 1150.0 + sVec ) )
+      float flake = smoothstep( 0.78, 0.92, cgNoise( restP * 1350.0 + sVec ) )
         * macule * ( 0.20 + 0.80 * stage ) * papuleAA * sev;
       res.color = mix( res.color, min( vec3( 0.85, 0.80, 0.78 ), res.color * vec3( 1.22, 1.24, 1.24 ) + vec3( 0.025, 0.022, 0.022 ) ), flake * 0.30 );
 
-      res.heightM += ( 0.00046 * papuleMask + 0.00018 * macule * sev ) * papuleAA;
-      res.rough = clamp( res.rough + ( 0.12 * macule + 0.14 * flake ) * sev, 0.14, 0.95 );
-      res.oil *= 1.0 - 0.55 * macule * sev;
+      res.heightM += ( 0.00058 * papuleMask + 0.00014 * macule * sev ) * papuleAA;
+      res.rough = clamp( res.rough + ( 0.14 * macule + 0.16 * flake ) * sev, 0.14, 0.95 );
+      res.oil *= 1.0 - 0.62 * macule * sev;
 
     } else if ( typeId < 3.5 ) {
-      // 3. MOSQUITO BITE: blotchy axon-reflex flare + lobulated C^2 convex edematous wheal dome
+      // 3. MOSQUITO BITE: blotchy axon-reflex flare + organic lobulated C^2 Gaussian-paraboloid wheal dome
       //    (acute translucent capillary blanching -> day-2 pink urticarial papule) + microscopic proboscis pinpoint
       float rWhealBase = max( 0.0022, min( rU, rV ) );
       float papulePhase = smoothstep( 0.16, 0.68, stage );
       float rWheal = rWhealBase * mix( 1.0, 0.62, papulePhase );
       float rFlare = max( rU, rWhealBase * 2.75 ) * mix( 1.0, 0.68, papulePhase );
 
-      float anis = 0.83 + 0.13 * fract( seed * 0.371 );
-      float rEll = length( vec2( u, v / anis ) );
+      float anis = 0.74 + 0.16 * fract( seed * 0.371 );
+      vec2 dAnis = vec2( u, v / anis );
+      float rEll = length( dAnis );
       float invW = 1.0 / max( 0.0020, rWhealBase );
-      float lobeMacro = cgFbm( restP * ( invW * 1.18 ) + sVec ) - 0.47;
-      float lobeMed = cgNoise( restP * ( invW * 2.55 ) + sVec * 1.7 + 11.3 ) - 0.5;
-      float lobeFine = cgNoise( restP * ( invW * 5.10 ) + sVec * 2.3 + 27.1 ) - 0.5;
-      float radialAnchor = smoothstep( 0.0, rWheal * 0.55, rEll );
-      float pseudoAmp = mix( 1.0, 0.52, papulePhase );
-      float qWheal = max( 0.0, ( rEll / rWheal ) + radialAnchor * pseudoAmp * ( 0.36 * lobeMacro + 0.19 * lobeMed + 0.07 * lobeFine ) );
+      float radialAnchor = smoothstep( 0.0, rWheal * 0.45, rEll );
+      float pseudoAmp = mix( 1.0, 0.48, papulePhase );
+      vec2 wUrt = vec2(
+        cgNoise( restP * ( invW * 1.55 ) + sVec ) - 0.5,
+        cgNoise( restP * ( invW * 1.55 ) + sVec + 17.3 ) - 0.5
+      );
+      float rWarped = length( dAnis + wUrt * ( rWheal * 0.38 * radialAnchor * pseudoAmp ) );
+      float lobeMed = cgNoise( restP * ( invW * 3.10 ) + sVec * 1.7 + 11.3 ) - 0.5;
+      float lobeFine = cgNoise( restP * ( invW * 5.80 ) + sVec * 2.3 + 27.1 ) - 0.5;
+      float qDome = max( 0.0, ( rWarped / rWheal ) + radialAnchor * pseudoAmp * ( 0.12 * lobeMed ) );
+      float qWheal = max( 0.0, qDome + radialAnchor * pseudoAmp * ( 0.18 * lobeMed + 0.10 * lobeFine ) );
 
-      float dBroad = clamp( 1.0 - pow( qWheal / 1.26, 2.0 ), 0.0, 1.0 );
-      float dCrown = clamp( 1.0 - pow( qWheal / 0.86, 2.0 ), 0.0, 1.0 );
-      float whealTime = 1.0 - 0.60 * smoothstep( 0.10, 0.96, stage );
-      float whealDome = ( 0.66 * pow( dBroad, 1.55 ) + 0.34 * pow( dCrown, 1.45 ) ) * whealTime;
+      float domeCore = exp( -pow( qDome / 0.68, 1.90 ) );
+      float domeSkirt = exp( -pow( qDome / 1.14, 1.80 ) );
+      float whealTime = 1.0 - 0.24 * smoothstep( 0.08, 0.55, stage ) - 0.52 * smoothstep( 0.55, 1.0, stage );
+      float whealDome = ( 0.64 * domeCore + 0.36 * domeSkirt ) * whealTime * ( 1.0 - smoothstep( 1.60, 2.20, qDome ) );
 
-      float flareAnis = 0.88 + 0.10 * fract( seed * 0.613 );
-      vec2 dFlare = vec2( u, v * flareAnis ) + wBroad * ( rFlare * 0.28 ) + wMed * ( rFlare * 0.14 );
+      float flareAnis = 0.84 + 0.12 * fract( seed * 0.613 );
+      vec2 dFlare = vec2( u, v / flareAnis ) + wBroad * ( rFlare * 0.26 ) + wMed * ( rFlare * 0.13 );
       float qFlare = length( dFlare ) / max( 0.003, rFlare );
-      float flareEnv = pow( clamp( 1.0 - smoothstep( 0.14, 1.12, qFlare ), 0.0, 1.0 ), 1.18 );
-      float vascPatch = 0.56 * cgFbm( restP * 135.0 + sVec * 1.3 ) + 0.44 * cgNoise( restP * 290.0 + sVec + 6.7 );
-      float outerBreakup = smoothstep( 0.46, 1.02, qFlare );
-      float mottFlare = mix( 0.80 + 0.20 * vascPatch, 0.22 + 0.78 * smoothstep( 0.26, 0.76, vascPatch ), outerBreakup );
-      float flareTime = ( 1.0 - 0.68 * smoothstep( 0.12, 0.70, stage ) ) * ( 1.0 - 0.30 * stage );
+      float flareEnv = exp( -pow( qFlare / 0.58, 1.55 ) ) * ( 1.0 - smoothstep( 0.70, 1.04, qFlare ) );
+      float vascPatch = 0.54 * cgFbm( restP * 155.0 + sVec * 1.3 ) + 0.46 * cgNoise( restP * 330.0 + sVec + 6.7 );
+      float outerBreakup = smoothstep( 0.30, 0.84, qFlare );
+      float mottFlare = mix( 0.76 + 0.24 * vascPatch, smoothstep( 0.30, 0.78, vascPatch ), outerBreakup );
+      float flareTime = ( 1.0 - 0.66 * smoothstep( 0.12, 0.68, stage ) ) * ( 1.0 - 0.32 * stage );
       float flare = flareEnv * mottFlare * flareTime;
 
-      float blanchProf = pow( clamp( 1.0 - pow( qWheal / 1.02, 2.0 ), 0.0, 1.0 ), 1.18 );
-      float acuteBlanch = 1.0 - smoothstep( 0.06, 0.48, stage );
+      float blanchProf = exp( -pow( qWheal / 0.76, 1.68 ) ) * ( 1.0 - smoothstep( 1.05, 1.48, qWheal ) );
+      float acuteBlanch = 1.0 - smoothstep( 0.06, 0.46, stage );
       float wBlanch = clamp( blanchProf * acuteBlanch * sev, 0.0, 1.0 );
 
-      float rimEry = smoothstep( 0.32, 0.82, qWheal ) * ( 1.0 - smoothstep( 0.92, 1.40, qWheal ) );
-      float bodyEry = ( 1.0 - smoothstep( 0.35, 1.18, qWheal ) ) * mix( 0.24, 0.90, papulePhase ) * ( 1.0 - 0.55 * smoothstep( 0.65, 1.0, stage ) );
-      float rawEry = ( flare * 0.92 + rimEry * 0.48 * whealTime + bodyEry * 0.72 ) * ( 1.0 - 0.86 * wBlanch );
-      float eryTotal = clamp( rawEry * sev, 0.0, 1.15 );
+      float bodyEry = exp( -pow( qWheal / 0.92, 1.65 ) ) * mix( 0.30, 0.92, papulePhase ) * ( 1.0 - 0.60 * smoothstep( 0.68, 1.0, stage ) );
+      float rawEry = ( flare * 0.92 + bodyEry * 0.76 ) * ( 1.0 - 0.92 * wBlanch );
+      float eryTotal = clamp( rawEry * sev, 0.0, 1.05 );
       float hemeStr = eryTotal * ( 1.0 - 0.46 * melanin );
-      res.color *= exp( -hemeStr * vec3( 0.09, 0.76, 0.70 ) );
+      res.color *= exp( -hemeStr * vec3( 0.08, 0.72, 0.66 ) );
 
       vec3 blanch = min(
-        vec3( 0.94, 0.88, 0.82 ),
-        baseCol * mix( vec3( 1.03, 1.06, 1.06 ), vec3( 1.06, 1.03, 1.01 ), melanin )
-          + mix( vec3( 0.015, 0.016, 0.014 ), vec3( 0.005, 0.002, 0.002 ), melanin )
+        vec3( 0.95, 0.90, 0.84 ),
+        baseCol * mix( vec3( 1.04, 1.07, 1.065 ), vec3( 1.055, 1.032, 1.015 ), melanin )
+          + mix( vec3( 0.020, 0.019, 0.016 ), vec3( 0.005, 0.003, 0.002 ), melanin )
       );
-      res.color = mix( res.color, blanch, wBlanch * mix( 0.76, 0.38, melanin ) );
+      res.color = mix( res.color, blanch, wBlanch * mix( 0.82, 0.38, melanin ) );
 
-      float punctR = max( 0.00022, pixFoot * 1.15 );
+      float punctR = max( 0.00018, pixFoot * 1.08 );
       float punctAA = 1.0 - smoothstep( 0.00055, 0.0020, pixFoot );
-      float rPunct = length( vec2( u, v ) + wFine * ( punctR * 0.30 ) );
-      float rBlush = max( 0.00076, rWheal * 0.18 );
-      float apicalBlush = exp( -pow( rPunct / rBlush, 2.0 ) ) * ( 1.0 - 0.38 * stage ) * sev;
-      float blushHeme = apicalBlush * ( 0.42 - 0.18 * melanin );
-      res.color *= exp( -blushHeme * vec3( 0.08, 0.76, 0.72 ) );
+      float rPunct = length( vec2( u, v ) + wFine * ( punctR * 0.34 ) );
+      float rBlush = max( 0.00068, rWheal * 0.16 );
+      float apicalBlush = exp( -pow( rPunct / rBlush, 2.0 ) ) * ( 1.0 - 0.35 * stage ) * sev;
+      float blushHeme = apicalBlush * ( 0.34 - 0.14 * melanin );
+      res.color *= exp( -blushHeme * vec3( 0.08, 0.72, 0.68 ) );
 
-      float punctum = exp( -pow( rPunct / punctR, 2.0 ) ) * punctAA * ( 1.0 - 0.45 * smoothstep( 0.72, 1.0, stage ) );
+      float punctum = exp( -pow( rPunct / punctR, 2.0 ) ) * punctAA * ( 1.0 - 0.45 * smoothstep( 0.74, 1.0, stage ) );
       float pW = clamp( punctum * sev, 0.0, 1.0 );
-      float punctHeme = pW * ( 0.86 - 0.30 * melanin );
-      res.color *= exp( -punctHeme * vec3( 0.56, 1.48, 1.42 ) );
+      float punctHeme = pW * ( 0.72 - 0.25 * melanin );
+      res.color *= exp( -punctHeme * vec3( 0.50, 1.38, 1.32 ) );
       res.breach = max( res.breach, pW * 0.72 );
 
-      float rDimple = max( 0.00038, punctR * 1.65 );
+      float rDimple = max( 0.00034, punctR * 1.65 );
       float punctDimple = exp( -pow( rPunct / rDimple, 2.0 ) ) * punctAA * ( 1.0 - 0.50 * stage );
       float wDome = clamp( whealDome * sev, 0.0, 1.0 );
-      res.heightM += ( 0.00076 * whealDome - 0.000034 * punctDimple ) * sev;
-      res.rough = clamp( res.rough - 0.105 * wDome + 0.12 * pW, 0.14, 0.95 );
-      res.oil = clamp( res.oil + 0.052 * wDome * ( 1.0 - pW ), 0.02, 0.65 );
-      res.trans = clamp( res.trans + 0.12 * wDome, 0.04, 1.0 );
-      res.poreKeep = min( res.poreKeep, 1.0 - 0.78 * wDome );
-      res.skinPull -= ( t0 * u + b0 * v ) * ( 0.12 * wDome );
+      res.heightM += ( 0.00108 * whealDome - 0.000022 * punctDimple ) * sev;
+      res.rough = clamp( res.rough - 0.095 * wDome + 0.10 * pW, 0.14, 0.95 );
+      res.oil = clamp( res.oil + 0.048 * wDome * ( 1.0 - pW ), 0.02, 0.65 );
+      res.trans = clamp( res.trans + 0.14 * wDome, 0.04, 1.0 );
+      res.poreKeep = min( res.poreKeep, 1.0 - 0.75 * wDome );
+      res.skinPull -= ( t0 * u + b0 * v ) * ( 0.10 * wDome );
 
     } else if ( typeId < 4.5 ) {
-      // 4. SCRATCH: C-infinity summed multi-track excoriation furrows (zero Voronoi midpoint kink!)
+      // 4. SCRATCH (Refs 2 & 3: ragged torn excoriation + tight peeled matte keratin flaps -> craggy Voronoi charcoal-mahogany eschar)
       int tracks = int( clamp( floor( seedAux ), 1.0, 4.0 ) );
       float fTracks = float( tracks );
-      float hw = clamp( rV, 0.00028, 0.0018 );
-      float pitch = max( hw * 5.2, 0.0036 );
+      float hw = clamp( rV, 0.00028, 0.0028 );
+      float pitch = max( hw * 5.4, 0.0038 );
       float s = u / rU;
-      if ( abs( s ) < 1.24 ) {
-        float bend = ( wBroad.y * 0.22 + 0.08 * sin( s * 2.6 + seed ) ) * min( rU * 0.18, 0.0075 ) + wFine.y * 0.00042;
-        float wEff = max( hw, pixFoot * 1.12 );
+      if ( abs( s ) < 1.26 ) {
+        float bend = ( wBroad.y * 0.24 + 0.09 * sin( s * 2.8 + seed ) ) * min( rU * 0.19, 0.0080 ) + wFine.y * 0.00048;
         float aa = 1.0 - smoothstep( hw * 1.1, hw * 7.2, pixFoot );
-        float pNoise = 0.72 + 0.28 * cgNoise( restP * 95.0 + sVec );
+        float pNoise = 0.74 + 0.26 * cgNoise( restP * 95.0 + sVec );
         float core = 0.0;
         float lip = 0.0;
         float flare = 0.0;
+        float nearestDv = 0.0;
+        float pullW = 0.0;
         for ( int k = 0; k < 4; k++ ) {
           if ( k >= tracks ) break;
           float offIdx = float( k ) - 0.5 * ( fTracks - 1.0 );
-          float splay = 1.0 + 0.14 * s * sin( seed + float( k ) * 1.7 );
+          float splay = 1.0 + 0.15 * s * sin( seed + float( k ) * 1.7 );
           float vTrack = offIdx * pitch * splay;
           float lenJit = 1.0 - 0.12 * abs( offIdx );
           float sEff = abs( s / lenJit );
           if ( sEff > 1.14 ) continue;
+          float chatter = 0.76 + 0.42 * cgNoise( vec3( s * 14.0 + sVec.x + float( k ) * 5.3, float( k ) * 3.1, seed ) )
+            + 0.22 * ( cgNoise( vec3( s * 42.0 + sVec.y, float( k ) * 7.7, seed ) ) - 0.5 );
+          float wEff = max( hw * clamp( chatter, 0.58, 1.42 ), pixFoot * 1.15 );
           float dv = ( v + bend ) - vTrack;
           float dv2 = dv * dv;
-          float pressure = smoothstep( 1.04, 0.62, sEff ) * pNoise;
-          float trCore = exp( -dv2 / ( wEff * wEff ) ) * pressure;
-          float trLip = max( 0.0, exp( -dv2 / pow( wEff * 2.35, 2.0 ) ) - exp( -dv2 / pow( wEff * 1.25, 2.0 ) ) ) * 1.65 * pressure;
-          float trFlare = exp( -dv2 / pow( max( wEff * 6.0, 0.0030 ), 2.0 ) ) * smoothstep( 1.10, 0.48, sEff );
+          float rawQ = abs( dv ) / wEff;
+          float edgeTear = ( ( cgNoise( restP * 760.0 + sVec + float( k ) * 11.0 ) - 0.5 ) * 0.34
+            + ( cgNoise( restP * 1950.0 + sVec.yzx + float( k ) * 7.0 ) - 0.5 ) * 0.20 )
+            * smoothstep( 0.0, 0.45, rawQ );
+          float qLat = max( 0.0, rawQ + edgeTear );
+          float pressure = smoothstep( 1.04, 0.58, sEff ) * pNoise;
+          float trCore = smoothstep( 1.14, 0.52, qLat ) * pressure;
+          float trLip = smoothstep( 1.56, 1.04, qLat ) * smoothstep( 0.58, 1.02, qLat ) * pressure;
+          float trFlare = exp( -dv2 / pow( max( wEff * 5.2, 0.0028 ), 2.0 ) ) * smoothstep( 1.10, 0.45, sEff );
+          float trPull = exp( -dv2 / pow( max( wEff * 4.8, 0.0036 ), 2.0 ) ) * pressure;
+          if ( trPull > pullW ) {
+            pullW = trPull;
+            nearestDv = dv;
+          }
           core = min( 1.0, core + trCore );
           lip = min( 1.0, lip + trLip );
           flare = max( flare, trFlare );
         }
         if ( flare > 0.0001 || core > 0.0001 ) {
-          float fW = clamp( flare * sev * ( 1.0 - 0.5 * stage ) * 0.68, 0.0, 0.85 );
-          res.color *= mix( vec3( 1.0 ), mix( vec3( 0.88, 0.38, 0.40 ), vec3( 0.74, 0.40, 0.43 ), melanin ), fW );
-
-          float flake = smoothstep( 0.76, 0.93, cgNoise( restP * 1450.0 + sVec ) ) * lip * aa * sev;
-          res.color = mix( res.color, min( vec3( 0.82, 0.76, 0.74 ), res.color * 1.16 + vec3( 0.015, 0.012, 0.012 ) ), flake * 0.24 );
-
-          float bead = 0.64 + 0.36 * cgNoise( restP * 580.0 + sVec );
-          float cutMask = clamp( core * sev * ( 0.78 + 0.42 * aa ), 0.0, 1.0 );
-          float wWet = 1.0 - smoothstep( 0.08, 0.38, stage );
-          float wScab = smoothstep( 0.18, 0.45, stage ) * ( 1.0 - smoothstep( 0.76, 0.96, stage ) );
+          float wWet = 1.0 - smoothstep( 0.08, 0.36, stage );
+          float wScab = smoothstep( 0.20, 0.44, stage ) * ( 1.0 - smoothstep( 0.76, 0.96, stage ) );
           float wScar = smoothstep( 0.74, 0.98, stage );
 
-          vec3 furrowCol = wWet * vec3( 0.28, 0.020, 0.024 )
-            + wScab * vec3( 0.12 * ( 0.7 + 0.6 * bead ), 0.022 * ( 0.7 + 0.5 * bead ), 0.018 * ( 0.7 + 0.5 * bead ) )
-            + wScar * vec3( 0.60, 0.31, 0.33 );
+          float fW = clamp( flare * sev * ( 1.0 - 0.52 * stage ) * 0.68, 0.0, 0.85 );
+          res.color *= mix( vec3( 1.0 ), mix( vec3( 0.88, 0.38, 0.40 ), vec3( 0.74, 0.40, 0.43 ), melanin ), fW );
+
+          float escharHalo = flare * ( 1.0 - core ) * wScab * sev * 0.38 * ( 1.0 - 0.45 * melanin );
+          res.color *= mix( vec3( 1.0 ), vec3( 0.92, 0.78, 0.56 ), escharHalo );
+
+          float flapNoise = 0.52 * cgNoise( restP * 1550.0 + sVec ) + 0.48 * cgNoise( restP * 3400.0 + sVec.yzx );
+          float keratinFlap = smoothstep( 0.50, 0.74, flapNoise ) * lip * ( 1.0 - 0.88 * wScab ) * ( 1.0 - wScar ) * aa * sev;
+          res.color = mix( res.color, mix( vec3( 0.80, 0.74, 0.69 ), vec3( 0.58, 0.51, 0.46 ), melanin ), keratinFlap * 0.82 );
+
+          float bead = cgNoise( restP * 520.0 + sVec );
+          float transFiss = smoothstep( 0.70, 0.91, cgNoise( vec3( u * 460.0 + sVec.x, v * 110.0 + sVec.y, seed * 2.3 ) ) );
+          float crustFbm = 0.60 * cgFbm( restP * 560.0 + sVec * 1.4 ) + 0.40 * cgNoise( restP * 1450.0 + sVec.yzx );
+          float crustCrack = smoothstep( 0.76, 0.92, cgNoise( vec3( u * 520.0 + crustFbm * 2.4 + sVec.x, v * 150.0 + sVec.y, seed * 3.1 ) ) );
+          float cutMask = clamp( core * sev * ( 0.84 + 0.36 * aa ), 0.0, 1.0 );
+
+          vec3 wetCol = mix( vec3( 0.42, 0.068, 0.052 ), vec3( 0.12, 0.008, 0.010 ), clamp( 0.45 * bead + 0.55 * transFiss, 0.0, 1.0 ) );
+          float scabEdge = 1.0 - smoothstep( 0.22, 0.68, core );
+          float plateShade = 1.0 - 0.65 * crustCrack;
+          vec3 scabCol = mix(
+            vec3( 0.008 + 0.030 * crustFbm, 0.003 + 0.008 * crustFbm, 0.004 + 0.008 * crustFbm ) * plateShade,
+            vec3( 0.12, 0.015, 0.019 ),
+            scabEdge
+          );
+          vec3 furrowCol = wetCol * wWet + scabCol * wScab + vec3( 0.62, 0.34, 0.35 ) * wScar;
           res.color = mix( res.color, furrowCol, cutMask );
           res.breach = max( res.breach, cutMask );
 
-          res.heightM += ( -0.00030 * core * aa * ( 1.0 - 0.55 * wScar ) + 0.000095 * lip * aa * ( 1.0 - 0.6 * stage ) ) * sev;
-          res.rough = clamp( mix( res.rough, wWet * 0.19 + wScab * 0.80 + wScar * 0.52, cutMask ), 0.14, 0.95 );
-          res.oil = clamp( mix( res.oil, wWet * 0.50 + wScab * 0.04 + wScar * 0.16, cutMask ), 0.02, 0.65 );
+          float puck = pullW * ( 1.0 - core * 0.75 ) * wScab * sev;
+          float pleatWave = ( 0.65 * sin( u * 460.0 + wMed.x * 3.2 + seed ) + 0.35 * sin( u * 940.0 + wFine.x * 2.5 ) ) * puck * aa;
+          res.skinPull -= ( t0 * ( u * 0.18 ) + b0 * nearestDv ) * ( 0.52 * puck );
+
+          float furrowH = -0.00032 * wWet + ( 0.00040 * ( 0.42 + 0.85 * crustFbm ) - 0.00015 * crustCrack ) * wScab - 0.00008 * wScar;
+          res.heightM += ( core * furrowH + 0.00012 * lip * ( 1.0 - 0.55 * stage ) + 0.000065 * keratinFlap + 0.000095 * pleatWave ) * aa * sev;
+          float targetRough = wWet * 0.082 + wScab * clamp( 0.62 + 0.28 * ( 1.0 - crustFbm ) + 0.10 * crustCrack, 0.62, 0.94 ) + wScar * 0.50;
+          float targetOil = wWet * 0.64 + wScab * 0.06 + wScar * 0.16;
+          res.rough = clamp( mix( res.rough, targetRough, cutMask ) + 0.24 * keratinFlap, 0.05, 0.95 );
+          res.oil = clamp( mix( res.oil, targetOil, cutMask ) * ( 1.0 - 0.72 * keratinFlap ), 0.01, 0.78 );
         }
       }
 
     } else if ( typeId < 5.5 ) {
-      // 5. LIGHT WOUND: directional epidermal abrasion / graze + raw papillary dermis + petechiae
-      vec2 q = vec2( u / rU, v / rV ) + wBroad * 0.40 + wMed * 0.22 + wFine * 0.10;
+      // 5. LIGHT WOUND (Ref 1: diffuse hyperemia + crisp ragged skid tracks + vivid raised dark-ruby clot pockets)
+      float rEll = length( vec2( u / rU, v / rV ) );
+      vec2 q = vec2( u / rU, v / rV ) + wBroad * 0.36 + wMed * 0.18 + wFine * 0.08;
       float rPatch = length( q );
-      float vStri = v + wMed.y * 0.0009;
-      float stri = 0.55 * cgNoise( vec3( u * 65.0 + sVec.x, vStri * 1250.0 + sVec.y, seed * 3.1 ) )
-        + 0.45 * cgNoise( vec3( u * 110.0 + sVec.x + 5.0, vStri * 2400.0 + sVec.y + 5.0, seed * 7.7 ) );
       float aa = 1.0 - smoothstep( 0.00035, 0.0018, pixFoot );
 
-      float halo = ( 1.0 - smoothstep( 0.65, 1.52, rPatch ) ) * ( 1.0 - 0.55 * stage );
-      res.color *= mix( vec3( 1.0 ), mix( vec3( 0.90, 0.46, 0.48 ), vec3( 0.72, 0.42, 0.46 ), melanin ), halo * sev * 0.65 );
-
-      float denude = smoothstep( 1.04, 0.46, rPatch - 0.34 * ( stri - 0.5 ) );
-      float rawMask = clamp( denude * sev, 0.0, 1.0 );
-      float cuff = denude * ( 1.0 - denude ) * 4.0 * smoothstep( 0.36, 0.76, cgNoise( restP * 820.0 + sVec ) );
-
-      float petechiae = aa > 0.01 ? hbCellularPores( restP * 860.0 + sVec ) * smoothstep( 0.42, 0.84, stri ) : 0.0;
-      float gougeBlood = smoothstep( 0.58, 0.86, stri );
       float wWet = 1.0 - smoothstep( 0.10, 0.42, stage );
       float wCrust = smoothstep( 0.22, 0.55, stage ) * ( 1.0 - smoothstep( 0.80, 0.98, stage ) );
       float wHeal = smoothstep( 0.76, 1.0, stage );
 
-      float bleedMix = clamp( gougeBlood * 0.65 + petechiae * 0.80, 0.0, 1.0 );
-      vec3 wetBed = mix( vec3( 0.52, 0.135, 0.145 ), vec3( 0.20, 0.020, 0.024 ), bleedMix );
-      float crustPlate = smoothstep( 0.34, 0.68, 0.6 * stri + 0.4 * cgFbm( restP * 220.0 + sVec ) );
-      vec3 crustBed = mix( vec3( 0.34, 0.085, 0.075 ), vec3( 0.14, 0.026, 0.020 ), crustPlate );
+      float halo = ( 1.0 - smoothstep( 0.32, 1.56, rPatch ) ) * ( 1.0 - 0.55 * stage );
+      float haloHeme = halo * sev * 0.46 * ( 1.0 - 0.45 * melanin );
+      res.color *= exp( -haloHeme * vec3( 0.10, 0.72, 0.68 ) );
+
+      float vTrack = v + wBroad.y * 0.0011 + wMed.y * 0.00045 + wFine.y * 0.00016;
+      float trCoarse = cgNoise( vec3( u * 95.0 + sVec.x, vTrack * 1450.0 + sVec.y, seed * 2.7 ) );
+      float trSharp = cgNoise( vec3( u * 210.0 + sVec.x + 9.2, vTrack * 3300.0 + sVec.y + 4.1, seed * 6.3 ) );
+      float trStutter = cgNoise( vec3( u * 145.0 + sVec.y + 3.4, vTrack * 380.0 + sVec.x, seed * 1.9 ) );
+      float skidScore = ( 0.48 * trCoarse + 0.52 * trSharp ) * ( 0.52 + 0.68 * trStutter );
+      float envPatch = 1.0 - smoothstep( 0.42, 1.16, rPatch );
+
+      float gougeWarp = ( trCoarse - 0.5 ) * 0.42 * smoothstep( 0.0, 0.22, rEll );
+      float rGouge = length( vec2( u / ( rU * 0.46 ), v / ( rV * 0.11 ) ) ) + gougeWarp;
+      float impactCore = 1.0 - smoothstep( 0.24, 0.88, rGouge );
+      float trackMask = smoothstep( 0.66 - 0.24 * envPatch, 0.79 - 0.18 * envPatch, skidScore )
+        * ( 1.0 - smoothstep( 0.32, 1.20, rPatch ) );
+      float denude = clamp( max( trackMask, impactCore * ( 0.90 + 0.10 * trSharp ) ), 0.0, 1.0 );
+      float rawMask = clamp( denude * sev, 0.0, 1.0 );
+
+      float signU = fract( seed * 0.73 ) > 0.5 ? 1.0 : -1.0;
+      float signV = fract( seed * 0.19 ) > 0.5 ? 1.0 : -1.0;
+      float p1u = ( 0.22 + 0.55 * fract( seed * 0.31 ) ) * rU * signU;
+      float p1v = ( 0.18 + 0.50 * fract( seed * 0.47 ) ) * rV * signV;
+      float p2u = -0.78 * p1u + wBroad.x * rU * 0.25;
+      float p2v = -0.85 * p1v + wBroad.y * rV * 0.25;
+      float clotLobe = 0.58 * cgFbm( restP * 480.0 + sVec ) + 0.42 * cgNoise( restP * 1150.0 + sVec.yzx );
+      float g1 = exp( -( pow( ( u - p1u ) / ( rU * 0.30 ), 2.0 ) + pow( ( v - p1v ) / ( rV * 0.15 ), 2.0 ) ) );
+      float g2 = exp( -( pow( ( u - p2u ) / ( rU * 0.26 ), 2.0 ) + pow( ( v - p2v ) / ( rV * 0.13 ), 2.0 ) ) );
+      float clotPocket = clamp( smoothstep( 0.45, 0.60, max( g1, g2 ) * ( 0.52 + 0.88 * clotLobe ) ) * ( 1.0 - smoothstep( 0.82, 1.28, rPatch ) ) * smoothstep( 0.08, 0.18, rEll ), 0.0, 1.0 );
+
+      float gritNoise = 0.54 * cgNoise( restP * 1350.0 + sVec + 3.0 ) + 0.46 * cgNoise( restP * 2600.0 + sVec.yzx + 7.0 );
+      float gritDots = smoothstep( 0.68, 0.82, gritNoise )
+        * smoothstep( 0.38, 0.78, skidScore ) * ( 1.0 - smoothstep( 0.20, 1.18, rPatch ) ) * ( 1.0 - 0.85 * impactCore ) * aa;
+
+      float deepTrack = clamp( smoothstep( 0.56, 0.86, skidScore ) * 0.75 + impactCore * 0.85, 0.0, 1.0 );
+      float clotW = clamp( clotPocket * 0.98 + gritDots * 0.85, 0.0, 1.0 );
+      float clotT = smoothstep( 0.35, 0.85, clotLobe );
+      vec3 wetBed = mix(
+        mix( vec3( 0.32, 0.092, 0.052 ), vec3( 0.34, 0.028, 0.028 ), deepTrack ),
+        mix( vec3( 0.20, 0.008, 0.011 ), vec3( 0.055, 0.002, 0.004 ), clotT ),
+        clotW
+      );
+      float crustPlate = smoothstep( 0.34, 0.70, 0.58 * skidScore + 0.42 * clotLobe );
+      vec3 crustBed = mix( vec3( 0.30, 0.075, 0.062 ), vec3( 0.09, 0.016, 0.014 ), max( crustPlate, clotW ) );
       vec3 bedCol = wetBed * wWet + crustBed * wCrust + vec3( 0.64, 0.36, 0.38 ) * wHeal;
+      float effMask = clamp( max( rawMask, ( clotPocket + gritDots * 0.85 ) * sev ), 0.0, 1.0 );
+      res.color = mix( res.color, bedCol, effMask );
 
-      res.color = mix( res.color, bedCol, rawMask );
-      float cuffW = clamp( cuff * sev * ( 1.0 - 0.6 * wHeal ) * aa, 0.0, 0.45 );
-      res.color = mix( res.color, min( vec3( 0.82, 0.76, 0.74 ), baseCol * vec3( 1.14, 1.08, 1.06 ) + vec3( 0.02, 0.015, 0.015 ) ), cuffW * 0.32 );
-      res.breach = max( res.breach, rawMask );
+      float cuff = denude * ( 1.0 - denude ) * 4.0 * smoothstep( 0.58, 0.84, cgNoise( restP * 2200.0 + sVec ) );
+      float cuffW = clamp( cuff * sev * ( 1.0 - 0.7 * wHeal ) * aa * ( 1.0 - clotPocket ), 0.0, 0.55 );
+      res.color = mix( res.color, mix( vec3( 0.76, 0.70, 0.64 ), vec3( 0.54, 0.48, 0.44 ), melanin ), cuffW * 0.22 );
+      res.breach = max( res.breach, effMask );
 
-      res.heightM += ( -0.00026 * denude - 0.00014 * denude * ( stri - 0.5 ) * aa ) * sev * ( 1.0 - 0.6 * wHeal );
-      res.rough = clamp( mix( res.rough, wWet * 0.20 + wCrust * 0.82 + wHeal * 0.54, rawMask ), 0.14, 0.95 );
-      res.oil = clamp( mix( res.oil, wWet * 0.50 + wCrust * 0.04 + wHeal * 0.16, rawMask ), 0.02, 0.65 );
+      res.heightM += ( ( -0.00024 * denude * ( 0.65 + 0.72 * deepTrack ) + 0.00042 * clotPocket * ( 0.35 + 0.95 * clotLobe ) ) * ( 1.0 - 0.6 * wHeal ) + 0.00003 * cuffW ) * sev;
+      float wetTrackRough = mix( 0.32, 0.10, deepTrack ) * ( 1.0 - 0.60 * clotPocket ) + 0.048 * clotPocket;
+      float targetRough = wWet * wetTrackRough + wCrust * 0.82 + wHeal * 0.54;
+      float targetOil = wWet * mix( 0.34, 0.86, max( deepTrack * 0.65, clotPocket ) ) + wCrust * 0.04 + wHeal * 0.16;
+      res.rough = clamp( mix( res.rough, targetRough, effMask ) + 0.16 * cuffW, 0.048, 0.95 );
+      res.oil = clamp( mix( res.oil, targetOil, effMask ), 0.02, 0.88 );
 
     } else {
-      // 6. FLESH WOUND: deep parted fusiform laceration + rolled margins + wet vascular flesh & clot
+      // 6. FLESH WOUND (Refs 4 & 5 + Phase 3 Anatomy: thick rolled lips, dense crumbs, Voronoi fat, aperiodic muscle/tendon/bone)
       float s = u / rU;
-      if ( abs( s ) < 1.44 ) {
+      if ( abs( s ) < 1.46 ) {
+        vec4 row4 = texture2D( uDamageTex, vec2( 0.90, rowV ) );
+        float dermisM = max( 0.0008, row4.x > 0.0001 ? row4.x : 0.0015 );
+        float fatM = max( 0.00025, row4.y > 0.00005 ? row4.y : 0.0038 );
+        float deepCode = row4.z;
+        float fibreAngle = row4.w;
+
         float W = max( 0.0018, rV );
-        float vCenter = ( wBroad.y * 0.28 + wMed.y * 0.15 ) * min( W * 1.35, 0.0068 ) + wFine.y * 0.00048;
-        float dLat = abs( v - vCenter );
+        float vCenter = ( wBroad.y * 0.28 + wMed.y * 0.16 ) * min( W * 1.25, 0.0062 ) + wFine.y * 0.00042;
+        float vRel = v - vCenter;
+        float dLat = abs( vRel );
         float spindle = max( 0.0, 1.0 - s * s );
         float contract = 1.0 - 0.58 * smoothstep( 0.55, 1.0, stage );
-        float jag = 0.82 + 0.32 * cgNoise( restP * 145.0 + sVec );
-        float halfGape = W * pow( spindle, 0.72 ) * jag * contract;
 
-        float haloNorm = length( vec2( s * 0.82, ( v - vCenter ) / max( W * 3.8, 0.014 ) ) );
-        float contusion = ( 1.0 - smoothstep( 0.22, 1.05, haloNorm + 0.18 * wBroad.x ) ) * ( 1.0 - 0.5 * stage );
-        res.color *= mix( vec3( 1.0 ), mix( vec3( 0.70, 0.32, 0.42 ), vec3( 0.56, 0.30, 0.38 ), melanin ), contusion * sev * 0.72 );
+        float tearPos = 0.76 + 0.34 * cgFbm( vec3( s * 3.4 + seed * 1.7, 1.7, seed ) )
+          + 0.18 * cgNoise( vec3( s * 9.2 + seed * 3.1, 4.3, seed ) );
+        float tearNeg = 0.76 + 0.34 * cgFbm( vec3( s * 3.1 + seed * 3.1 + 11.3, 8.2, seed ) )
+          + 0.18 * cgNoise( vec3( s * 8.7 + seed * 1.7 + 19.1, 2.9, seed ) );
+        float flapCenter = ( fract( seed * 0.417 ) - 0.5 ) * 0.75;
+        float flapNotch = 0.24 * exp( -pow( ( s - flapCenter ) / 0.23, 2.0 ) );
+        float sideMix = smoothstep( -W * 0.45, W * 0.45, vRel );
+        float asymTear = mix( tearNeg, max( 0.38, tearPos - flapNotch ), sideMix );
+        float halfGape = W * pow( spindle, 0.70 ) * asymTear * contract;
 
-        float edgeBand = max( 0.00042, pixFoot * 1.15 );
-        float inGash = ( halfGape > 0.00001 && abs( s ) < 1.02 )
-          ? smoothstep( halfGape + edgeBand, halfGape - edgeBand, dLat )
-          : 0.0;
-        float depthFrac = halfGape > 0.00001
-          ? clamp( 1.0 - pow( dLat / ( halfGape + 0.00001 ), 2.0 ), 0.0, 1.0 ) * pow( spindle, 0.45 )
-          : 0.0;
-        float marginDist = max( 0.0, dLat - halfGape );
-        float lipCenter = halfGape + 0.0017;
-        float marginRoll = exp( -0.5 * pow( ( dLat - lipCenter ) / 0.0017, 2.0 ) ) * smoothstep( 1.12, 0.08, abs( s ) );
-
-        res.color *= mix( vec3( 1.0 ), vec3( 0.82, 0.30, 0.34 ), marginRoll * sev * 0.55 );
-
-        float smearNoise = cgFbm( restP * 190.0 + sVec + 4.0 );
         float wWet = 1.0 - smoothstep( 0.12, 0.48, stage );
         float wClot = smoothstep( 0.24, 0.58, stage ) * ( 1.0 - smoothstep( 0.78, 0.98, stage ) );
         float wScar = smoothstep( 0.76, 1.0, stage );
-        float smearSide = v > vCenter ? 1.0 : 0.35;
-        float smear = smearSide * exp( -marginDist / max( W * 1.4, 0.004 ) )
-          * smoothstep( 0.46, 0.78, smearNoise ) * smoothstep( 0.95, 0.20, abs( s ) ) * ( 1.0 - inGash ) * ( 1.0 - wScar );
-        float smearW = clamp( smear * sev * 0.72, 0.0, 0.82 );
-        res.color = mix( res.color, vec3( mix( 0.16, 0.28, wWet ), 0.018, 0.020 ), smearW );
 
+        float haloNorm = length( vec2( s * 0.86, vRel / max( W * 2.9, 0.011 ) ) );
+        float contusion = ( 1.0 - smoothstep( 0.20, 0.98, haloNorm + 0.18 * wBroad.x ) ) * ( 1.0 - 0.55 * stage );
+        float contHeme = contusion * sev * 0.42 * ( 1.0 - 0.42 * melanin );
+        res.color *= exp( -contHeme * vec3( 0.18, 0.72, 0.58 ) );
+
+        float edgeBand = max( 0.00040, pixFoot * 1.25 );
+        float edgeBandH = max( 0.00090, pixFoot * 2.4 );
+        float inGash = ( halfGape > 0.00001 && abs( s ) < 1.02 )
+          ? smoothstep( halfGape + edgeBand, max( 0.0, halfGape - edgeBand ), dLat )
+          : 0.0;
+        float inGashH = ( halfGape > 0.00001 && abs( s ) < 1.02 )
+          ? smoothstep( halfGape + edgeBandH, max( 0.0, halfGape - edgeBandH ), dLat )
+          : 0.0;
+        float depthFrac = halfGape > 0.00001
+          ? clamp( 1.0 - pow( dLat / ( halfGape + 0.00001 ), 2.0 ), 0.0, 1.0 ) * pow( spindle, 0.42 )
+          : 0.0;
+        float marginDist = max( 0.0, dLat - halfGape );
+
+        float lipWidth = clamp( W * 0.56, 0.0022, 0.0046 );
+        float buckle = clamp(
+          0.62 + 0.52 * cgFbm( restP * 155.0 + sVec ) + 0.34 * ( cgNoise( restP * 430.0 + sVec.yzx ) - 0.5 ),
+          0.30,
+          1.45
+        );
+        float lipDist = dLat - ( halfGape + lipWidth * 0.42 );
+        float marginRoll = exp( -0.5 * pow( lipDist / ( lipWidth * 0.55 ), 2.0 ) ) * smoothstep( 1.12, 0.05, abs( s ) ) * buckle;
+        res.color *= mix( vec3( 1.0 ), vec3( 0.78, 0.25, 0.28 ), marginRoll * sev * 0.52 );
+
+        float evertedLip = exp( -0.5 * pow( ( dLat - ( halfGape + 0.00055 ) ) / 0.00105, 2.0 ) )
+          * smoothstep( 1.06, 0.06, abs( s ) ) * buckle * ( 1.0 - 0.55 * inGash ) * ( 1.0 - wScar * 0.7 );
+        float evW = clamp( evertedLip * sev * 0.62, 0.0, 0.78 );
+        res.color = mix( res.color, vec3( 0.44, 0.11, 0.12 ), evW );
+
+        float tabWeight = smoothstep( 0.82, 1.15, buckle );
+        float ischemicRim = exp( -0.5 * pow( ( dLat - ( halfGape + 0.00042 ) ) / 0.00042, 2.0 ) )
+          * smoothstep( 1.02, 0.10, abs( s ) ) * tabWeight * ( 1.0 - inGash ) * ( 1.0 - 0.65 * wScar );
+        vec3 blanchedCol = min( vec3( 0.86, 0.72, 0.68 ), baseCol * vec3( 1.12, 0.96, 0.94 ) + vec3( 0.065, 0.042, 0.038 ) );
+        res.color = mix( res.color, blanchedCol, clamp( ischemicRim * sev * 0.56, 0.0, 0.64 ) );
+
+        float splatEnv = exp( -marginDist / max( W * 2.3, 0.010 ) ) * smoothstep( 1.16, 0.04, abs( s ) )
+          * ( 0.45 + 0.85 * cgFbm( restP * 135.0 + sVec + 6.1 ) );
+        float grainCoarse = cgNoise( restP * 680.0 + sVec + 2.3 );
+        float grainFine = cgNoise( restP * 1750.0 + sVec.yzx + 5.7 );
+        float grainMicro = cgNoise( restP * 3400.0 + sVec.zxy );
+        float wipeStreak = cgFbm( vec3( u * 130.0 + sVec.x + 4.0, v * 320.0 + sVec.y + 4.0, seed * 2.1 ) );
+        float asymSide = vRel > 0.0 ? 1.0 : 0.66;
+        float rimClot = exp( -0.5 * pow( ( dLat - ( halfGape + 0.00085 ) ) / 0.0011, 2.0 ) )
+          * smoothstep( 0.46, 0.74, 0.55 * wipeStreak + 0.45 * grainCoarse ) * smoothstep( 1.08, 0.04, abs( s ) );
+        float specks = smoothstep( 0.63, 0.75, ( 0.52 * grainCoarse + 0.48 * grainFine ) * ( 0.65 + 0.55 * splatEnv ) )
+          * smoothstep( 0.18, 0.55, splatEnv ) * ( 0.55 + 0.45 * grainMicro );
+        float smudge = asymSide * exp( -marginDist / max( W * 1.45, 0.0052 ) )
+          * smoothstep( 0.56, 0.84, 0.70 * wipeStreak + 0.30 * grainCoarse ) * smoothstep( 1.04, 0.12, abs( s ) );
+        float crustResidue = clamp( ( max( rimClot * 0.96, specks * 0.94 ) + smudge * 0.48 ) * ( 1.0 - inGash ) * ( 1.0 - wScar ) * sev, 0.0, 0.95 );
+        float resDark = 0.40 + 0.60 * grainFine;
+        res.color = mix(
+          res.color,
+          vec3( ( 0.028 + 0.088 * resDark ) * mix( 0.8, 1.15, wWet ), 0.004 + 0.010 * resDark, 0.005 + 0.009 * resDark ),
+          crustResidue
+        );
+
+        float lipPull = exp( -marginDist / max( W * 1.8, 0.0055 ) ) * ( 1.0 - inGash ) * sev * ( 0.35 + 0.65 * stage );
+        float sgnV = vRel >= 0.0 ? 1.0 : -1.0;
+        res.skinPull += b0 * ( sgnV * 0.00055 * lipPull );
+
+        vec3 clotWarp = vec3(
+          cgFbm( restP * 145.0 + sVec ) - 0.47,
+          cgFbm( restP * 145.0 + sVec + 13.7 ) - 0.47,
+          cgFbm( restP * 145.0 + sVec + 29.1 ) - 0.47
+        ) * 0.0032;
+        vec3 wClotP = restP + clotWarp;
+        float clotBroad = cgFbm( wClotP * 235.0 + sVec * 1.7 ) - 0.47;
+        float clotFbm = cgFbm( wClotP * 510.0 + sVec * 2.3 ) - 0.47;
+        float clotFine = cgNoise( wClotP * 1020.0 + sVec.yzx ) - 0.5;
+        float clotMounds = clotBroad * 0.95 + clotFbm * 0.58 + clotFine * 0.22;
+        float floorRelief = clotMounds;
         float gashW = clamp( inGash * sev, 0.0, 1.0 );
-        float fascicle = cgFbm( vec3( u * 240.0 + sVec.x, v * 520.0 + sVec.y, seed * 5.0 ) );
         if ( gashW > 0.0001 ) {
-          float lobule = pixFoot < 0.0022 ? hbCellularPores( restP * 620.0 + sVec ) : 0.25;
-          float cutWall = 1.0 - smoothstep( 0.0, 0.34, depthFrac );
-          float deepPool = smoothstep( 0.38, 0.88, depthFrac + 0.16 * ( fascicle - 0.47 ) );
-          float cavityAO = 1.0 - 0.62 * pow( depthFrac, 0.75 ) * sev * ( 1.0 - 0.65 * wScar );
+          float rawSev = clamp( row3.y, 0.05, 1.0 );
+          float maxDepthM = ( 0.0022 + 0.0105 * pow( rawSev, 1.15 ) ) * clamp( W / 0.0048, 0.65, 1.45 ) * contract;
+          float cutDepthM = maxDepthM * pow( max( 0.0, depthFrac ), 0.72 );
+          float transBand = 0.00055;
 
-          vec3 fleshCol = mix(
-            vec3( 0.38 + 0.12 * lobule, 0.032 + 0.018 * lobule, 0.038 + 0.018 * lobule ),
-            vec3( 0.085, 0.008, 0.011 ),
-            deepPool
+          float wDermis = 1.0 - smoothstep( max( 0.0, dermisM - transBand * 0.6 ), dermisM + transBand * 0.6, cutDepthM );
+          float wDeep = smoothstep( max( 0.0, dermisM + fatM - transBand ), dermisM + fatM + transBand, cutDepthM );
+          float wFat = max( 0.0, 1.0 - wDermis - wDeep );
+
+          float arteriole = pixFoot < 0.0022 ? hbCellularPores( restP * 960.0 + sVec ) : 0.20;
+          vec3 dermCol = mix( vec3( 0.56, 0.21, 0.19 ), vec3( 0.22, 0.016, 0.018 ), arteriole );
+
+          vec2 lobA = ( wFat > 0.01 || deepCode >= 3.5 ) && pixFoot < 0.0028 ? hbVoronoiLobule( restP * 290.0 + sVec * 1.3 ) : vec2( 0.5, 0.25 );
+          vec2 lobB = ( wFat > 0.01 || deepCode >= 3.5 ) && pixFoot < 0.0018 ? hbVoronoiLobule( restP * 660.0 + sVec * 2.1 ) : vec2( 0.5, 0.25 );
+          float fatDome = clamp( lobA.x * ( 0.76 + 0.28 * lobB.x ), 0.0, 1.0 );
+          float fatSepta = clamp(
+            ( 1.0 - smoothstep( 0.03, 0.22, lobA.y ) ) * ( 0.55 + 0.45 * cgNoise( restP * 880.0 + sVec ) ) * 0.92
+              + ( 1.0 - smoothstep( 0.02, 0.16, lobB.y ) ) * 0.28,
+            0.0,
+            1.0
           );
-          fleshCol = mix( fleshCol, vec3( 0.56, 0.15, 0.16 ), cutWall * 0.48 );
-          vec3 clotCol = vec3( 0.095 + 0.05 * fascicle, 0.014, 0.014 );
-          vec3 scarCol = vec3( 0.58, 0.30, 0.34 );
-          vec3 gashCol = ( fleshCol * wWet + clotCol * wClot + scarCol * wScar ) * cavityAO;
+          vec3 fatCol = mix( vec3( 0.76, 0.50, 0.105 ), vec3( 0.20, 0.018, 0.020 ), fatSepta * 0.88 );
+          float fatBlood = 0.03 + 0.10 * ( 1.0 - fatDome ) + 0.68 * fatSepta;
+
+          float ca = cos( fibreAngle );
+          float sa = sin( fibreAngle );
+          float uFib = u * ca + v * sa;
+          float vFib = -u * sa + v * ca;
+          float fibWarpX = cgFbm( vec3( uFib * 95.0 + sVec.x, vFib * 240.0 + sVec.y, seed * 3.7 ) ) - 0.47;
+          float fibWarpY = cgFbm( vec3( uFib * 110.0 + sVec.y + 7.1, vFib * 260.0 + sVec.x + 4.3, seed * 5.1 ) ) - 0.47;
+          float uW = uFib + fibWarpX * 0.0042;
+          float vW = vFib + fibWarpY * 0.0020;
+
+          vec3 deepCol = vec3( 0.22, 0.016, 0.018 );
+          float deepBump = clotMounds;
+          float deepBlood = clamp( 0.48 - 0.58 * clotMounds + 0.24 * smoothstep( 0.32, 0.92, depthFrac ), 0.10, 0.96 );
+
+          if ( deepCode < 1.5 ) {
+            float tendonMix = clamp( deepCode, 0.0, 1.0 );
+            float fascA = cgFbm( vec3( uW * 125.0 + sVec.x, vW * 680.0 + sVec.y, seed * 2.3 ) );
+            float fascB = cgNoise( vec3( uW * 270.0 + sVec.y, vW * 1550.0 + sVec.x, seed * 6.7 ) );
+            float fascGrain = clamp( 0.56 * fascA + 0.44 * fascB, 0.0, 1.0 );
+            float perimysium = smoothstep( 0.75, 0.93, cgNoise( vec3( uW * 150.0 + sVec.z, vW * 860.0 + sVec.x, seed * 4.9 ) ) );
+            vec3 musCol = mix(
+              mix( vec3( 0.085, 0.005, 0.007 ), vec3( 0.30, 0.022, 0.024 ), fascGrain ),
+              vec3( 0.46, 0.18, 0.18 ),
+              perimysium * 0.36
+            );
+            float musBump = clamp( ( fascGrain - 0.48 ) * 0.48 + clotMounds * 0.85, -0.75, 0.75 );
+            float musBlood = clamp( 0.48 - 0.58 * clotMounds + 0.24 * smoothstep( 0.32, 0.92, depthFrac ), 0.10, 0.96 );
+
+            float cordCleft = abs( cgNoise( vec3( uW * 70.0 + sVec.y, vW * 380.0 + sVec.x, seed * 1.7 ) ) - 0.5 ) * 2.0;
+            float cordCrown = smoothstep( 0.04, 0.42, cordCleft );
+            float fibril = cgNoise( vec3( uW * 220.0, vW * 2400.0, seed * 4.4 ) );
+            vec3 tenCol = mix(
+              vec3( 0.30, 0.032, 0.034 ),
+              vec3( 0.68 + 0.10 * fibril, 0.63 + 0.09 * fibril, 0.54 + 0.08 * fibril ),
+              cordCrown
+            );
+            float tenBump = ( cordCrown - 0.42 ) * 0.58 + ( fibril - 0.5 ) * 0.14;
+            float tenBlood = mix( 0.72, 0.045, cordCrown );
+
+            deepCol = mix( musCol, tenCol, tendonMix );
+            deepBump = mix( musBump, tenBump, tendonMix );
+            deepBlood = mix( musBlood, tenBlood, tendonMix );
+          } else if ( deepCode < 2.5 ) {
+            float boneGrain = 0.60 * cgNoise( vec3( u * 130.0 + sVec.x, v * 820.0 + sVec.y, seed * 2.9 ) )
+              + 0.40 * cgNoise( vec3( u * 280.0 + sVec.y, v * 1750.0 + sVec.x, seed * 5.3 ) );
+            float periosteum = 1.0 - smoothstep( 0.0, 0.50, wDeep );
+            float rivulet = smoothstep( 0.74, 0.88, cgFbm( restP * 220.0 + sVec ) )
+              * smoothstep( 0.0025, 0.0070, length( vec2( u, v ) ) );
+            deepCol = mix(
+              vec3( 0.74 + 0.06 * boneGrain, 0.67 + 0.05 * boneGrain, 0.54 + 0.04 * boneGrain ),
+              vec3( 0.38, 0.048, 0.045 ),
+              periosteum * 0.65
+            );
+            deepBump = ( boneGrain - 0.5 ) * 0.14;
+            deepBlood = mix( 0.035 + 0.035 * ( 1.0 - boneGrain ), 0.78, clamp( periosteum * 0.85 + rivulet * 0.90, 0.0, 1.0 ) );
+          } else if ( deepCode < 3.5 ) {
+            float chondral = cgNoise( restP * 380.0 + sVec );
+            deepCol = vec3( 0.64, 0.68, 0.67 ) + vec3( chondral * 0.05 );
+            deepBump = ( chondral - 0.5 ) * 0.12;
+            deepBlood = 0.05 + 0.04 * ( 1.0 - chondral );
+          } else {
+            float stroma = smoothstep( 0.58, 0.84, cgFbm( restP * 340.0 + sVec ) );
+            deepCol = mix( vec3( 0.64, 0.45, 0.14 ), vec3( 0.58, 0.44, 0.40 ), stroma );
+            deepBump = ( fatDome - 0.42 ) * 0.72;
+            deepBlood = fatBlood;
+          }
+
+          floorRelief = clamp(
+            wDermis * ( clotFbm * 0.48 )
+              + wFat * ( ( fatDome - 0.45 ) * 0.90 - fatSepta * 0.25 )
+              + wDeep * deepBump,
+            -0.75,
+            0.75
+          );
+          float dermBlood = 0.14 + 0.22 * smoothstep( 0.0, 0.35, depthFrac );
+          vec3 tissueCol = dermCol * exp( -dermBlood * vec3( 1.05, 5.80, 6.10 ) ) * wDermis
+            + fatCol * exp( -fatBlood * vec3( 1.05, 5.80, 6.10 ) ) * wFat
+            + deepCol * exp( -deepBlood * vec3( 1.05, 5.80, 6.10 ) ) * wDeep;
+
+          float undercut = smoothstep( 0.01, 0.12, depthFrac ) * ( 1.0 - smoothstep( 0.14, 0.38, depthFrac ) );
+          float cavityAO = ( 1.0 - 0.48 * pow( max( 0.0, depthFrac ), 0.80 ) * sev * ( 1.0 - 0.65 * wScar ) )
+            * ( 1.0 - 0.52 * undercut * ( 1.0 - wScar ) );
+          vec3 clotCol = vec3( 0.068 + 0.055 * ( clotFbm + 0.5 ), 0.009, 0.010 );
+          vec3 scarCol = vec3( 0.58, 0.31, 0.34 );
+          vec3 gashCol = ( tissueCol * wWet + clotCol * wClot + scarCol * wScar ) * cavityAO;
 
           res.color = mix( res.color, gashCol, gashW );
           res.breach = max( res.breach, gashW );
-          res.rough = clamp( mix( res.rough, wWet * 0.145 + wClot * 0.74 + wScar * 0.48, gashW ), 0.13, 0.95 );
-          res.oil = clamp( mix( res.oil, wWet * 0.60 + wClot * 0.06 + wScar * 0.18, gashW ), 0.02, 0.65 );
-          res.trans *= 1.0 - 0.65 * gashW * ( 1.0 - wScar );
-          res.specOcc = min( res.specOcc, 1.0 - 0.42 * deepPool * gashW * wClot );
+          res.rough = clamp( mix( res.rough, wWet * 0.050 + wClot * 0.76 + wScar * 0.48, gashW ), 0.045, 0.95 );
+          res.oil = clamp( mix( res.oil, wWet * 0.84 + wClot * 0.05 + wScar * 0.18, gashW ), 0.02, 0.90 );
+          res.trans *= 1.0 - 0.70 * gashW * ( 1.0 - wScar );
+          res.specOcc = min( res.specOcc, 1.0 - 0.45 * deepBlood * gashW * wClot );
         }
-        if ( smearW > 0.02 ) {
-          res.rough = clamp( mix( res.rough, mix( 0.68, 0.18, wWet ), smearW ), 0.14, 0.95 );
-          res.oil = clamp( mix( res.oil, mix( 0.06, 0.52, wWet ), smearW ), 0.02, 0.65 );
+        if ( evW > 0.02 ) {
+          res.rough = clamp( mix( res.rough, 0.17, evW ), 0.05, 0.95 );
+          res.oil = clamp( mix( res.oil, 0.55, evW ), 0.02, 0.90 );
         }
-        res.heightM += ( -0.00145 * pow( depthFrac, 0.65 ) * inGash * ( 1.0 - 0.65 * wScar )
-          + 0.00038 * marginRoll * ( 1.0 - 0.5 * stage )
-          + 0.00014 * ( fascicle - 0.47 ) * inGash * ( 1.0 - wScar ) ) * sev;
+        if ( crustResidue > 0.02 ) {
+          res.rough = clamp( mix( res.rough, mix( 0.66, 0.22, rimClot * wWet ), crustResidue ), 0.05, 0.95 );
+          res.oil = clamp( mix( res.oil, mix( 0.05, 0.48, rimClot * wWet ), crustResidue ), 0.02, 0.85 );
+        }
+        float aaFloor = 1.0 - smoothstep( 0.00055, 0.0022, pixFoot );
+        res.heightM += ( -0.00195 * pow( depthFrac, 0.65 ) * inGashH * ( 1.0 - 0.65 * wScar )
+          + 0.00125 * marginRoll * ( 1.0 - 0.5 * stage )
+          + 0.00072 * floorRelief * aaFloor * inGashH * ( 1.0 - wScar )
+          + 0.00024 * rimClot * ( 1.0 - inGash ) * ( 1.0 - wScar ) ) * sev;
       }
     }
   }
@@ -1956,8 +2558,9 @@ export const DAMAGE_PRESETS = Object.freeze({
 
 /**
  * Create a live hyper-realistic damage controller bound to a `human-body` character's
- * `body` and `head` meshes, sharing one `4 x 32` RGBA32F GPU lesion table and driving
- * 3D macro soft-tissue vertex sculpting alongside sub-millimetre shader relief.
+ * `body` and `head` meshes, sharing one `5 x 32` RGBA32F GPU lesion table (including per-lesion
+ * Phase 3 subsurface anatomy stratigraphy) and driving 3D macro soft-tissue vertex sculpting
+ * alongside sub-millimetre shader relief.
  */
 export function createDamageController(people, character, { innerMask = null } = {}) {
   const bodyMesh = character.meshes?.body;
@@ -2018,7 +2621,7 @@ export function createDamageController(people, character, { innerMask = null } =
     texData.fill(0);
     for (let i = 0; i < lesions.length; i++) {
       const L = lesions[i];
-      const base = i * 16;
+      const base = i * 20;
       texData[base + 0] = L.center[0];
       texData[base + 1] = L.center[1];
       texData[base + 2] = L.center[2];
@@ -2038,6 +2641,12 @@ export function createDamageController(people, character, { innerMask = null } =
       texData[base + 13] = L.severity;
       texData[base + 14] = L.stage;
       texData[base + 15] = L.seedAux;
+
+      const sub = L.subsurface;
+      texData[base + 16] = sub ? sub.dermisM : 0.0015;
+      texData[base + 17] = sub ? sub.fatM : 0.0038;
+      texData[base + 18] = sub ? sub.deepCode : 0.0;
+      texData[base + 19] = sub ? sub.fibreAngleRad : 0.0;
     }
     damageTex.needsUpdate = true;
     countBox.value = lesions.length;
@@ -2237,6 +2846,7 @@ export function createDamageController(people, character, { innerMask = null } =
     const phaseFrac = clamp(0.01 + 0.98 * fract(seedNum * 0.00731 + r() * 0.5), 0.01, 0.99);
     const seedAux = tracks + phaseFrac;
 
+    const subsurface = querySubsurfaceAt(people, character, frame.position, frame.tangent, frame.bitangent);
     const entry = {
       id: `dmg_${nextId++}`,
       type: typeKey,
@@ -2256,7 +2866,10 @@ export function createDamageController(people, character, { innerMask = null } =
       seed: seedNum,
       seedAux,
       boundR: 0,
+      subsurface,
+      exposedTissue: null,
     };
+    entry.exposedTissue = classifyExposedWoundTissue(entry);
     entry.boundR = computeLesionBoundRadius(entry);
     return entry;
   }
@@ -2264,7 +2877,17 @@ export function createDamageController(people, character, { innerMask = null } =
   const controller = {
     texture: damageTex,
     get count() { return lesions.length; },
-    list() { return lesions.map((l) => ({ ...l, center: [...l.center], normal: [...l.normal], tangent: [...l.tangent], bitangent: [...l.bitangent] })); },
+    list() {
+      return lesions.map((l) => ({
+        ...l,
+        center: [...l.center],
+        normal: [...l.normal],
+        tangent: [...l.tangent],
+        bitangent: [...l.bitangent],
+        subsurface: l.subsurface ? { ...l.subsurface, fibre3D: [...l.subsurface.fibre3D] } : null,
+        exposedTissue: l.exposedTissue ? { ...l.exposedTissue } : null,
+      }));
+    },
 
     /** Add one lesion (or a multi-lesion cluster when `spec.count > 1`) and update GPU + 3D skin. */
     add(spec) {
@@ -2318,6 +2941,7 @@ export function createDamageController(people, character, { innerMask = null } =
         entry.tracks = clamp(Math.round(patch.tracks), 1, 4);
         entry.seedAux = entry.tracks + fract(entry.seedAux);
       }
+      entry.exposedTissue = classifyExposedWoundTissue(entry);
       entry.boundR = computeLesionBoundRadius(entry);
       syncGpuAndGeometry();
       return true;
@@ -2329,6 +2953,7 @@ export function createDamageController(people, character, { innerMask = null } =
       for (const l of lesions) {
         l.ageHours = Math.max(0, l.ageHours + dt);
         l.stage = clamp(l.ageHours / l.healingHours, 0, 1);
+        l.exposedTissue = classifyExposedWoundTissue(l);
       }
       if (pruneResolved) {
         lesions = lesions.filter((l) => l.ageHours < l.healingHours * 1.08);
@@ -2343,6 +2968,7 @@ export function createDamageController(people, character, { innerMask = null } =
       for (const l of lesions) {
         l.stage = s;
         l.ageHours = s * l.healingHours;
+        l.exposedTissue = classifyExposedWoundTissue(l);
       }
       syncGpuAndGeometry();
     },

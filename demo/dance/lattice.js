@@ -1,12 +1,12 @@
 // The body as a lattice of small elastic cells, each with the tissues that the anatomy puts there.
-import { DENSITY, densityOf } from '../anatomy.js';
-import { FAT, SKIN, section } from '../section.js';
+import { DENSITY, densityOf } from '../../src/anatomy.js';
+import { FAT, SKIN, section } from '../../src/section.js';
 
 // Young's modulus in pascal at small strain. Fat 1.5-3 kPa, breast tissue 1.5-3 kPa and resting/dancing muscle 10-20 kPa across the
 // fibres sit in the range of published measurements, allowing natural elastic rebound on a lean frame. Skin forms a soft elastic envelope.
 // Young's modulus in pascal at small strain (Langer's-line slack/toe region for skin; 1-2.5 kPa for mammary/subcutaneous adipose; 18 kPa muscle).
 export const FIRM = {
-  fat: 2500, 'breast tissue': 1050, 'belly fat': 12000, 'loose tissue': 2500, muscle: 19500,
+  fat: 2500, 'breast tissue': 2600, 'belly fat': 12000, 'loose tissue': 2500, muscle: 19500,
   'rectus abdominis': 38000, 'external oblique': 34000, 'internal oblique': 34000, 'transversus abdominis': 36000, 'abdominal wall': 38000,
   organ: 16000, lung: 1500, vessel: 22000, tree: 22000, cartilage: 2e5, bone: 5e5, skin: 32000, 'brain fluid': 3000, 'calf tendon': 1e5, 'iliotibial tract': 1e5,
 };
@@ -60,15 +60,15 @@ export function buildLattice(people, inside, { size = 0.018, per = 6, joint = 50
     let n = 0, e = 0, r = 0, best = -1, softN = 0, boneN = 0; const seen = new Map(); for (let y = 0; y < 3; y++) for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) { const l = label(i * 3 + x, j * 3 + y, k * 3 + z); if (l) { n++; e += E[l]; r += R[l]; if (l === breastId || l === FAT || l === SKIN) softN++; if (bony[l]) boneN++; if (fleshy[l]) { const c = (seen.get(l) ?? 0) + 1; seen.set(l, c); if (best < 0 || c > seen.get(best)) best = l; } } }
     if (n < 3) continue; const side = i < nx / 2 ? 1 : 2; cellOf[index(i, j, k)] = cells.length; cells.push(Array.from({ length: 8 }, (_, c) => node(i + (c >> 2), j + ((c >> 1) & 1), k + (c & 1), side)));
     const cx = ox + (i + 0.5) * size, cy = (j + 0.5) * size, cz = oz + (k + 0.5) * size;
-    const inBreast = breastId >= 0 && !boneN && Math.abs(cx) > 0.016 && Math.abs(cx) < 0.155 && cy > bustY - 0.098 && cy < bustY + 0.068 && cz > bustZ - 0.078;
+    const inBreast = breastId >= 0 && !boneN && Math.abs(cx) > 0.016 && Math.abs(cx) < 0.165 && cy > bustY - 0.108 && cy < bustY + 0.072 && cz > bustZ - 0.095;
     const inGlute = !boneN && Math.abs(cx) > 0.016 && Math.abs(cx) < 0.165 && cy > gluteY - 0.105 && cy < gluteY + 0.095 && cz < gluteZ + 0.075;
     // Active core bracing & taut rectus-sheath / Scarpa's fascia across the anterior abdominal wall (strictly below inframammary fold)
     const abdTop = (bustY > 0 ? bustY - 0.102 : hY + 0.24), abdBot = crotch + 0.055;
     const inAbdomen = !inBreast && !boneN && Math.abs(cx) < 0.125 && cy > abdBot && cy < abdTop && cz > 0.015;
     const bFrac = inBreast ? softN / n : 0, gFrac = inGlute ? softN / n : 0;
-    const skinMult = inBreast ? 1 - 0.88 * Math.min(1, bFrac * 1.6) : inGlute ? 1 - 0.42 * Math.min(1, gFrac * 1.5) : inAbdomen ? 1.55 : 1;
+    const skinMult = inBreast ? 1 - 0.65 * Math.min(1, bFrac * 1.4) : inGlute ? 1 - 0.42 * Math.min(1, gFrac * 1.5) : inAbdomen ? 1.55 : 1;
     let ce = Math.min(FIRMEST, e / 27 + (FIRM.skin * skinMult * skinIn[index(i, j, k)]) / size ** 3);
-    if (bFrac > 0.25) { const w = Math.min(1, (bFrac - 0.25) / 0.45), softBreast = FIRM['breast tissue'] / (0.4 + 0.6 * bFrac) + (FIRM.skin * 0.11 * skinIn[index(i, j, k)]) / size ** 3; ce = ce * (1 - w) + Math.min(ce, softBreast) * w; }
+    if (bFrac > 0.25) { const w = Math.min(1, (bFrac - 0.25) / 0.45), softBreast = Math.max(FIRM['breast tissue'] * 0.7, FIRM['breast tissue'] / (0.65 + 0.35 * bFrac)) + (FIRM.skin * 0.35 * skinIn[index(i, j, k)]) / size ** 3; ce = inBreast && ce < softBreast ? ce * (1 - w) + softBreast * w : ce * (1 - w) + Math.min(ce, softBreast) * w; }
     else if (gFrac > 0.35) { const w = Math.min(1, (gFrac - 0.35) / 0.45), softGlute = 2550 + (FIRM.skin * 0.45 * skinIn[index(i, j, k)]) / size ** 3; ce = ce * (1 - w) + Math.min(ce, softGlute) * w; }
     else if (inAbdomen) { const wCore = Math.exp(-0.5 * (cx / 0.085) ** 2) * Math.min(1, (cz - 0.015) / 0.045); ce = Math.min(FIRMEST, ce + 18000 * wCore); }
     cellE.push(ce); cellR.push(r / 27); cellTissue.push(best >= 0 && seen.get(best) >= 10 ? best : -1);

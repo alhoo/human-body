@@ -1,0 +1,146 @@
+[
+ {
+  "case": "long:24:woman",
+  "buildMs": 3739,
+  "tris": 117400,
+  "kinked": 0.0077,
+  "inside": 0.0019,
+  "bare": {
+   "front": 0.0249,
+   "top": 0.0262,
+   "back": 0.02,
+   "left": 0.0001,
+   "right": 0.0007
+  },
+  "partMm": 2.76,
+  "bareMean": 0.0144,
+  "bareMax": 0.0262,
+  "deepestMm": 0.47,
+  "stretchPct": 0.086,
+  "simMs": 55.64,
+  "drawMs": 67.97
+ },
+ {
+  "case": "long:55:woman",
+  "buildMs": 2447,
+  "tris": 117400,
+  "kinked": 0.013,
+  "inside": 0.0011,
+  "bare": {
+   "front": 0.0272,
+   "top": 0.0229,
+   "back": 0.014,
+   "left": 0.0018,
+   "right": 0
+  },
+  "partMm": 2.85,
+  "bareMean": 0.0132,
+  "bareMax": 0.0272,
+  "deepestMm": 0.5,
+  "stretchPct": 0.084,
+  "simMs": 102.56,
+  "drawMs": 117.27
+ },
+ {
+  "case": "bob:44:woman",
+  "buildMs": 2543,
+  "tris": 105624,
+  "kinked": 0.0158,
+  "inside": 0.0008,
+  "bare": {
+   "front": 0.0224,
+   "top": 0.026,
+   "back": 0.0225,
+   "left": 0.0008,
+   "right": 0
+  },
+  "partMm": 2.71,
+  "bareMean": 0.0143,
+  "bareMax": 0.026,
+  "deepestMm": 0.37,
+  "stretchPct": 0.146,
+  "simMs": 38.79,
+  "drawMs": 75.88
+ },
+ {
+  "case": "sidepart:31:man",
+  "buildMs": 2226,
+  "tris": 85620,
+  "kinked": 0.0499,
+  "inside": 0.0083,
+  "bare": {
+   "front": 0.041,
+   "top": 0.0312,
+   "back": 0.0394,
+   "left": 0.0019,
+   "right": 0.0022
+  },
+  "partMm": 2.93,
+  "bareMean": 0.0231,
+  "bareMax": 0.041,
+  "deepestMm": 0.35,
+  "stretchPct": 0.315,
+  "simMs": 27.96,
+  "drawMs": 117.59
+ },
+ {
+  "case": "crop:58:man",
+  "buildMs": 18929,
+  "tris": 77480,
+  "kinked": 0.0061,
+  "inside": 0.0035,
+  "bare": {
+   "front": 0.0042,
+   "top": 0.0071,
+   "back": 0.0043,
+   "left": 0.0034,
+   "right": 0.0011
+  },
+  "bareMean": 0.004,
+  "bareMax": 0.0071,
+  "deepestMm": 0.07,
+  "stretchPct": 0.4,
+  "simMs": 76.76,
+  "drawMs": 515.42
+ },
+ {
+  "case": "ponytail:17:woman",
+  "buildMs": 1048,
+  "tris": 95220,
+  "kinked": 0.0054,
+  "inside": 0.0002,
+  "bare": {
+   "front": 0.0086,
+   "top": 0.0003,
+   "back": 0.0038,
+   "left": 0.0209,
+   "right": 0.0177
+  },
+  "bareMean": 0.0103,
+  "bareMax": 0.0209,
+  "deepestMm": 0.47,
+  "stretchPct": 0.229,
+  "simMs": 49.91,
+  "drawMs": 74.75
+ },
+ {
+  "case": "bun:9:woman",
+  "buildMs": 1059,
+  "tris": 90780,
+  "kinked": 0.0023,
+  "inside": 0.0001,
+  "bare": {
+   "front": 0.0075,
+   "top": 0.0003,
+   "back": 0.029,
+   "left": 0.0268,
+   "right": 0.0237
+  },
+  "bareMean": 0.0175,
+  "bareMax": 0.029,
+  "deepestMm": 0,
+  "stretchPct": 0.049,
+  "simMs": 23.92,
+  "drawMs": 116.93
+ }
+]

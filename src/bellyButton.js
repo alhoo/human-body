@@ -743,6 +743,96 @@ export function sculptBellyButton(positions, person = {}, overrides = null) {
 }
 
 /**
+ * Smooth the sculpted umbilical rosette (`INNER_VERTS`) and any recessed supra-umbilical
+ * linea alba midline groove (`LINEA_ALBA_ROWS`) back onto the continuous unsculpted abdominal
+ * dome reconstructed from untouched `RING4_VERTS` + `DOME_ANCHORS`.
+ *
+ * Used strictly for the garment-drape torso envelope so shirts and high-waisted trousers bridge
+ * smoothly over the navel without stamping an innie pit, rim ridge, outie button, or midline
+ * crease into fabric, while keeping the bare skin mesh untouched.
+ */
+export function smoothBellyButton(positions) {
+  if (!positions || positions.length !== GNM_VERTICES * 3) return positions;
+  const f = bellyButtonFrame(positions);
+  if (!f) return positions;
+
+  const { base, uc, vc, sx, sy, east, north, out, dome, evalDome, ring4Local, ring4Res } = f;
+  const Ru = 0.88 * sx, Rv = 0.88 * sy;
+  const nb = RING4_VERTS.length;
+
+  // Measure proud outie apex height before flattening so thin tops keep positive clearance
+  // over prominent buttons via a broad, imperceptible envelope lift rather than a local bump.
+  const op = OMPHALION_VERTEX * 3;
+  const odx = positions[op] - base[0], ody = positions[op + 1] - base[1], odz = positions[op + 2] - base[2];
+  const ou = odx * east[0] + ody * east[1] + odz * east[2];
+  const ov = odx * north[0] + ody * north[1] + odz * north[2];
+  const oh = odx * out[0] + ody * out[1] + odz * out[2];
+  const outieLift = Math.max(0, oh - evalDome(ou, ov) - 0.0025);
+
+  for (let i = 0; i < INNER_VERTS.length; i++) {
+    const vIdx = INNER_VERTS[i];
+    const w = TPS_WEIGHTS[i];
+    let u0 = 0, v0 = 0, resInterp = 0;
+    for (let j = 0; j < nb; j++) {
+      u0 += w[j] * ring4Local[j][0];
+      v0 += w[j] * ring4Local[j][1];
+      resInterp += w[j] * ring4Res[j];
+    }
+    const dx = u0 - uc, dy = v0 - vc;
+    const qOuter = Math.hypot(dx / Ru, dy / Rv);
+    const seamBlend = quintic01((qOuter - 0.46) / 0.50);
+    const hFinal = evalDome(u0, v0) + seamBlend * resInterp;
+
+    positions[vIdx * 3] = base[0] + east[0] * u0 + north[0] * v0 + out[0] * hFinal;
+    positions[vIdx * 3 + 1] = base[1] + east[1] * u0 + north[1] * v0 + out[1] * hFinal;
+    positions[vIdx * 3 + 2] = base[2] + east[2] * u0 + north[2] * v0 + out[2] * hFinal;
+  }
+
+  for (let r = 0; r < LINEA_ALBA_ROWS.length; r++) {
+    const [mIdx, lIdx, rIdx] = LINEA_ALBA_ROWS[r];
+    const mx = 0.5 * (positions[lIdx * 3] + positions[rIdx * 3]);
+    const my = 0.5 * (positions[lIdx * 3 + 1] + positions[rIdx * 3 + 1]);
+    const mz = 0.5 * (positions[lIdx * 3 + 2] + positions[rIdx * 3 + 2]);
+    const halfSpan = 0.5 * Math.hypot(
+      positions[lIdx * 3] - positions[rIdx * 3],
+      positions[lIdx * 3 + 1] - positions[rIdx * 3 + 1],
+      positions[lIdx * 3 + 2] - positions[rIdx * 3 + 2],
+    );
+    const naturalArch = Math.max(0, -dome[3] * halfSpan * halfSpan);
+    const hCur = (positions[mIdx * 3] - mx) * out[0]
+      + (positions[mIdx * 3 + 1] - my) * out[1]
+      + (positions[mIdx * 3 + 2] - mz) * out[2];
+    if (hCur < naturalArch) {
+      const delta = naturalArch - hCur;
+      positions[mIdx * 3] += out[0] * delta;
+      positions[mIdx * 3 + 1] += out[1] * delta;
+      positions[mIdx * 3 + 2] += out[2] * delta;
+    }
+  }
+
+  if (outieLift > 0) {
+    const sigU = Math.max(0.055, 1.6 * sx);
+    const sigV = Math.max(0.045, 2.5 * sy);
+    for (let i = 0; i < positions.length; i += 3) {
+      const dx = positions[i] - base[0], dy = positions[i + 1] - base[1], dz = positions[i + 2] - base[2];
+      if (dx * dx + dy * dy + dz * dz > 0.04) continue;
+      const u = dx * east[0] + dy * east[1] + dz * east[2];
+      const v = dx * north[0] + dy * north[1] + dz * north[2];
+      const h = dx * out[0] + dy * out[1] + dz * out[2];
+      const nu = (u - uc) / sigU, nv = (v - vc) / sigV;
+      const r2 = nu * nu + nv * nv;
+      if (r2 > 9 || Math.abs(h - evalDome(u, v)) > 0.04) continue;
+      const d = outieLift * Math.exp(-0.5 * r2);
+      positions[i] += out[0] * d;
+      positions[i + 1] += out[1] * d;
+      positions[i + 2] += out[2] * d;
+    }
+  }
+
+  return positions;
+}
+
+/**
  * Per-vertex umbilical crevice ambient occlusion in `[0, 0.95]` indexed by full GNM vertex ID (`0..32519`).
  *
  * Blended in `character.js` alongside `glutealCleftOcclusion` and `breastCleftOcclusion` to bake

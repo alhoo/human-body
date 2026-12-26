@@ -1,6 +1,6 @@
-"""Phase 4: do our joints bend like MHR's, whose correctives were trained on scans?   python3 -I tools/human-body/check_bends.py 104
+"""Phase 4: do our joints bend like MHR's, whose correctives were trained on scans?   python3 -I tools/check_bends.py 104
 
-First experiments/human-body/bend: node forMhr.mjs 104. MHR gets the shape and stance of our person at rest; our skin is then tied to MHR's, both are
+First demo/bend: node forMhr.mjs 104. MHR gets the shape and stance of our person at rest; our skin is then tied to MHR's, both are
 bent alike (MHR's angles are solved from the parts of the limbs away from the joint) and the distance along the normal near the joint is measured.
 """
 import json
@@ -18,8 +18,8 @@ from scipy.spatial import cKDTree
 
 from bodies import MHR
 
-OUT = Path(__file__).resolve().parents[2] / "experiments/human-body/bend/out"
-RIG = Path(__file__).resolve().parents[2] / "experiments/human-body/bend/out/learn/rig.json"
+OUT = Path(__file__).resolve().parents[1] / "demo/bend/out"
+RIG = Path(__file__).resolve().parents[1] / "demo/bend/out/learn/rig.json"
 ARM = ["clavicle_rx", "clavicle_ry", "clavicle_rz", "uparm_twist", "uparm_ry", "uparm_rz", "elbow_bend", "lowarm_twist"]
 LEG = ["upleg_twist", "upleg_ry", "upleg_rz", "knee_bend", "lowleg_twist", "foot_bend"]
 STANCE = ["root_tx", "root_ty", "root_tz", "root_rx", "root_ry", "root_rz", "spine_bend0", "spine_bend1", "neck_bend"] + [f"{s}_{n}" for s in "lr" for n in ARM + LEG]

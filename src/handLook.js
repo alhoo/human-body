@@ -739,10 +739,11 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
   // on dark skin tones (Fitzpatrick V-VI), palmoplantar hypopigmentation yields a distinctly lighter,
   // warm rosy-tan palm contrasting naturally against the dark dorsal hand & wrist!
   const darkTone = 1 - smoothstep(0.04, 0.30, skinLuma);
+  const oliveBoost = smoothstep(0.04, 0.22, skinLuma) * (1 - smoothstep(0.28, 0.52, skinLuma));
   const palmTargetMul = [
-    mix(1.12, Math.min(3.3, (sr + 0.135) / sr), darkTone),
-    mix(1.09, Math.min(3.5, (sgC + 0.078) / sgC), darkTone),
-    mix(1.10, Math.min(3.6, (sb + 0.056) / sb), darkTone),
+    mix(1.12 + 0.14 * oliveBoost, Math.min(3.3, (sr + 0.135) / sr), darkTone),
+    mix(1.09 + 0.09 * oliveBoost, Math.min(3.5, (sgC + 0.078) / sgC), darkTone),
+    mix(1.10 + 0.09 * oliveBoost, Math.min(3.6, (sb + 0.056) / sb), darkTone),
   ];
 
   // Refine proximal MCP skin weights on this geometry's own skin attributes (NEVER mutating
@@ -932,8 +933,8 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
     const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
     const [uH, vH] = H.toPalmUV(x, y, z);
 
-    const wristMask = smoothstep(-0.28, -0.02, vH);
-    const handMask = clamp(wristMask * Math.max(wPalm + wFingerTotal, wWrist * smoothstep(-0.22, 0.02, vH)), 0, 1);
+    const wristMask = smoothstep(-0.38, -0.15, vH);
+    const handMask = clamp(wristMask * (wPalm + wFingerTotal + wWrist * smoothstep(-0.34, -0.10, vH)), 0, 1);
 
     const fWeights = [f0, f1, f2, f3, f4];
     let topFi = -1, topFW = 0, secFW = 0;
@@ -1033,34 +1034,36 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
     // -----------------------------------------------------------------------
     let tr = 1.0, tg = 1.0, tb = 1.0;
 
-    // 1. Dorsal-to-palmar pigmentation transition (Reference Images 2 & 3)
-    const palmMask = smoothstep(0.22, -0.36, dorsalFactor);
+    // 1. Dorsal-to-palmar pigmentation transition gated strictly distal to the wrist crease
+    //    so pale glabrous palm color never bleeds onto the volar forearm.
+    const palmGlabrousV = smoothstep(-0.015, 0.065, vH);
+    const palmMask = smoothstep(0.22, -0.36, dorsalFactor) * palmGlabrousV;
     const dorsalMask = smoothstep(-0.18, 0.40, dorsalFactor);
-    // Smooth subtle lateral rosy-to-warm vascular transition along radial/ulnar borders (Image 3)
-    const borderBelt = Math.exp(-0.5 * (dorsalFactor / 0.38) ** 2) * (1 - 0.32 * fingerMask);
+    // Smooth subtle lateral rosy-to-warm vascular transition along radial/ulnar borders
+    const borderBelt = Math.exp(-0.5 * (dorsalFactor / 0.38) ** 2) * (1 - 0.32 * fingerMask) * palmGlabrousV;
 
     // Dorsal skin: subtle natural solar warmth matching forearm cleanly
     tr *= 1.0 + 0.008 * dorsalMask + 0.022 * borderBelt;
     tg *= 1.0 + 0.002 * dorsalMask - 0.012 * borderBelt;
     tb *= 1.0 - 0.010 * dorsalMask - 0.018 * borderBelt;
 
-    // Glabrous palm & volar fingers: distinctly paler/rosier even on deep skin tones!
+    // Glabrous palm & volar fingers: distinctly paler/rosier even on olive and deep skin tones
     tr *= mix(1.0, palmTargetMul[0], palmMask);
     tg *= mix(1.0, palmTargetMul[1], palmMask);
     tb *= mix(1.0, palmTargetMul[2], palmMask);
 
-    // 2. Delicate rosy capillary flush on palmar pads & fingertip pulps (Image 2)
+    // 2. Delicate rosy capillary flush on palmar pads & fingertip pulps
     const palmPadFlush = palmMask * (
-      0.56 * gauss(uH - 0.60, 0.35) * gauss(vH - 0.32, 0.29)
-      + 0.48 * gauss(uH + 0.66, 0.29) * gauss(vH - 0.35, 0.33)
+      0.48 * gauss(uH - 0.60, 0.35) * gauss(vH - 0.32, 0.29)
+      + 0.56 * gauss(uH + 0.66, 0.29) * gauss(vH - 0.35, 0.33)
       + 0.52 * gauss(vH - 0.85, 0.14) * (1 - smoothstep(0.88, 1.15, Math.abs(uH)))
-      + 0.72 * tipFactor
+      + 0.78 * tipFactor
     );
     tr *= 1.0 + 0.036 * palmPadFlush;
     tg *= 1.0 - 0.034 * palmPadFlush;
     tb *= 1.0 - 0.022 * palmPadFlush;
 
-    // 3. Subtle vascular warmth over dorsal knuckles & periungual nail folds (Images 1 & 4)
+    // 3. Subtle vascular warmth over dorsal knuckles & periungual nail folds
     const mcpFlush = dorsalMask * gauss(vH - 0.96, 0.11) * (1 - smoothstep(0.82, 1.12, Math.abs(uH)));
     const pipFlush = dorsalMask * fingerMask * gauss(vFinger - 1.0, 0.22);
     const dipFlush = dorsalMask * fingerMask * gauss(vFinger - 2.0, 0.23);
@@ -1070,8 +1073,8 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
     tg *= 1.0 - 0.032 * jointRosy;
     tb *= 1.0 - 0.026 * jointRosy;
 
-    // 4. Anatomical AO in interdigital webs & central palmar hollow
-    const hollowAO = palmMask * 0.056 * Math.exp(-0.5 * (((uH + 0.04) / 0.36) ** 2 + ((vH - 0.44) / 0.27) ** 2));
+    // 4. Anatomical AO in interdigital webs & slight central palmar hollow
+    const hollowAO = palmMask * 0.032 * Math.exp(-0.5 * (((uH + 0.04) / 0.36) ** 2 + ((vH - 0.44) / 0.27) ** 2));
     const webAO = webFactor * 0.105;
     const ao = hollowAO + webAO;
     tr *= 1.0 - 0.78 * ao;
@@ -1089,7 +1092,7 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
     // -----------------------------------------------------------------------
     // VELVETY SATIN HAND SKIN PARAMETERS (NATURAL DIELECTRIC SHEEN ON DARK & FAIR SKIN)
     // -----------------------------------------------------------------------
-    const handRough = clamp(mix(0.640, 0.590, palmMask) + 0.035 * ageT - 0.015 * tipFactor, 0.48, 0.82);
+    const handRough = clamp(mix(0.640, 0.585, palmMask) + 0.035 * ageT - 0.015 * tipFactor, 0.48, 0.80);
     const thinEdge = clamp(
       0.58 * webFactor
       + 0.48 * tipFactor
@@ -1097,7 +1100,7 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
       0,
       1,
     );
-    const handTrans = clamp(0.10 + 0.22 * thinEdge, 0.09, 0.34);
+    const handTrans = clamp(0.10 + 0.24 * thinEdge, 0.09, 0.38);
     const handOil = clamp(mix(0.028, 0.034, palmMask) * (1 - 0.10 * ageT), 0.024, 0.045);
     const handMicro = 0.0;
 
@@ -1106,7 +1109,7 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
       mix(sp.getX(i), handRough, handMask),
       mix(sp.getY(i), handTrans, handMask),
       mix(sp.getZ(i), handOil, handMask),
-      mix(sp.getW(i), handMicro, handMask),
+      handMask >= 0.88 ? 0.0 : mix(sp.getW(i), handMicro, handMask),
     );
   }
 
@@ -1135,7 +1138,9 @@ export function paintHands(people, trunkPart, geometry, params, skinColor, handD
  *   - Delicate C-infinity subcutaneous dorsal venous arch & soft periungual cuticle occlusion
  */
 export const HAND_SKIN_GLSL = /* glsl */`
-// Fine organic dermal crease profile: crisp narrow core + gentle shallow trough (zero canyon!)
+float hbHandCreaseLip;
+
+// Fine organic dermal crease profile: crisp narrow core + gentle shallow trough.
 float hbOrganicCrease( float d, float halfW, float fw ) {
   float w = max( halfW, fw * 1.30 );
   float core = exp( -pow( d / w, 1.85 ) );
@@ -1144,7 +1149,31 @@ float hbOrganicCrease( float d, float halfW, float fw ) {
   return ( core + broad ) * aa;
 }
 
-// Silky fine dorsal & lateral hand Langer's-line polygonal micro-skin (~0.37 mm pitch, gentle relief)
+// Physical crease fold returning vec2: x = sulcus V-trough depth, y = flanking compression pillow lip.
+vec2 hbCreaseFold( float d, float halfW, float fw ) {
+  float w = max( halfW, fw * 1.25 );
+  float core = exp( -pow( d / w, 1.78 ) );
+  float broad = 0.26 * exp( -pow( d / ( w * 1.92 ), 2.0 ) );
+  float lip = 0.26 * exp( -pow( ( d - w * 2.15 ) / ( w * 1.15 ), 2.0 ) );
+  float aa = smoothstep( halfW * 6.2, halfW * 1.02, fw );
+  return vec2( ( core + broad ) * aa, lip * aa );
+}
+
+// Domain-warped directional finite-length linear dermal striae lattice.
+float hbLinearStriae( vec2 p, vec2 dir, float pitch, float segPitch, float seed, float fw, float sharpness ) {
+  vec2 d = normalize( dir );
+  vec2 t = vec2( -d.y, d.x );
+  float u = dot( p, d );
+  float v = dot( p, t );
+  float warp = ( cgNoise( vec3( u * 3.8 + seed, v * 3.8, seed * 0.7 ) ) - 0.5 ) * 0.55;
+  float wave = 1.0 - abs( sin( ( u * pitch + warp ) * 3.14159 ) );
+  float line = pow( max( 0.0, wave ), sharpness );
+  float segEnv = smoothstep( 0.24, 0.74, cgNoise( vec3( u * pitch * 0.22 + 3.1, v * segPitch + seed * 1.3, 1.9 ) ) );
+  float aa = smoothstep( 0.048, 0.005, fw * pitch );
+  return line * segEnv * aa;
+}
+
+// Silky fine dorsal & lateral hand Langer's-line polygonal micro-skin [~0.37 mm pitch, gentle relief].
 float hbVelvetDorsalSkin( vec3 restP ) {
   vec3 w = vec3(
     cgNoise( restP * 780.0 + 1.7 ) - 0.5,
@@ -1163,12 +1192,13 @@ float hbVelvetDorsalSkin( vec3 restP ) {
   return ( cell - 0.50 ) * 0.70 + grain * 0.30;
 }
 
-// Compute complete hand micro-anatomy: returns vec4( heightMeters, creaseDarken, veinMask, roughBoost )
+// Compute complete hand micro-anatomy: returns vec4 [heightMeters, creaseDarken, veinMask, roughBoost].
 vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float viewDist ) {
-  // Hoist ALL screen-space derivatives into uniform control flow (zero 2x2 quad seam artifacts!)
+  // Hoist ALL screen-space derivatives into uniform control flow before any branch or return.
   float fwUV = length( fwidth( handC.xy ) );
   float fwVF = fwidth( fingerC.x );
   float pixMm = length( fwidth( restP ) ) * 1000.0;
+  hbHandCreaseLip = 0.0;
 
   float hMask = handC.w;
   if ( hMask < 0.005 ) return vec4( 0.0 );
@@ -1180,163 +1210,195 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
   float dorsal = handC.z; // -1 palm .. +1 dorsal
   float palmW = smoothstep( 0.18, -0.22, dorsal );
   float dorsalW = smoothstep( -0.10, 0.28, dorsal );
-  float borderW = exp( -pow( dorsal / 0.36, 2.0 ) ); // smooth radial/ulnar side transition belt
+  float borderW = exp( -pow( dorsal / 0.36, 2.0 ) );
   float vF = fingerC.x; // skin-anchored: <0 palm, 0 MCP, 1 PIP, 2 DIP, 3 tip
-  float uF = fingerC.y; // unsigned [0..1.2] radial distance from finger centerline (never zero-crosses in webs!)
-  float fMask = fingerC.z; // smooth [0..1] finger mask
+  float uF = fingerC.y; // unsigned [0..1.2] radial distance from finger centerline
+  float fMask = fingerC.z;
   float nailZone = fingerC.w;
 
-  // Multi-scale organic dermal domain warp so every crease looks biological, never CAD-drawn
+  // Multi-scale organic dermal domain warp so every crease looks biological, never CAD-drawn.
   float nA = cgNoise( restP * 48.0 + 2.1 ) - 0.5;
   float nB = cgNoise( restP * 48.0 + 17.4 ) - 0.5;
   float nC = cgNoise( restP * 92.0 + 8.3 ) - 0.5;
   float nFine = cgNoise( restP * 175.0 + 5.7 ) - 0.5;
-  vec2 uvW = uv + vec2( nA, nB ) * 0.046 + vec2( nC, -nC ) * 0.018 + vec2( nFine, -nFine ) * 0.010;
+  vec2 uvW = uv + vec2( nA, nB ) * 0.042 + vec2( nC, -nC ) * 0.017 + vec2( nFine, -nFine ) * 0.009;
 
   float heightM = 0.0;
   float creaseDark = 0.0;
+  float creaseLip = 0.0;
   float veinMask = 0.0;
   float roughAdd = 0.0;
 
   // -------------------------------------------------------------------------
-  // 1. SKIN-ANCHORED PALMAR FLEXION CREASES, FINE BRANCHING WEB & WRIST RASCETTES (Image 2)
+  // 1. TIER 1 & TIER 3: FULL-SPAN PALMAR CREASES + CROSS-HATCHED LINEAR LATTICE
   // -------------------------------------------------------------------------
-  float inPalm = palmW * smoothstep( -0.08, 0.08, uv.y ) * ( 1.0 - smoothstep( 0.90, 1.03, uv.y ) ) * ( 1.0 - smoothstep( 0.25, 0.85, fMask ) );
+  float inPalm = palmW * smoothstep( -0.04, 0.045, uv.y ) * ( 1.0 - smoothstep( 0.90, 1.03, uv.y ) ) * ( 1.0 - smoothstep( 0.25, 0.85, fMask ) );
   if ( inPalm > 0.001 && nearMid > 0.005 ) {
-    // A. Thenar crease ("Life line"): fine, gracefully curved around thenar pad & fading cleanly before wrist
-    vec2 lifeDelta = ( uvW - vec2( 0.98, 0.06 ) ) * vec2( 1.04, 0.95 );
-    float dLife = abs( length( lifeDelta ) - 0.76 );
-    float lifeEnv = smoothstep( 0.11, 0.28, uv.y ) * ( 1.0 - smoothstep( 0.62, 0.76, uv.y ) )
-      * smoothstep( 0.06, 0.28, uv.x );
-    float pLife = hbOrganicCrease( dLife, 0.0108, fwUV ) * lifeEnv * 0.76;
-    // Delicate diverging medial branch toward central palmar hollow (never a parallel double-track scar!)
-    float uLifeFork = 0.28 - 0.55 * ( uvW.y - 0.20 ) + 0.04 * sin( uvW.y * 8.0 );
-    float pLifeFork = hbOrganicCrease( abs( uvW.x - uLifeFork ), 0.0085, fwUV )
-      * smoothstep( 0.18, 0.30, uv.y ) * ( 1.0 - smoothstep( 0.44, 0.56, uv.y ) ) * 0.32;
+    // A. Full-span Thenar crease sweeping from radial thumb-index margin down to central carpal base.
+    vec2 lifeDelta = ( uvW - vec2( 0.94, 0.04 ) ) / vec2( 0.84, 0.70 );
+    float lifeRad = length( lifeDelta );
+    float dLife = abs( lifeRad - 1.0 ) * 0.72;
+    float lifeEnv = smoothstep( 0.01, 0.09, uv.y ) * ( 1.0 - smoothstep( 0.68, 0.80, uv.y ) )
+      * smoothstep( 0.02, 0.16, uv.x );
+    vec2 fLife = hbCreaseFold( dLife, 0.0115, fwUV ) * lifeEnv * 0.96;
+    // Feathered secondary medial & carpal branches diverging organically around the thenar ball.
+    float uLifeFork = 0.30 - 0.56 * ( uvW.y - 0.16 ) + 0.035 * sin( uvW.y * 8.5 );
+    vec2 fLifeFork = hbCreaseFold( abs( uvW.x - uLifeFork ), 0.0085, fwUV )
+      * smoothstep( 0.10, 0.24, uv.y ) * ( 1.0 - smoothstep( 0.44, 0.58, uv.y ) ) * 0.42;
+    vec2 fLifeCarpal = hbCreaseFold( abs( ( lifeRad - 0.90 ) * 0.68 ), 0.0080, fwUV )
+      * smoothstep( 0.04, 0.12, uv.y ) * ( 1.0 - smoothstep( 0.34, 0.48, uv.y ) ) * smoothstep( 0.08, 0.22, uv.x ) * 0.38;
 
-    // B. Proximal transverse crease ("Head line") + delicate distal fork toward ulnar hollow
-    float vHeadCurve = 0.53 + 0.19 * uvW.x - 0.04 * uvW.x * uvW.x;
-    float dHead = abs( uvW.y - vHeadCurve ) * inversesqrt( 1.0 + ( 0.19 - 0.08 * uvW.x ) * ( 0.19 - 0.08 * uvW.x ) );
-    float headEnv = smoothstep( -0.74, -0.42, uv.x ) * ( 1.0 - smoothstep( 0.70, 0.88, uv.x ) );
-    float pHead = hbOrganicCrease( dHead, 0.0108, fwUV ) * headEnv * 0.78;
-    float vHeadFork = 0.48 + 0.11 * uvW.x - 0.05 * uvW.x * uvW.x;
-    float dHeadFork = abs( uvW.y - vHeadFork );
-    float pHeadFork = hbOrganicCrease( dHeadFork, 0.0085, fwUV ) * smoothstep( -0.76, -0.48, uv.x ) * ( 1.0 - smoothstep( -0.14, 0.06, uv.x ) ) * 0.36;
+    // B. Proximal transverse crease converging near the radial thenar origin and sweeping to hypothenar.
+    float vHeadCurve = 0.55 + 0.19 * uvW.x - 0.035 * uvW.x * uvW.x;
+    float headSlope = 0.19 - 0.07 * uvW.x;
+    float dHead = abs( uvW.y - vHeadCurve ) * inversesqrt( 1.0 + headSlope * headSlope );
+    float headEnv = smoothstep( -0.78, -0.45, uv.x ) * ( 1.0 - smoothstep( 0.76, 0.92, uv.x ) );
+    vec2 fHead = hbCreaseFold( dHead, 0.0112, fwUV ) * headEnv * 0.94;
+    float vHeadFork = 0.48 + 0.11 * uvW.x - 0.045 * uvW.x * uvW.x;
+    vec2 fHeadFork = hbCreaseFold( abs( uvW.y - vHeadFork ), 0.0082, fwUV )
+      * smoothstep( -0.76, -0.48, uv.x ) * ( 1.0 - smoothstep( -0.14, 0.08, uv.x ) ) * 0.40;
 
-    // C. Distal transverse crease ("Heart line") + delicate upper branch toward index-middle web
-    float vHeartCurve = 0.75 + 0.15 * uvW.x + 0.03 * uvW.x * uvW.x;
-    float dHeart = abs( uvW.y - vHeartCurve ) * inversesqrt( 1.0 + ( 0.15 + 0.06 * uvW.x ) * ( 0.15 + 0.06 * uvW.x ) );
-    float heartEnv = smoothstep( -0.98, -0.74, uv.x ) * ( 1.0 - smoothstep( 0.36, 0.56, uv.x ) );
-    float pHeart = hbOrganicCrease( dHeart, 0.0110, fwUV ) * heartEnv * 0.80;
-    float vHeartBranch = 0.78 + 0.24 * uvW.x;
-    float pHeartBranch = hbOrganicCrease( abs( uvW.y - vHeartBranch ), 0.0085, fwUV ) * smoothstep( -0.10, 0.10, uv.x ) * ( 1.0 - smoothstep( 0.42, 0.60, uv.x ) ) * 0.35;
+    // C. Distal transverse crease from ulnar border under 5th MCP up toward index-middle web.
+    float vHeartCurve = 0.76 + 0.165 * uvW.x + 0.025 * uvW.x * uvW.x;
+    float heartSlope = 0.165 + 0.05 * uvW.x;
+    float dHeart = abs( uvW.y - vHeartCurve ) * inversesqrt( 1.0 + heartSlope * heartSlope );
+    float heartEnv = smoothstep( -1.04, -0.78, uv.x ) * ( 1.0 - smoothstep( 0.36, 0.56, uv.x ) );
+    vec2 fHeart = hbCreaseFold( dHeart, 0.0118, fwUV ) * heartEnv * 0.96;
+    float vHeartBranch = 0.79 + 0.24 * uvW.x;
+    vec2 fHeartBranch = hbCreaseFold( abs( uvW.y - vHeartBranch ), 0.0082, fwUV )
+      * smoothstep( -0.14, 0.06, uv.x ) * ( 1.0 - smoothstep( 0.42, 0.60, uv.x ) ) * 0.42;
 
-    // D. Soft organically broken fate line + oblique sun/Apollo & radiating thenar/hypothenar minor lines
-    float fateBreak = 0.55 + 0.45 * cgNoise( restP * 75.0 + 2.9 );
-    float uFateCurve = -0.02 + 0.12 * sin( ( uvW.y - 0.24 ) * 5.2 );
-    float pFate = hbOrganicCrease( abs( uvW.x - uFateCurve ), 0.0095, fwUV ) * smoothstep( 0.24, 0.40, uv.y ) * ( 1.0 - smoothstep( 0.60, 0.76, uv.y ) ) * 0.22 * fateBreak;
-    float uApollo = -0.34 + 0.14 * ( uvW.y - 0.46 );
-    float pApollo = hbOrganicCrease( abs( uvW.x - uApollo ), 0.0090, fwUV ) * smoothstep( 0.44, 0.58, uv.y ) * ( 1.0 - smoothstep( 0.74, 0.86, uv.y ) ) * 0.26;
-    // Organic non-periodic anisotropically-warped fine creases across thenar & hypothenar pads (Image 2!)
-    float thMask = smoothstep( 0.30, 0.58, uv.x ) * smoothstep( 0.10, 0.28, uv.y ) * ( 1.0 - smoothstep( 0.58, 0.78, uv.y ) );
-    vec3 thCoord = vec3( ( uvW.y * 1.15 - uvW.x * 0.65 ) * 16.0, ( uvW.x * 1.1 + uvW.y * 0.5 ) * 4.5, restP.z * 90.0 );
-    float thR = 1.0 - abs( cgFbm( thCoord + 4.3 ) * 2.0 - 1.0 );
-    float thLines = pow( thR, 4.4 ) * thMask * smoothstep( 0.028, 0.004, fwUV ) * 0.40;
-    float hypMask = smoothstep( -0.35, -0.62, uv.x ) * smoothstep( 0.12, 0.28, uv.y ) * ( 1.0 - smoothstep( 0.72, 0.86, uv.y ) );
-    vec3 hypCoord = vec3( ( uvW.y * 1.20 + uvW.x * 0.50 ) * 15.0, ( uvW.x * 1.0 - uvW.y * 0.4 ) * 4.2, restP.z * 90.0 );
-    float hypR = 1.0 - abs( cgFbm( hypCoord + 11.7 ) * 2.0 - 1.0 );
-    float hypLines = pow( hypR, 4.4 ) * hypMask * smoothstep( 0.028, 0.004, fwUV ) * 0.36;
+    // D. Broken median longitudinal Fate crease intersecting both transverse creases + Apollo/hypothenar lines.
+    float fateBreak = 0.60 + 0.40 * cgNoise( restP * 72.0 + 2.9 );
+    float uFateCurve = -0.02 + 0.10 * sin( ( uvW.y - 0.18 ) * 4.8 );
+    vec2 fFate = hbCreaseFold( abs( uvW.x - uFateCurve ), 0.0096, fwUV )
+      * smoothstep( 0.06, 0.20, uv.y ) * ( 1.0 - smoothstep( 0.72, 0.85, uv.y ) ) * 0.48 * fateBreak;
+    float uApollo = -0.34 + 0.16 * ( uvW.y - 0.42 );
+    vec2 fApollo = hbCreaseFold( abs( uvW.x - uApollo ), 0.0086, fwUV )
+      * smoothstep( 0.36, 0.50, uv.y ) * ( 1.0 - smoothstep( 0.74, 0.86, uv.y ) ) * 0.34;
+    float uMerc = -0.58 + 0.24 * ( uvW.y - 0.18 );
+    vec2 fMerc = hbCreaseFold( abs( uvW.x - uMerc ), 0.0080, fwUV )
+      * smoothstep( 0.16, 0.30, uv.y ) * ( 1.0 - smoothstep( 0.52, 0.64, uv.y ) ) * 0.30;
 
-    // E. Rich multi-scale branching secondary palmar crease web across the ENTIRE palm (kills waxy look!)
-    vec3 pW = restP + vec3( nA, nB, nC ) * 0.0014;
-    float r1 = 1.0 - abs( cgFbm( pW * 78.0 + 3.7 ) * 2.0 - 1.0 );
-    float r2 = 1.0 - abs( cgFbm( pW * 145.0 + 13.1 ) * 2.0 - 1.0 );
-    float r3 = 1.0 - abs( cgFbm( vec3( pW.x * 215.0 + 7.2, pW.y * 185.0, pW.z * 205.0 ) ) * 2.0 - 1.0 );
-    float fineAA = smoothstep( 0.032, 0.004, fwUV );
-    float fineMicroAA = smoothstep( 0.018, 0.003, fwUV );
-    float secLine = (
-      pow( r1, 4.0 ) * 0.62
-      + pow( r2, 4.6 ) * 0.50
-      + pow( r3, 5.2 ) * 0.36 * fineMicroAA
-    ) * fineAA * 0.80 + thLines + hypLines;
+    // E. Tier 3: Cross-hatched finite-length linear dermal striae replacing wormy isotropic noise.
+    float thMask = smoothstep( 0.22, 0.52, uv.x ) * smoothstep( 0.04, 0.20, uv.y ) * ( 1.0 - smoothstep( 0.62, 0.80, uv.y ) );
+    float thCross1 = hbLinearStriae( uvW, vec2( 0.82, 0.57 ), 13.5, 4.2, 2.3, fwUV, 3.8 );
+    float thCross2 = hbLinearStriae( uvW, vec2( -0.46, 0.89 ), 11.0, 3.6, 7.1, fwUV, 4.2 );
+    float thHatch = ( thCross1 * 0.68 + thCross2 * 0.52 ) * thMask;
 
-    float major = clamp( pLife + pLifeFork + pHead + pHeadFork + pHeart + pHeartBranch + pFate + pApollo, 0.0, 1.12 );
-    heightM -= ( major * 0.000165 + secLine * 0.000140 ) * inPalm * nearMid;
-    creaseDark += ( major * 0.130 + secLine * 0.118 ) * inPalm * nearMid;
-    roughAdd += ( major * 0.085 + secLine * 0.068 ) * inPalm * nearMid;
-  }
+    // Three-family central & hypothenar criss-cross web [22 deg, 68 deg, 122 deg].
+    float hypMask = smoothstep( -0.26, -0.56, uv.x ) * smoothstep( 0.04, 0.20, uv.y ) * ( 1.0 - smoothstep( 0.70, 0.84, uv.y ) );
+    float web22 = hbLinearStriae( uvW, vec2( 0.927, 0.375 ), 12.5, 3.8, 11.4, fwUV, 4.2 );
+    float web68 = hbLinearStriae( uvW, vec2( 0.375, 0.927 ), 15.0, 4.4, 17.9, fwUV, 4.4 );
+    float web122 = hbLinearStriae( uvW, vec2( -0.530, 0.848 ), 18.5, 5.1, 23.2, fwUV, 4.8 );
+    float palmWeb = ( web22 * 0.52 + web68 * 0.46 + web122 * 0.36 ) * ( 0.55 + 0.55 * hypMask );
 
-  // Ventral wrist flexion creases (rascettes) + subtle cool volar wrist veins (Image 2!)
-  float inWrist = palmW * smoothstep( -0.26, -0.14, uv.y ) * ( 1.0 - smoothstep( 0.05, 0.14, uv.y ) )
-    * ( 1.0 - smoothstep( 0.62, 0.94, abs( uv.x - 0.08 ) ) );
-  if ( inWrist > 0.001 && nearMid > 0.005 ) {
-    float wCurve = -0.022 * ( uvW.x - 0.10 ) * ( uvW.x - 0.10 );
-    float r1 = hbOrganicCrease( abs( uvW.y - ( -0.015 + wCurve ) ), 0.011, fwUV );
-    float r2 = hbOrganicCrease( abs( uvW.y - ( -0.085 + wCurve ) ), 0.011, fwUV ) * 0.76;
-    float r3 = hbOrganicCrease( abs( uvW.y - ( -0.155 + wCurve ) ), 0.011, fwUV ) * 0.46;
-    float wCrease = ( r1 + r2 + r3 ) * inWrist * nearMid;
-    heightM -= wCrease * 0.00024;
-    creaseDark += wCrease * 0.145;
-    roughAdd += wCrease * 0.075;
+    // Distal sub-MCP longitudinal stress lines descending from the finger bases.
+    float subMcpMask = smoothstep( 0.64, 0.80, uv.y ) * ( 1.0 - smoothstep( 0.90, 0.99, uv.y ) ) * ( 1.0 - smoothstep( 0.86, 1.08, abs( uv.x ) ) );
+    float subMcpLines = hbLinearStriae( uvW, vec2( 0.98, 0.18 ), 19.0, 5.5, 31.7, fwUV, 4.6 ) * subMcpMask * 0.48;
 
-    // Delicate bluish-violet superficial volar wrist veins
-    float wVeinEnv = smoothstep( -0.25, -0.15, uv.y ) * ( 1.0 - smoothstep( -0.02, 0.08, uv.y ) );
-    float wv1 = exp( -pow( ( uvW.x - ( 0.16 + 0.06 * sin( uvW.y * 8.0 ) ) ) / 0.072, 2.0 ) );
-    float wv2 = exp( -pow( ( uvW.x - ( -0.18 - 0.05 * cos( uvW.y * 7.0 ) ) ) / 0.078, 2.0 ) ) * 0.80;
-    veinMask = max( veinMask, max( wv1, wv2 ) * wVeinEnv * inWrist * 0.58 );
+    float secLine = clamp( thHatch * 0.85 + palmWeb * 0.82 + subMcpLines * 1.38, 0.0, 1.35 );
+
+    vec2 majFold = fLife + fLifeFork + fLifeCarpal + fHead + fHeadFork + fHeart + fHeartBranch + fFate + fApollo + fMerc;
+    float major = clamp( majFold.x, 0.0, 1.35 );
+    float lip = clamp( majFold.y + secLine * 0.16, 0.0, 0.95 );
+    heightM -= ( major * 0.00034 + secLine * 0.000160 ) * inPalm * nearMid;
+    heightM += lip * 0.000125 * inPalm * nearMid;
+    creaseDark += ( major * 0.34 + secLine * 0.195 ) * inPalm * nearMid;
+    creaseLip += lip * inPalm * nearMid;
+    roughAdd += ( major * 0.115 + secLine * 0.072 - lip * 0.036 ) * inPalm * nearMid;
   }
 
   // -------------------------------------------------------------------------
-  // 2. ORGANIC WAVY VOLAR DIGITAL CREASES (NO THUMB COLLAR, ZERO WEB SLITS!)
+  // 2. TIER 2: FULL-WIDTH WRIST FLEXION CREASES [RASCETA] & VOLAR WRIST VEINS
+  // -------------------------------------------------------------------------
+  float inWrist = palmW * smoothstep( -0.28, -0.16, uv.y ) * ( 1.0 - smoothstep( 0.05, 0.14, uv.y ) )
+    * ( 1.0 - smoothstep( 0.76, 1.04, abs( uv.x - 0.05 ) ) );
+  if ( inWrist > 0.001 && nearMid > 0.005 ) {
+    float wCurve = -0.022 * ( uvW.x - 0.08 ) * ( uvW.x - 0.08 );
+    vec2 wr1 = hbCreaseFold( abs( uvW.y - ( -0.012 + wCurve ) ), 0.012, fwUV ) * 1.05;
+    vec2 wr2 = hbCreaseFold( abs( uvW.y - ( -0.078 + wCurve ) ), 0.012, fwUV ) * 0.90;
+    vec2 wr3 = hbCreaseFold( abs( uvW.y - ( -0.146 + wCurve ) ), 0.011, fwUV ) * 0.62;
+    // Oblique radial/ulnar wrist fan lines at lateral ends of the bracelet creases.
+    float latW = smoothstep( 0.36, 0.68, abs( uv.x - 0.05 ) );
+    float wrFan = hbLinearStriae( uvW, vec2( 0.45 * sign( uv.x + 1e-4 ), 0.89 ), 16.0, 4.0, 41.3, fwUV, 4.2 ) * latW * 0.45;
+    // Plump transverse inter-crease skin pillow between distal r1 and middle r2 creases.
+    float wristPillow = exp( -pow( ( uvW.y - ( -0.045 + wCurve ) ) / 0.024, 2.0 ) ) * ( 1.0 - smoothstep( 0.70, 0.98, abs( uv.x - 0.05 ) ) );
+    vec2 wrTot = wr1 + wr2 + wr3;
+    float wCrease = ( wrTot.x + wrFan ) * inWrist * nearMid;
+    float wLip = ( wrTot.y + wristPillow * 0.65 ) * inWrist * nearMid;
+    heightM -= wCrease * 0.00038;
+    heightM += ( wrTot.y * 0.000120 + wristPillow * 0.000105 ) * inWrist * nearMid;
+    creaseDark += wCrease * 0.36;
+    creaseLip += wLip * 0.90;
+    roughAdd += ( wCrease * 0.105 - wristPillow * 0.030 ) * inWrist * nearMid;
+
+    // Subtle bluish-teal superficial volar flexor veins visible through thin distal forearm skin.
+    float wVeinEnv = smoothstep( -0.30, -0.16, uv.y ) * ( 1.0 - smoothstep( -0.01, 0.07, uv.y ) );
+    float wv1 = exp( -pow( ( uvW.x - ( 0.16 + 0.06 * sin( uvW.y * 8.0 ) ) ) / 0.072, 2.0 ) );
+    float wv2 = exp( -pow( ( uvW.x - ( -0.18 - 0.05 * cos( uvW.y * 7.0 ) ) ) / 0.078, 2.0 ) ) * 0.84;
+    float wv3 = exp( -pow( ( uvW.x - ( 0.01 + 0.04 * sin( uvW.y * 9.5 + 1.2 ) ) ) / 0.058, 2.0 ) ) * 0.65;
+    veinMask = max( veinMask, max( max( wv1, wv2 ), wv3 ) * wVeinEnv * inWrist * 0.68 );
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. TIER 4: VOLAR DIGITAL CREASES, INTER-CREASE BAND & VOLAR THUMB CREASES
   // -------------------------------------------------------------------------
   float inVolarFinger = smoothstep( 0.28, -0.18, dorsal ) * smoothstep( 0.18, 0.78, fMask ) * smoothstep( 0.06, 0.18, vF );
   if ( inVolarFinger > 0.001 && nearMid > 0.005 ) {
-    // Smoothly isolate entire thumb (uv.x>0.95 & uv.y<0.94) so neither MCP nor IP gets a hard wrap ring!
     float isThumb = smoothstep( 0.62, 0.98, uv.x ) * ( 1.0 - smoothstep( 0.76, 0.96, uv.y ) );
-    float waveMain = nA * 0.042 + nC * 0.025 + nFine * 0.022;
-    float waveAlt = nB * 0.038 - nC * 0.022 + nFine * 0.018;
+    float waveMain = nA * 0.040 + nC * 0.022 + nFine * 0.018;
+    float waveAlt = nB * 0.036 - nC * 0.020 + nFine * 0.016;
     float bowV = 0.028 * ( uF * uF );
     float vFW = vF + waveMain + bowV;
     float vFW2 = vF + waveAlt + bowV * 0.80;
-    float orgMod = 0.76 + 0.38 * cgNoise( restP * 115.0 + 6.4 );
+    float orgMod = 0.78 + 0.34 * cgNoise( restP * 115.0 + 6.4 );
 
-    // Strict radial safety keeps interdigital webs 100% clean (uF is unsigned >= 1.15 across all webs!)
+    // Strict radial safety keeps interdigital webs clean because uF >= 1.15 across all webs.
     float baseSafe = smoothstep( 0.58, 0.94, fMask ) * ( 1.0 - smoothstep( 0.44, 0.76, uF ) ) * ( 1.0 - isThumb );
     float jointSafe = 1.0 - smoothstep( 0.66, 0.96, uF );
-    // Finger palmar-digital crease (0.24, gently arched & organic)
-    float cBase = hbOrganicCrease( abs( vFW - 0.245 ), 0.022, fwVF ) * 0.66 * baseSafe * orgMod;
-    float cBaseSub = hbOrganicCrease( abs( vFW2 - 0.305 ), 0.017, fwVF ) * 0.26 * baseSafe;
-    // Finger PIP organic double crease (subtle non-parallel divergence/convergence + flanking feather)
-    float pipSplit = 0.052 + 0.016 * nA;
-    float cPip1 = hbOrganicCrease( abs( vFW - ( 1.0 - pipSplit ) ), 0.021, fwVF ) * 0.82 * jointSafe * ( 1.0 - isThumb ) * orgMod;
-    float cPip2 = hbOrganicCrease( abs( vFW2 - ( 1.0 + pipSplit ) ), 0.020, fwVF ) * 0.72 * jointSafe * ( 1.0 - isThumb );
-    float cPipSub = hbOrganicCrease( abs( vFW - 1.005 ), 0.015, fwVF ) * 0.22 * jointSafe * ( 1.0 - isThumb );
-    // Thumb MCP: whisper-soft oblique inner-palmar crease (never wrapping like a doll collar!)
-    float thumbOblique = 1.02 + 0.06 * nA + 0.035 * uF;
-    float thumbSoft = isThumb * smoothstep( -0.25, -0.65, dorsal ) * ( 1.0 - smoothstep( 0.36, 0.68, uF ) );
-    float cThumbMcp = hbOrganicCrease( abs( vFW - thumbOblique ), 0.032, fwVF ) * 0.24 * thumbSoft;
-    // Finger DIP & softened Thumb IP organic crease (tapers clear of thumb silhouette!)
-    float dipSafe = mix( jointSafe, smoothstep( -0.15, -0.58, dorsal ) * ( 1.0 - smoothstep( 0.42, 0.74, uF ) ) * 0.62, isThumb );
-    float cDip1 = hbOrganicCrease( abs( vFW - 1.985 ), 0.022, fwVF ) * 0.80 * dipSafe * orgMod;
-    float cDip2 = hbOrganicCrease( abs( vFW2 - 2.058 ), 0.017, fwVF ) * 0.30 * dipSafe;
 
-    // Subtle fine volar finger-pad secondary micro-lines (matches Image 2's fine pad texture!)
-    float fPadR = 1.0 - abs( cgFbm( restP * 195.0 + 9.2 ) * 2.0 - 1.0 );
-    float fPadLines = pow( fPadR, 5.0 ) * smoothstep( 0.06, 0.012, fwVF ) * 0.30 * ( 1.0 - smoothstep( 0.76, 1.0, uF ) );
+    // Paired basal palmar-digital creases.
+    vec2 fBase1 = hbCreaseFold( abs( vFW - 0.225 ), 0.022, fwVF ) * 0.80 * baseSafe * orgMod;
+    vec2 fBase2 = hbCreaseFold( abs( vFW2 - 0.295 ), 0.018, fwVF ) * 0.48 * baseSafe;
 
-    float vDigit = clamp( cBase + cBaseSub + cPip1 + cPip2 + cPipSub + cThumbMcp + cDip1 + cDip2 + fPadLines, 0.0, 1.18 ) * inVolarFinger * nearMid;
-    heightM -= vDigit * 0.00021;
-    creaseDark += vDigit * 0.148;
-    roughAdd += vDigit * 0.080;
+    // Paired finger PIP creases + subtle warm taupe-brown inter-crease skin band.
+    float pipSplit = 0.056 + 0.014 * nA;
+    vec2 fPip1 = hbCreaseFold( abs( vFW - ( 1.0 - pipSplit ) ), 0.022, fwVF ) * 0.96 * jointSafe * ( 1.0 - isThumb ) * orgMod;
+    vec2 fPip2 = hbCreaseFold( abs( vFW2 - ( 1.0 + pipSplit ) ), 0.021, fwVF ) * 0.86 * jointSafe * ( 1.0 - isThumb );
+    float pipBand = exp( -pow( ( vFW - 1.0 ) / 0.068, 2.0 ) ) * 0.36 * jointSafe * ( 1.0 - isThumb );
+
+    // Clear paired oblique volar thumb MCP & IP creases strictly gated to volar thumb surface.
+    float volarThumbGate = isThumb * smoothstep( 0.02, -0.44, dorsal ) * ( 1.0 - smoothstep( 0.40, 0.74, uF ) );
+    float thumbMcpCurve = 1.01 + 0.05 * nA + 0.032 * uF;
+    vec2 fThMcp1 = hbCreaseFold( abs( vFW - thumbMcpCurve ), 0.026, fwVF ) * 0.72 * volarThumbGate;
+    vec2 fThMcp2 = hbCreaseFold( abs( vFW2 - ( thumbMcpCurve + 0.072 ) ), 0.022, fwVF ) * 0.46 * volarThumbGate;
+
+    float dipSafe = mix( jointSafe, volarThumbGate * 0.92, isThumb );
+    vec2 fDip1 = hbCreaseFold( abs( vFW - 1.985 ), 0.022, fwVF ) * 0.92 * dipSafe * orgMod;
+    vec2 fDip2 = hbCreaseFold( abs( vFW2 - 2.052 ), 0.018, fwVF ) * 0.48 * dipSafe;
+    float thIpBand = exp( -pow( ( vFW - 2.018 ) / 0.056, 2.0 ) ) * 0.24 * volarThumbGate;
+
+    // Fine longitudinal phalangeal striae across middle & proximal finger pads.
+    float fPadLines = hbLinearStriae( vec2( uF, vF ), vec2( 0.97, 0.24 ), 11.5, 4.2, 53.1, fwVF, 4.5 )
+      * 0.26 * ( 1.0 - smoothstep( 0.68, 0.95, uF ) ) * ( 1.0 - smoothstep( 2.08, 2.38, vF ) );
+
+    vec2 digFold = fBase1 + fBase2 + fPip1 + fPip2 + fThMcp1 + fThMcp2 + fDip1 + fDip2;
+    float vDigit = clamp( digFold.x + fPadLines, 0.0, 1.28 ) * inVolarFinger * nearMid;
+    float vLip = clamp( digFold.y, 0.0, 0.85 ) * inVolarFinger * nearMid;
+    heightM -= vDigit * 0.00034;
+    heightM += vLip * 0.000115;
+    creaseDark += ( vDigit * 0.36 + ( pipBand + thIpBand ) * inVolarFinger * nearMid * 0.25 );
+    creaseLip += vLip;
+    roughAdd += vDigit * 0.105 - vLip * 0.034;
   }
 
   // -------------------------------------------------------------------------
-  // 3. RADIAL & ULNAR BORDER WRAPPING CREASES (Reference Image 3!)
+  // 4. RADIAL & ULNAR BORDER WRAPPING CREASES
   // -------------------------------------------------------------------------
   if ( borderW > 0.02 && nearMid > 0.005 ) {
     float sideEdge = smoothstep( 0.40, 0.76, abs( uv.x ) ) * smoothstep( -0.14, 0.06, uv.y ) * ( 1.0 - smoothstep( 1.05, 1.24, uv.y ) );
     float bAA = smoothstep( 0.036, 0.004, fwUV );
-    // Crisp organically-broken fine transverse wrapping skin creases along radial & ulnar margins
     float bWarp = cgFbm( restP * 58.0 + 3.2 ) * 3.8 + nA * 1.4;
     float bEnv1 = smoothstep( 0.28, 0.72, cgNoise( restP * 52.0 + 7.1 ) );
     float bEnv2 = smoothstep( 0.30, 0.74, cgNoise( restP * 78.0 + 19.3 ) );
@@ -1345,7 +1407,6 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
     float bCr1 = pow( max( 0.0, 1.0 - abs( sin( bPhase1 * 3.14159 ) ) ), 4.2 ) * bEnv1 * 0.85;
     float bCr2 = pow( max( 0.0, 1.0 - abs( sin( bPhase2 * 3.14159 ) ) ), 4.8 ) * bEnv2 * 0.55;
     float sidePalmCrease = ( bCr1 + bCr2 ) * sideEdge * borderW * bAA * nearMid;
-    // Lateral PIP, DIP & phalangeal fine wrapping creases along radial/ulnar sides of fingers (Image 3!)
     float latFinger = fMask * smoothstep( 0.36, 0.78, uF ) * borderW * smoothstep( 0.20, 0.55, vF );
     float lfPip = hbOrganicCrease( abs( ( vF - 1.0 ) + nFine * 0.032 ), 0.028, fwVF ) * 0.68;
     float lfPip2 = hbOrganicCrease( abs( ( vF - 1.08 ) + nC * 0.026 ), 0.022, fwVF ) * 0.44;
@@ -1360,27 +1421,23 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
   }
 
   // -------------------------------------------------------------------------
-  // 4. DORSAL KNUCKLE FOLDS: GENTLY ARCHED MULTI-FOLD TRANSVERSE CREASES (Images 1 & 4)
+  // 5. DORSAL KNUCKLE FOLDS: GENTLY ARCHED MULTI-FOLD TRANSVERSE CREASES
   // -------------------------------------------------------------------------
   float inDorsalFinger = dorsalW * fMask * smoothstep( 0.22, 0.52, vF );
   if ( inDorsalFinger > 0.001 && nearMid > 0.005 ) {
     float latFade = 1.0 - smoothstep( 0.38, 0.86, uF );
-    // Gentle anatomical bow + organic noise modulation (soft biological skin folds, never pen stripes!)
     float bow = -0.062 * ( uF * uF ) + nA * 0.032 + nFine * 0.016;
     float kOrg = 0.78 + 0.34 * cgNoise( restP * 110.0 + 3.2 );
 
-    // PIP dorsal knuckle: 5 soft gently-arched transverse folds centered right at skin vF = 1.0
     float yPip = ( vF - 1.0 ) + bow;
     float pF1 = hbOrganicCrease( abs( yPip + 0.140 ), 0.018, fwVF ) * 0.50;
     float pF2 = hbOrganicCrease( abs( yPip + 0.068 ), 0.020, fwVF ) * 0.84;
     float pF3 = hbOrganicCrease( abs( yPip - 0.004 ), 0.021, fwVF ) * 0.96;
     float pF4 = hbOrganicCrease( abs( yPip - 0.076 ), 0.020, fwVF ) * 0.82;
     float pF5 = hbOrganicCrease( abs( yPip - 0.145 ), 0.017, fwVF ) * 0.44;
-    // Slight soft cushioned skin pillow between PIP transverse folds
     float pipPad = 0.16 * exp( -pow( yPip / 0.085, 2.0 ) ) * cos( yPip * 86.0 ) * smoothstep( 0.055, 0.012, fwVF );
     float pipFolds = ( pF1 + pF2 + pF3 + pF4 + pF5 ) * latFade * kOrg;
 
-    // DIP dorsal knuckle: 3 delicate gently-arched transverse folds right at skin vF = 2.0
     float yDip = ( vF - 2.0 ) + bow * 0.85;
     float dF1 = hbOrganicCrease( abs( yDip + 0.080 ), 0.019, fwVF ) * 0.58;
     float dF2 = hbOrganicCrease( abs( yDip - 0.002 ), 0.020, fwVF ) * 0.80;
@@ -1395,7 +1452,6 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
     roughAdd += kFolds * 0.075;
   }
 
-  // Soft arched transverse skin folds across dorsal MCP knuckles (Image 4)
   float inMcp = dorsalW * smoothstep( 0.80, 0.92, uv.y ) * ( 1.0 - smoothstep( 1.05, 1.15, uv.y ) );
   if ( inMcp > 0.001 && nearMid > 0.005 ) {
     float mcpArch = 0.98 - 0.06 * ( uvW.x - 0.35 ) * ( uvW.x - 0.35 ) - 0.11 * smoothstep( 0.0, -0.85, uvW.x );
@@ -1410,12 +1466,11 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
   }
 
   // -------------------------------------------------------------------------
-  // 5. C-INFINITY SUBCUTANEOUS DORSAL VENOUS NETWORK (Image 4)
+  // 6. C-INFINITY SUBCUTANEOUS DORSAL VENOUS NETWORK
   // -------------------------------------------------------------------------
   float inDorsalHand = dorsalW * smoothstep( -0.14, 0.06, uv.y ) * ( 1.0 - smoothstep( 0.82, 0.96, uv.y ) );
   if ( inDorsalHand > 0.001 ) {
     vec2 vUv = uv + vec2( nA, nB ) * 0.075;
-    // Organic converging dorsal metacarpal veins + dorsal venous arch bridge + lateral tributary
     float uV1 = 0.06 - 0.54 * smoothstep( -0.05, 0.78, vUv.y ) + 0.065 * sin( vUv.y * 5.2 );
     float uV2 = 0.14 + 0.44 * smoothstep( -0.02, 0.78, vUv.y ) - 0.055 * sin( vUv.y * 4.8 + 1.1 );
     float uV3 = -0.12 - 0.14 * smoothstep( 0.10, 0.76, vUv.y ) + 0.045 * cos( vUv.y * 6.0 );
@@ -1440,10 +1495,9 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
   }
 
   // -------------------------------------------------------------------------
-  // 6. SILKY VELVETY DORSAL & LATERAL MICRO-SKIN vs. PALMAR FRICTION RIDGES (Nyquist AA)
+  // 7. TIER 5: DORSAL MICRO-SKIN vs. CONTINUOUS-FLOW PALMAR FRICTION RIDGES
   // -------------------------------------------------------------------------
   if ( nearMacro > 0.005 ) {
-    // A. Silky delicate dorsal & lateral-border polygonal skin micro-grain (~0.37 mm pitch — Images 1, 3, 4!)
     float grainW = smoothstep( -0.34, 0.14, dorsal );
     if ( grainW > 0.01 ) {
       float aaDorsal = smoothstep( 0.52, 0.08, pixMm );
@@ -1453,22 +1507,26 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
       roughAdd += max( 0.0, -dSkin ) * 0.036 * grainW * aaDorsal * nearMacro;
     }
 
-    // B. Subtle palmar dermatoglyphic friction ridges & fingertip loops (~0.44 mm pitch)
     if ( palmW > 0.01 ) {
-      float aaPalm = smoothstep( 0.34, 0.06, pixMm );
-      float tipW = smoothstep( 2.08, 2.30, vF ) * fMask;
-      vec2 fp = vec2( uF * 0.55, ( vF - 2.62 ) * 0.95 );
-      float pTip = length( fp ) * 22.0 + nA * 1.5;
-      float pPalm = ( restP.x * 1650.0 + restP.y * 1280.0 + restP.z * 920.0 ) + cgFbm( restP * 70.0 ) * 6.5;
+      float aaPalm = smoothstep( 0.42, 0.07, pixMm );
+      float tipW = smoothstep( 2.08, 2.34, vF ) * fMask;
+      // Curved elliptical whorl/loop ridge field on all 5 distal fingertip pulps.
+      vec2 fp = vec2( uF * 0.62, ( vF - 2.60 ) * 1.08 );
+      float pTip = length( fp ) * 26.0 + nA * 1.3;
+      // Arched transverse-oblique palmar dermatoglyphic flow over palm & MCP cushions.
+      vec2 pp = uvW + vec2( 0.0, 0.16 * sin( uvW.x * 2.8 ) + 0.08 * cgFbm( restP * 55.0 ) );
+      float pPalm = ( pp.x * 92.0 + pp.y * 124.0 + restP.z * 850.0 );
       float rTip = sin( pTip * 3.14159 );
       float rPalm = sin( pPalm * 3.14159 );
-      float ridges = mix( rPalm * 0.45, rTip, tipW ) * 0.5 * palmW * aaPalm * nearMacro;
-      heightM += ridges * 0.000018;
+      float ridges = mix( rPalm * 0.58, rTip, tipW ) * 0.5 * palmW * aaPalm * nearMacro * smoothstep( -0.02, 0.06, uv.y );
+      heightM += ridges * 0.000022;
+      // Fold unresolved friction-ridge variance into velvety-matte palmar roughness.
+      roughAdd += ( 1.0 - aaPalm * aaPalm ) * 0.028 * palmW * smoothstep( -0.02, 0.06, uv.y );
     }
   }
 
   // -------------------------------------------------------------------------
-  // 7. SOFT PERIUNGUAL CUTICLE / LATERAL NAIL FOLD MICRO-OCCLUSION (NO DARK HARD RING!)
+  // 8. SOFT PERIUNGUAL CUTICLE / LATERAL NAIL FOLD MICRO-OCCLUSION
   // -------------------------------------------------------------------------
   if ( nailZone > 0.01 ) {
     float edgeRing = smoothstep( 0.15, 0.65, nailZone ) * ( 1.0 - 0.45 * smoothstep( 0.72, 0.98, nailZone ) );
@@ -1476,9 +1534,192 @@ vec4 hbEvalHandDetail( vec4 handC, vec4 fingerC, vec3 restP, float ageT, float v
     roughAdd += edgeRing * 0.045;
   }
 
-  return vec4( heightM * hMask, clamp( creaseDark * hMask, 0.0, 0.42 ), clamp( veinMask * hMask, 0.0, 0.90 ), clamp( roughAdd * hMask, 0.0, 0.25 ) );
+  hbHandCreaseLip = clamp( creaseLip * hMask, 0.0, 0.95 );
+  return vec4( heightM * hMask, clamp( creaseDark * hMask, 0.0, 0.78 ), clamp( veinMask * hMask, 0.0, 0.90 ), clamp( roughAdd * hMask, 0.0, 0.30 ) );
+}
+
+// Per-pixel Wallace's line melanin transition, 5-zone palmar perfusion, crease pigmentation, and Bier mottling.
+vec3 hbApplyHandChromophores( vec3 baseCol, vec4 handC, vec4 fingerC, vec4 handVal, float creaseLip, vec3 restP, float melShield ) {
+  float hMask = handC.w;
+  if ( hMask < 0.005 ) return baseCol;
+
+  vec2 uv = handC.xy;
+  float dorsal = handC.z;
+  float vF = fingerC.x;
+  float uF = fingerC.y;
+  float fMask = fingerC.z;
+  float handLum = dot( baseCol, vec3( 0.2126, 0.7152, 0.0722 ) );
+  float veinVis = smoothstep( 0.025, 0.24, handLum );
+  float wCurve = -0.022 * ( uv.x - 0.08 ) * ( uv.x - 0.08 );
+
+  vec3 col = baseCol;
+
+  // 1. Wallace's line & distal wrist rasceta melanin boundary.
+  float proxWrist = smoothstep( 0.025 + wCurve, -0.045 + wCurve, uv.y ) * smoothstep( 0.30, -0.25, dorsal ) * ( 1.0 - fMask );
+  float latFingerMel = fMask * smoothstep( 0.58, 0.96, uF ) * smoothstep( -0.32, 0.14, dorsal );
+  float latPalmMel = ( 1.0 - fMask ) * smoothstep( 0.74, 1.04, abs( uv.x ) ) * smoothstep( -0.36, 0.16, dorsal ) * smoothstep( -0.04, 0.08, uv.y );
+  float wallaceMel = clamp( max( proxWrist * 0.94, max( latFingerMel * 0.78, latPalmMel * 0.72 ) ), 0.0, 1.0 );
+  col *= mix( vec3( 1.0 ), exp( -vec3( 0.56, 0.96, 1.40 ) * ( 0.34 + 0.18 * melShield ) ), wallaceMel * hMask );
+
+  // 2. Five-zone palmar perfusion [aponeurosis blanching, hypothenar/thenar, MCP cushions, glomus tips].
+  float palmPerfW = smoothstep( 0.20, -0.24, dorsal ) * smoothstep( -0.01 + wCurve, 0.07 + wCurve, uv.y ) * hMask;
+  if ( palmPerfW > 0.005 ) {
+    float mottVis = 0.58 + 0.42 * smoothstep( 0.02, 0.20, handLum );
+    float apon = exp( -pow( ( uv.x + 0.02 ) / 0.30, 2.0 ) - pow( ( uv.y - 0.51 ) / 0.17, 2.0 ) ) * ( 1.0 - fMask );
+    float hypo = exp( -pow( ( uv.x + 0.56 ) / 0.30, 2.0 ) - pow( ( uv.y - 0.31 ) / 0.28, 2.0 ) ) * ( 1.0 - fMask );
+    float thenar = exp( -pow( ( uv.x - 0.58 ) / 0.32, 2.0 ) - pow( ( uv.y - 0.32 ) / 0.25, 2.0 ) ) * ( 1.0 - fMask );
+    float m1 = exp( -pow( ( uv.x - 0.70 ) / 0.20, 2.0 ) - pow( ( uv.y - 0.86 ) / 0.11, 2.0 ) );
+    float m2 = exp( -pow( ( uv.x - 0.22 ) / 0.20, 2.0 ) - pow( ( uv.y - 0.86 ) / 0.11, 2.0 ) );
+    float m3 = exp( -pow( ( uv.x + 0.26 ) / 0.20, 2.0 ) - pow( ( uv.y - 0.81 ) / 0.11, 2.0 ) );
+    float m4 = exp( -pow( ( uv.x + 0.68 ) / 0.19, 2.0 ) - pow( ( uv.y - 0.73 ) / 0.11, 2.0 ) );
+    float mcpFlush = clamp( max( max( m1, m2 ), max( m3, m4 ) ), 0.0, 1.0 ) * ( 1.0 - fMask );
+    float glomusTip = smoothstep( 2.05, 2.52, vF ) * fMask;
+    float midPadBlanch = ( 1.0 - smoothstep( 0.42, 0.78, uF ) )
+      * ( exp( -pow( ( vF - 0.62 ) / 0.22, 2.0 ) ) + exp( -pow( ( vF - 1.54 ) / 0.22, 2.0 ) ) ) * 0.62 * fMask;
+
+    // Creamy-ivory keratin blanching in central hollow and mid-phalangeal pad centers.
+    float blanch = clamp( apon * 0.94 + midPadBlanch * 0.68, 0.0, 1.0 );
+    col *= mix( vec3( 1.0 ), vec3( 1.058, 1.066, 1.052 ), blanch * palmPerfW * mottVis );
+    // Rich oxygenated hemoglobin flush on hypothenar heel, thenar eminence, MCP cushions, and glomus fingertips.
+    float dHemePalm = clamp( hypo * 0.34 + thenar * 0.22 + mcpFlush * 0.24 + glomusTip * 0.44, 0.0, 0.50 );
+    col *= exp( -dHemePalm * vec3( 0.05, 0.82, 0.68 ) * palmPerfW * mottVis );
+
+    // Delicate 3-6 mm Bier spots & capillary reticulation across palm and volar pads.
+    float pCapBroad = cgFbm( restP * 72.0 + 4.1 );
+    float pCapMed = cgNoise( restP * 150.0 + 13.7 );
+    float pCapFine = cgNoise( restP * 270.0 + 7.2 );
+    float pBier1 = smoothstep( 0.54, 0.76, cgNoise( restP * 185.0 + 21.3 ) );
+    float pBier2 = smoothstep( 0.56, 0.78, cgNoise( restP * 320.0 + 9.4 ) );
+    float bierSpots = clamp( pBier1 * 0.78 + pBier2 * 0.52, 0.0, 1.0 );
+    float pRosy = smoothstep( 0.32, 0.64, 0.42 * pCapBroad + 0.38 * pCapMed + 0.20 * pCapFine )
+      * ( 1.0 - 0.82 * bierSpots );
+    col *= mix( vec3( 1.0 ), vec3( 1.115, 0.840, 0.875 ), pRosy * 0.80 * palmPerfW * mottVis );
+    col *= mix( vec3( 1.0 ), vec3( 1.115, 1.098, 1.072 ), bierSpots * 0.82 * palmPerfW * mottVis );
+  }
+
+  // 3. Crease sulcus warm taupe-brown Beer-Lambert pigmentation & compression-lip blanching.
+  col *= exp( -handVal.y * vec3( 0.56, 0.80, 0.94 ) );
+  col *= 1.0 + vec3( 0.048, 0.044, 0.038 ) * creaseLip;
+
+  // 4. Delicate cool blue-teal subcutaneous veins on dorsal hand & volar wrist.
+  col *= mix( vec3( 1.0 ), vec3( 0.64, 0.86, 0.96 ), handVal.z * 0.68 * veinVis );
+  return col;
 }
 `;
+
+/**
+ * Pure CPU mirror of the upgraded palmar/wrist/digital crease model, Wallace's line rasceta
+ * melanin boundary, and 5-zone palmar perfusion for quantitative verification.
+ */
+export function evalHandSkinDetailAt({
+  u = 0,
+  v = 0.5,
+  dorsal = -1,
+  vF = 0,
+  uF = 0,
+  fMask = 0,
+  baseColor = [0.46, 0.31, 0.22],
+  melShield = 0.72,
+  age = 0,
+} = {}) {
+  const _fold = (d, halfW) => {
+    const core = Math.exp(-((d / halfW) ** 1.78));
+    const broad = 0.26 * Math.exp(-((d / (halfW * 1.92)) ** 2));
+    const lip = 0.26 * Math.exp(-(((d - halfW * 2.15) / (halfW * 1.15)) ** 2));
+    return [core + broad, lip];
+  };
+  const palmW = smoothstep(0.18, -0.22, dorsal);
+  const inPalm = palmW * smoothstep(-0.04, 0.045, v) * (1 - smoothstep(0.90, 1.03, v)) * (1 - smoothstep(0.25, 0.85, fMask));
+  let sulcus = 0, lip = 0, wristSulcus = 0, digitalSulcus = 0;
+  let life = 0, head = 0, heart = 0, fate = 0;
+
+  if (inPalm > 0.001) {
+    const lifeRad = Math.hypot((u - 0.94) / 0.84, (v - 0.04) / 0.70);
+    const lifeEnv = smoothstep(0.01, 0.09, v) * (1 - smoothstep(0.68, 0.80, v)) * smoothstep(0.02, 0.16, u);
+    const fl = _fold(Math.abs(lifeRad - 1.0) * 0.72, 0.0115);
+    life = fl[0] * lifeEnv * 0.96;
+
+    const vHead = 0.55 + 0.19 * u - 0.035 * u * u;
+    const hSlope = 0.19 - 0.07 * u;
+    const fh = _fold(Math.abs(v - vHead) / Math.hypot(1, hSlope), 0.0112);
+    head = fh[0] * smoothstep(-0.78, -0.45, u) * (1 - smoothstep(0.76, 0.92, u)) * 0.94;
+
+    const vHeart = 0.76 + 0.165 * u + 0.025 * u * u;
+    const htSlope = 0.165 + 0.05 * u;
+    const fht = _fold(Math.abs(v - vHeart) / Math.hypot(1, htSlope), 0.0118);
+    heart = fht[0] * smoothstep(-1.04, -0.78, u) * (1 - smoothstep(0.36, 0.56, u)) * 0.96;
+
+    const uFate = -0.02 + 0.10 * Math.sin((v - 0.18) * 4.8);
+    const ff = _fold(Math.abs(u - uFate), 0.0096);
+    fate = ff[0] * smoothstep(0.06, 0.20, v) * (1 - smoothstep(0.72, 0.85, v)) * 0.48;
+
+    sulcus += (life + head + heart + fate) * inPalm;
+    lip += (fl[1] * lifeEnv * 0.96 + fh[1] * smoothstep(-0.78, -0.45, u) * (1 - smoothstep(0.76, 0.92, u)) * 0.94 + fht[1] * smoothstep(-1.04, -0.78, u) * (1 - smoothstep(0.36, 0.56, u)) * 0.96 + ff[1] * smoothstep(0.06, 0.20, v) * (1 - smoothstep(0.72, 0.85, v)) * 0.48) * inPalm;
+  }
+
+  const wCurve = -0.022 * (u - 0.08) * (u - 0.08);
+  const inWrist = palmW * smoothstep(-0.28, -0.16, v) * (1 - smoothstep(0.05, 0.14, v)) * (1 - smoothstep(0.76, 1.04, Math.abs(u - 0.05)));
+  if (inWrist > 0.001) {
+    const r1 = _fold(Math.abs(v - (-0.012 + wCurve)), 0.012);
+    const r2 = _fold(Math.abs(v - (-0.078 + wCurve)), 0.012);
+    const r3 = _fold(Math.abs(v - (-0.146 + wCurve)), 0.011);
+    wristSulcus = (r1[0] * 1.05 + r2[0] * 0.90 + r3[0] * 0.62) * inWrist;
+    lip += (r1[1] * 1.05 + r2[1] * 0.90 + r3[1] * 0.62) * inWrist * 0.80;
+    sulcus += wristSulcus;
+  }
+
+  const inVolarFinger = smoothstep(0.28, -0.18, dorsal) * smoothstep(0.18, 0.78, fMask) * smoothstep(0.06, 0.18, vF);
+  if (inVolarFinger > 0.001) {
+    const isThumb = smoothstep(0.62, 0.98, u) * (1 - smoothstep(0.76, 0.96, v));
+    const jointSafe = 1 - smoothstep(0.66, 0.96, uF);
+    const pip1 = _fold(Math.abs(vF - (1 - 0.056)), 0.022)[0] * 0.96 * jointSafe * (1 - isThumb);
+    const pip2 = _fold(Math.abs(vF - (1 + 0.056)), 0.021)[0] * 0.86 * jointSafe * (1 - isThumb);
+    const volarThumbGate = isThumb * smoothstep(0.02, -0.44, dorsal) * (1 - smoothstep(0.40, 0.74, uF));
+    const thMcp = _fold(Math.abs(vF - (1.01 + 0.032 * uF)), 0.026)[0] * 0.72 * volarThumbGate;
+    const thIp = _fold(Math.abs(vF - 1.985), 0.022)[0] * 0.84 * volarThumbGate;
+    digitalSulcus = (pip1 + pip2 + thMcp + thIp) * inVolarFinger;
+    sulcus += digitalSulcus;
+  }
+
+  // Chromophores: Wallace's line + 5-zone palmar perfusion.
+  let [r, g, b] = baseColor;
+  const proxWrist = smoothstep(0.025 + wCurve, -0.045 + wCurve, v) * smoothstep(0.30, -0.25, dorsal) * (1 - fMask);
+  const latFingerMel = fMask * smoothstep(0.58, 0.96, uF) * smoothstep(-0.32, 0.14, dorsal);
+  const wallaceMel = clamp(Math.max(proxWrist * 0.92, latFingerMel * 0.72), 0, 1);
+  const mDepth = 0.22 + 0.12 * melShield;
+  r *= mix(1, Math.exp(-0.56 * mDepth), wallaceMel);
+  g *= mix(1, Math.exp(-0.96 * mDepth), wallaceMel);
+  b *= mix(1, Math.exp(-1.40 * mDepth), wallaceMel);
+
+  const palmPerfW = smoothstep(0.20, -0.24, dorsal) * smoothstep(-0.01 + wCurve, 0.07 + wCurve, v);
+  const apon = Math.exp(-(((u + 0.02) / 0.30) ** 2) - (((v - 0.51) / 0.17) ** 2)) * (1 - fMask);
+  const hypo = Math.exp(-(((u + 0.56) / 0.30) ** 2) - (((v - 0.31) / 0.28) ** 2)) * (1 - fMask);
+  const thenar = Math.exp(-(((u - 0.58) / 0.32) ** 2) - (((v - 0.32) / 0.25) ** 2)) * (1 - fMask);
+  const glomusTip = smoothstep(2.08, 2.55, vF) * fMask;
+  const dHeme = clamp(hypo * 0.22 + thenar * 0.14 + glomusTip * 0.26, 0, 0.34);
+  r *= mix(1, 1.040, apon * 0.88 * palmPerfW) * Math.exp(-dHeme * 0.05 * palmPerfW);
+  g *= mix(1, 1.046, apon * 0.88 * palmPerfW) * Math.exp(-dHeme * 0.82 * palmPerfW);
+  b *= mix(1, 1.032, apon * 0.88 * palmPerfW) * Math.exp(-dHeme * 0.68 * palmPerfW);
+
+  const heightM = -sulcus * 0.00024 + lip * 0.000095 - age * 0.0;
+  return {
+    heightM,
+    sulcus,
+    lip,
+    life,
+    head,
+    heart,
+    fate,
+    wristSulcus,
+    digitalSulcus,
+    wallaceMel,
+    apon,
+    hypo,
+    thenar,
+    glomusTip,
+    color: [r, g, b],
+  };
+}
 
 // ---------------------------------------------------------------------------
 // 4. Photorealistic Procedural 512x512 Nail Textures (Complexion-True Keratin)

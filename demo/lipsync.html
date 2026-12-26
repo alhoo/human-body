@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lip sync lab</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="3D character with realistic lip sync">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <div id="hud" class="hud-pill" aria-live="off">Viseme: <strong>sil</strong> · Phone: <strong>SIL</strong></div>
+      <div class="views" role="group" aria-label="Camera focus">
+        <button type="button" data-focus="portrait">Portrait</button>
+        <button type="button" data-focus="mouth">Mouth &amp; Teeth</button>
+        <button type="button" data-focus="threequarter">Three-Quarter</button>
+        <button type="button" data-focus="profile">Profile</button>
+        <button type="button" data-focus="full">Full Body</button>
+      </div>
+    </section>
+    <aside>
+      <h1>Lip sync lab</h1>
+      <div class="row">
+        <div class="switch" role="group" aria-label="Sex">
+          <button type="button" id="female" aria-pressed="true">Woman</button>
+          <button type="button" id="male" aria-pressed="false">Man</button>
+        </div>
+        <button type="button" id="random">Other person</button>
+      </div>
+
+      <div class="pick">
+        <label for="tone">Skin tone</label>
+        <select id="tone"></select>
+      </div>
+
+      <div class="pick">
+        <label for="emotion">Emotion overlay</label>
+        <select id="emotion">
+          <option value="neutral">Neutral</option>
+          <option value="warm">Warm Smile</option>
+          <option value="concerned">Concerned</option>
+          <option value="focused">Focused</option>
+        </select>
+      </div>
+
+      <h2>Speech</h2>
+      <div class="pick">
+        <label for="preset">Preset phrase</label>
+        <select id="preset"></select>
+      </div>
+      <div class="pick">
+        <label for="script">Script (supports numbers, [ARPABET], and /IPA/)</label>
+        <textarea id="script" spellcheck="false"></textarea>
+      </div>
+      <div class="pick">
+        <label for="mode">Audio / driver mode</label>
+        <select id="mode">
+          <option value="hybrid">Formant Voice + Hybrid Sync</option>
+          <option value="audio">Formant Voice + Pure Audio Sync</option>
+          <option value="text">Silent Text Timeline</option>
+          <option value="tts">Browser TTS (speechSynthesis)</option>
+        </select>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button type="button" id="speak">Speak</button>
+        <button type="button" id="stop">Stop</button>
+        <button type="button" id="mic" aria-pressed="false">Live Mic</button>
+      </div>
+
+      <div class="file-row">
+        <label for="audio-file">Audio file:</label>
+        <input type="file" id="audio-file" accept="audio/*">
+      </div>
+
+      <div class="gene">
+        <label for="rate">Speech rate</label>
+        <input type="range" id="rate" min="0.6" max="1.6" step="0.05" value="1.0">
+        <output id="rate-out" for="rate">1.00×</output>
+      </div>
+      <div class="gene">
+        <label for="intensity">Articulation intensity</label>
+        <input type="range" id="intensity" min="0.5" max="1.4" step="0.05" value="1.0">
+        <output id="intensity-out" for="intensity">1.00×</output>
+      </div>
+      <div class="gene">
+        <label for="timeline">Timeline scrub</label>
+        <input type="range" id="timeline" min="0" max="1" step="0.002" value="0">
+        <output id="timeline-out" for="timeline">0.00 s</output>
+      </div>
+
+      <h2>Viseme audition (click to hold)</h2>
+      <div id="visemes" class="viseme-grid" role="group" aria-label="Canonical 15 visemes"></div>
+
+      <p class="note">Built-in Klatt-style formant synthesizer plays real WebAudio speech offline with zero external API keys. Pure Audio Sync runs multi-band acoustic analysis with no text hint; Hybrid Sync warps G2P syllables onto real acoustic islands.</p>
+    </aside>
+  </main>
+  <script type="module" src="lipsyncPage.js"></script>
+</body>
+</html>

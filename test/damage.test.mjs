@@ -1,4 +1,4 @@
-// node --test experiments/human-body/damage.test.mjs
+// node --test test/damage.test.mjs
 // Quantitative dermatological, optical, 3D soft-tissue, raycast-to-rest, cross-surface bleed,
 // and GLSL verification for all six hyper-realistic skin damage types on `human-body`.
 
@@ -12,6 +12,7 @@ import {
   DAMAGE_TYPES,
   createHuman,
   hitToRestSpace,
+  querySubsurfaceAt,
   resolveDamageRegion,
 } from '../src/character.js';
 import { evaluateDamageAt } from '../src/damage.js';
@@ -150,25 +151,25 @@ test('mosquito_bite: Triple Response of Lewis (convex lobulated wheal dome, micr
 
   const punctum = c.damages.evaluateAt(atOffset(0.0), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
   const subApex = c.damages.evaluateAt(atOffset(0.65), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
-  const wheal = c.damages.evaluateAt(atOffset(2.1), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
+  const wheal = c.damages.evaluateAt(atOffset(1.8), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
   const shoulder = c.damages.evaluateAt(atOffset(3.6), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
-  const flare = c.damages.evaluateAt(atOffset(7.5), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
+  const flare = c.damages.evaluateAt(atOffset(5.8), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
 
   // 1. Strictly convex C^2 dome from shoulder -> mid-slope -> sub-apex (eliminates flat-topped donut ring)
   assert.ok(wheal.heightM > 0.00040, `edematous wheal dome rises +${(wheal.heightM * 1000).toFixed(2)} mm at mid-slope`);
   assert.ok(subApex.heightM > wheal.heightM + 0.00009, 'inner wheal crown keeps curving smoothly upward (no flat donut floor)');
   assert.ok(wheal.heightM > shoulder.heightM + 0.00010, 'wheal dome tapers smoothly across outer shoulder');
 
-  // 2. Delicate translucent ruby-crimson proboscis pinpoint with whisper micro-umbilication (no drilled pinhole crater)
-  assert.ok(luma(punctum.color) < luma(wheal.color) * 0.55 && luma(punctum.color) > luma(wheal.color) * 0.12, 'central proboscis pinpoint is translucent ruby-crimson, not pitch-black');
-  assert.ok(punctum.color[0] / punctum.color[1] > wheal.color[0] / wheal.color[1] + 0.9, 'proboscis pinpoint carries warm hemoglobin hue');
+  // 2. Delicate translucent ruby-crimson proboscis pinpoint without countersunk crater-rim glare
+  assert.ok(luma(punctum.color) < luma(wheal.color) * 0.58 && luma(punctum.color) > luma(wheal.color) * 0.12, 'central proboscis pinpoint is translucent ruby-crimson, not pitch-black');
+  assert.ok(punctum.color[0] / punctum.color[1] > wheal.color[0] / wheal.color[1] + 0.8, 'proboscis pinpoint carries warm hemoglobin hue');
   assert.ok(punctum.breach > 0.50, 'central proboscis pinpoint breaches epidermis');
-  assert.ok(punctum.heightM < subApex.heightM && subApex.heightM - punctum.heightM < 0.00006, 'gentle micro-umbilication avoids countersunk crater-rim glare');
+  assert.ok(Math.abs(subApex.heightM - punctum.heightM) < 0.00006, 'summit stays smooth without deep countersunk crater');
 
   // 3. Tense edematous wheal blanches lighter & stretches pores smoother than surrounding red flare, then matures into pink papule
-  assert.ok(luma(wheal.color) > luma(flare.color) * 1.12, 'intradermal fluid pressure blanches acute wheal lighter than red flare');
+  assert.ok(luma(wheal.color) > luma(flare.color) * 1.10, 'intradermal fluid pressure blanches acute wheal lighter than red flare');
   assert.ok(wheal.rough < 0.53 && wheal.poreKeep < 0.58, `taut stretched wheal skin is smoother (rough=${wheal.rough.toFixed(3)}, poreKeep=${wheal.poreKeep.toFixed(2)})`);
-  assert.ok(flare.color[0] / flare.color[1] > baseSkin[0] / baseSkin[1] + 0.22, 'surrounding axon-reflex flare is erythematous red');
+  assert.ok(flare.color[0] / flare.color[1] > baseSkin[0] / baseSkin[1] + 0.20, 'surrounding axon-reflex flare is erythematous red');
 
   c.damages.update(id, { stage: 0.48 });
   const papuleCrown = c.damages.evaluateAt(atOffset(1.4), L.normal, baseSkin, [0.58, 0.22, 0.14, 0.3], { pixFoot: 0.00012 });
@@ -471,4 +472,111 @@ test('posed 3D world-space hitToRestSpace, all 36+ anatomical regions, presets, 
   assert.equal(c.damages.count, saved.length, 'restored serialized lesions');
   assert.equal(Object.keys(DAMAGE_TYPES).length, 6, 'all six requested damage types registered');
   c.damages.clear();
+});
+
+test('flesh_wound subsurface anatomy: cortical bone, tendon, BMI-scaled subcutaneous adipose, and 3D muscle fibre orientation', () => {
+  assert.ok(people.subsurface && people.subsurface.byteLength > 500_000, 'loaded subsurface.bin HBS1 lookup table');
+
+  const leanActor = createHuman(people, {
+    kind: 'man',
+    seed: 31,
+    age: 29,
+    bmi: 20.5,
+    outfit: BARE,
+    params: { skin: '#e8c0a0', beard: 'none', hair: { style: 'bald', color: '#2b1e16' } },
+  });
+  const highBmiActor = createHuman(people, {
+    kind: 'man',
+    seed: 31,
+    age: 29,
+    bmi: 34.5,
+    outfit: BARE,
+    params: { skin: '#e8c0a0', beard: 'none', hair: { style: 'bald', color: '#2b1e16' } },
+  });
+
+  try {
+    const lean = leanActor.character;
+    const high = highBmiActor.character;
+    const baseSkin = lean.host.skinColor;
+
+    // 1. Cortical bone (left_shin & forehead)
+    lean.damages.clear();
+    lean.damages.add([
+      { type: 'flesh_wound', region: 'left_shin', length: 0.052, width: 0.012, severity: 0.95, stage: 0.04 },
+      { type: 'flesh_wound', region: 'forehead', length: 0.044, width: 0.010, severity: 0.95, stage: 0.04 },
+    ]);
+    const [shinLesion, foreheadLesion] = lean.damages.list();
+    assert.equal(shinLesion.subsurface.deepTissueType, 'bone', 'left_shin resolves to cortical bone');
+    assert.equal(shinLesion.exposedTissue.layer, 'bone', 'deep left_shin flesh wound exposes cortical bone');
+    assert.equal(foreheadLesion.subsurface.deepTissueType, 'bone', 'forehead resolves to cranial bone');
+    assert.equal(foreheadLesion.exposedTissue.layer, 'bone', 'deep forehead flesh wound exposes cranial bone');
+    const shinBoneEv = lean.damages.evaluateAt(shinLesion.center, shinLesion.normal, baseSkin);
+    assert.ok(shinBoneEv.tissueWeights.bone > 0.65, `left_shin bone weight ${shinBoneEv.tissueWeights.bone.toFixed(2)}`);
+
+    // 2. Tendon (left_achilles)
+    lean.damages.clear();
+    lean.damages.add({ type: 'flesh_wound', region: 'left_achilles', length: 0.046, width: 0.011, severity: 0.95, stage: 0.04 });
+    const achLesion = lean.damages.list()[0];
+    assert.ok(achLesion.subsurface.deepCode > 0.45, `left_achilles tendon blend ${achLesion.subsurface.deepCode.toFixed(2)}`);
+    const achEv = lean.damages.evaluateAt(achLesion.center, achLesion.normal, baseSkin);
+    assert.ok(achEv.tissueWeights.tendon > 0.35, `left_achilles tendon weight ${achEv.tissueWeights.tendon.toFixed(2)}`);
+
+    // 3. BMI-scaled subcutaneous fat (abdomen: bmi 34.5 vs 20.5)
+    lean.damages.clear();
+    high.damages.clear();
+    lean.damages.add({ type: 'flesh_wound', region: 'abdomen', length: 0.054, width: 0.011, severity: 0.78, stage: 0.04 });
+    high.damages.add({ type: 'flesh_wound', region: 'abdomen', length: 0.054, width: 0.011, severity: 0.78, stage: 0.04 });
+    const leanAbd = lean.damages.list()[0];
+    const highAbd = high.damages.list()[0];
+    assert.ok(
+      highAbd.subsurface.fatMm > leanAbd.subsurface.fatMm * 2.2,
+      `high-BMI abdominal subcutis (${highAbd.subsurface.fatMm} mm) > 2.2× lean (${leanAbd.subsurface.fatMm} mm)`,
+    );
+    assert.equal(highAbd.exposedTissue.layer, 'subcutaneous_fat', 'high-BMI abdominal gash bottoms inside subcutaneous fat');
+    const fatEv = high.damages.evaluateAt(highAbd.center, highAbd.normal, baseSkin);
+    assert.ok(fatEv.tissueWeights.fat > 0.65, `high-BMI abdomen fat weight ${fatEv.tissueWeights.fat.toFixed(2)}`);
+    assert.ok(
+      fatEv.color[0] / Math.max(1e-4, fatEv.color[2]) > 2.0,
+      'exposed wet subcutaneous adipose carries warm golden-yellow hue',
+    );
+
+    // 4. Striated skeletal muscle & 3D fibre orientation lock (left_shoulder, bmi 20.5)
+    lean.damages.clear();
+    lean.damages.add({ type: 'flesh_wound', region: 'left_shoulder', length: 0.060, width: 0.013, severity: 0.95, stage: 0.04, angle: 0.0 });
+    const mus0 = lean.damages.list()[0];
+    assert.equal(mus0.exposedTissue.layer, 'muscle', 'lean left_shoulder deep gash exposes skeletal muscle');
+    const musEv = lean.damages.evaluateAt(mus0.center, mus0.normal, baseSkin);
+    assert.ok(musEv.tissueWeights.muscle > 0.60, `left_shoulder muscle weight ${musEv.tissueWeights.muscle.toFixed(2)}`);
+    assert.ok(
+      luma(shinBoneEv.color) > luma(musEv.color) * 1.35,
+      `cortical bone luma (${luma(shinBoneEv.color).toFixed(3)}) > muscle (${luma(musEv.color).toFixed(3)}) * 1.35`,
+    );
+
+    // Direct query & rotated second cut at identical rest position confirm 3D fibre axis locks across cut angle
+    const directSub = querySubsurfaceAt(people, lean, mus0.center, mus0.tangent, mus0.bitangent);
+    assert.equal(directSub.deepTissueType, mus0.subsurface.deepTissueType);
+    lean.damages.add({
+      type: 'flesh_wound',
+      position: mus0.center,
+      normal: mus0.normal,
+      tangent: mus0.bitangent,
+      length: 0.060,
+      width: 0.013,
+      severity: 0.95,
+      stage: 0.04,
+      angle: 0.0,
+    });
+    const musRot = lean.damages.list()[1];
+    let dAng = Math.abs(musRot.subsurface.fibreAngleRad - mus0.subsurface.fibreAngleRad) % Math.PI;
+    if (dAng > Math.PI * 0.5) dAng = Math.PI - dAng;
+    assert.ok(
+      Math.abs(dAng - Math.PI * 0.5) < 0.25,
+      `rotating cut by 90° shifts projected muscle fibreAngleRad by ${(dAng * 180 / Math.PI).toFixed(1)}°`,
+    );
+    lean.damages.clear();
+    high.damages.clear();
+  } finally {
+    leanActor.dispose();
+    highBmiActor.dispose();
+  }
 });

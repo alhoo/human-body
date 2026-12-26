@@ -1,4 +1,4 @@
-// node --test experiments/human-body/face-expression.test.mjs
+// node --test test/face-expression.test.mjs
 // Quantitative verification of the anatomical FACS facial expression rig, dental arches,
 // inner oral-cavity shading, cornea-safe spherical blinks, 3D lash/brow lockstep, and the
 // 15-second musical dance performance score.

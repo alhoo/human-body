@@ -61,13 +61,16 @@ float grain3(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 *
 function tissueMaterial() {
   const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.55, clearcoat: 0.22, clearcoatRoughness: 0.4, side: THREE.DoubleSide });
   m.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 fibre; varying vec4 vFibre;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFibre = fibre;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec4 vFibre;${NOISE}`)
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 fibre; attribute float trauma; varying vec4 vFibre; varying float vTrauma;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFibre = fibre; vTrauma = trauma;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec4 vFibre; varying float vTrauma;${NOISE}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         if (dot(vFibre.yz, vFibre.yz) > 0.0) {
           float detail = 1.0 - smoothstep(0.0004, 0.0016, max(fwidth(vFibre.y), fwidth(vFibre.z)));
           float g = grain3(vec3(vFibre.x * 9.0, vFibre.yz * 420.0)) * 0.6 + grain3(vec3(vFibre.x * 16.0, vFibre.yz * 1100.0)) * 0.4;
-          diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.72 + 0.56 * g, detail), vec3(0.72, 0.62, 0.48) * (0.85 + 0.3 * g), vFibre.w * 0.85);
+          diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.72 + 0.56 * g, detail), vec3(0.72, 0.62, 0.48) * (0.85 + 0.3 * g), vFibre.w * 0.85 * (1.0 - clamp(vTrauma, 0.0, 0.92)));
         }`);
   };
   return m;
@@ -82,8 +85,14 @@ export function createAnatomyView(people, inside, move) {
   const take = (from, size, Type) => { const out = new Type(n * size); for (let i = 0; i < n; i++) for (let k = 0; k < size; k++) out[i * size + k] = from[source[i] * size + k]; return out; };
   const g = new THREE.BufferGeometry(), colour = new Uint8Array(n * 3), linear = (x) => Math.round(255 * Math.min(1, x)); // vertex colours are linear
   for (const b of blocks) { const c = colours[b.tissue]; for (let i = b.from; i < b.from + b.count; i++) { const v = index[i] * 3; colour[v] = linear(c.r); colour[v + 1] = linear(c.g); colour[v + 2] = linear(c.b); } }
+  const baseColour = colour.slice();
+  const fibreData = fibres(a, inside, shell);
+  const traumaArr = new Float32Array(n);
+  const colorAttr = new THREE.BufferAttribute(colour, 3, true);
+  const traumaAttr = new THREE.BufferAttribute(traumaArr, 1);
   g.setAttribute('position', new THREE.BufferAttribute(take(inside.positions, 3, Float32Array), 3));
-  g.setAttribute('color', new THREE.BufferAttribute(colour, 3, true)); g.setAttribute('fibre', new THREE.BufferAttribute(fibres(a, inside, shell), 4));
+  g.setAttribute('color', colorAttr); g.setAttribute('fibre', new THREE.BufferAttribute(fibreData, 4));
+  g.setAttribute('trauma', traumaAttr);
   g.setAttribute('skinIndex', new THREE.BufferAttribute(take(a.boneIndex, 4, Uint8Array), 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(take(a.boneShare, 4, Uint8Array), 4, true));
   g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
   const material = tissueMaterial(), mesh = new THREE.SkinnedMesh(g, material); mesh.bindMode = THREE.DetachedBindMode; mesh.bind(move.skeleton, new THREE.Matrix4()); mesh.frustumCulled = false; mesh.name = 'anatomy'; group.add(mesh);
@@ -135,8 +144,156 @@ export function createAnatomyView(people, inside, move) {
     capG.setAttribute('position', new THREE.Float32BufferAttribute([...point(x0, y0), ...point(x1, y0), ...point(x1, y1), ...point(x0, y1)], 3)); capG.setAttribute('uv', new THREE.Float32BufferAttribute([0, half, 1, half, 1, 1 + half, 0, 1 + half], 2)); capG.setIndex([0, 1, 2, 0, 2, 3]);
     return s;
   }
+  /**
+   * Highlight stressed and broken bones, ruptured tendons, and torn/crushed muscles directly on the
+   * 3D internal anatomy mesh from a ragdoll `trauma` report. Passing `null` restores baseline colors.
+   */
+  const vertexTissue = new Int16Array(n).fill(-1);
+  const vertexSide = new Uint8Array(n); // 0 = right (x < 0), 1 = left (x >= 0)
+  for (const b of blocks) {
+    for (let i = b.from; i < b.from + b.count; i++) {
+      const v = index[i];
+      vertexTissue[v] = b.tissue;
+      vertexSide[v] = inside.positions[source[v] * 3] >= 0 ? 1 : 0;
+    }
+  }
+  const TENDON_TISSUES = new Set(['calf tendon', 'iliotibial tract']);
+  const mixByte = (base, target, t) => Math.round(Math.min(255, Math.max(0, base + (target - base) * t)));
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smooth01 = (lo, hi, v) => { const u = clamp01((v - lo) / (hi - lo)); return u * u * (3 - 2 * u); };
+
+  function setTrauma(trauma, { upToTime = Infinity } = {}) {
+    if (!trauma) {
+      colour.set(baseColour);
+      traumaArr.fill(0);
+      colorAttr.needsUpdate = true;
+      traumaAttr.needsUpdate = true;
+      return;
+    }
+    const buildMap = (dict) => {
+      const map = new Map();
+      for (const entry of Object.values(dict ?? {})) {
+        if (!entry?.anatomyTissues) continue;
+        for (const tName of entry.anatomyTissues) {
+          const sides = entry.side === 'left' ? [1] : entry.side === 'right' ? [0] : [0, 1];
+          for (const s of sides) {
+            const k = `${tName}|${s}`;
+            if (!map.has(k)) map.set(k, []);
+            map.get(k).push(entry);
+          }
+        }
+      }
+      return map;
+    };
+    const boneMap = buildMap(trauma.bones);
+    const tendonMap = buildMap(trauma.tendons);
+    const muscleMap = buildMap(trauma.muscles);
+    const P = inside.positions;
+
+    for (let v = 0; v < n; v++) {
+      const o = v * 3;
+      const tid = vertexTissue[v];
+      const info = a.tissues[tid];
+      if (!info) {
+        colour[o] = baseColour[o]; colour[o + 1] = baseColour[o + 1]; colour[o + 2] = baseColour[o + 2];
+        traumaArr[v] = 0;
+        continue;
+      }
+      const key = `${info.name}|${vertexSide[v]}`;
+      const srcO = source[v] * 3;
+      const px = P[srcO], py = P[srcO + 1], pz = P[srcO + 2];
+      let r = baseColour[o], gr = baseColour[o + 1], bl = baseColour[o + 2];
+      let trVal = 0;
+
+      if (info.layer === 'bone' || info.layer === 'cartilage') {
+        const list = boneMap.get(key);
+        if (list) {
+          let bestBroken = null, bestStress = 0;
+          for (const e of list) {
+            const isBroken = e.broken && (e.brokenAt == null || upToTime >= e.brokenAt);
+            if (isBroken) {
+              bestBroken = e;
+              break;
+            }
+            const stress = upToTime === Infinity ? (e.loadRatio ?? 0) : Math.min(0.95, e.loadRatio ?? 0) * (e.brokenAt != null && upToTime < e.brokenAt ? 0.85 : 1);
+            if (stress > bestStress) bestStress = stress;
+          }
+          if (bestBroken) {
+            const dist = bestBroken.position ? Math.hypot(px - bestBroken.position[0], py - bestBroken.position[1], pz - bestBroken.position[2]) : 0.25;
+            if (dist < 0.012) {
+              // Dark fracture crack line band right at peak impact site
+              r = Math.round(0.14 * 255); gr = Math.round(0.02 * 255); bl = Math.round(0.01 * 255);
+            } else {
+              const hot = 1 - smooth01(0.012, 0.11, dist);
+              const tR = (0.68 + (0.92 - 0.68) * hot) * 255;
+              const tG = (0.18 + (0.14 - 0.18) * hot) * 255;
+              const tB = (0.06 + (0.04 - 0.06) * hot) * 255;
+              const mixK = 0.72 + 0.26 * hot;
+              r = mixByte(r, tR, mixK); gr = mixByte(gr, tG, mixK); bl = mixByte(bl, tB, mixK);
+            }
+            trVal = 0.9;
+          } else if (bestStress > 0.38) {
+            const k = smooth01(0.38, 0.98, bestStress) * 0.65;
+            r = mixByte(r, 0.94 * 255, k); gr = mixByte(gr, 0.56 * 255, k); bl = mixByte(bl, 0.10 * 255, k);
+            trVal = k * 0.5;
+          }
+        }
+      } else if (info.layer === 'muscle') {
+        const isTendon = fibreData[v * 4 + 3] > 0.30 || TENDON_TISSUES.has(info.name);
+        if (isTendon) {
+          const list = tendonMap.get(key);
+          if (list) {
+            let bestBroken = null, bestStress = 0;
+            for (const e of list) {
+              if (e.broken && (e.brokenAt == null || upToTime >= e.brokenAt)) { bestBroken = e; break; }
+              if ((e.loadRatio ?? 0) > bestStress) bestStress = e.loadRatio;
+            }
+            if (bestBroken) {
+              const dist = bestBroken.position ? Math.hypot(px - bestBroken.position[0], py - bestBroken.position[1], pz - bestBroken.position[2]) : 0.2;
+              const hot = 1 - smooth01(0.01, 0.14, dist);
+              const k = 0.75 + 0.23 * hot;
+              r = mixByte(r, 0.90 * 255, k); gr = mixByte(gr, 0.06 * 255, k); bl = mixByte(bl, 0.16 * 255, k);
+              trVal = 0.95;
+            } else if (bestStress > 0.40) {
+              const k = smooth01(0.40, 0.98, bestStress) * 0.60;
+              r = mixByte(r, 0.95 * 255, k); gr = mixByte(gr, 0.44 * 255, k); bl = mixByte(bl, 0.14 * 255, k);
+              trVal = k * 0.85;
+            }
+          }
+        }
+        if (trVal < 0.5 && fibreData[v * 4 + 3] <= 0.35) {
+          const list = muscleMap.get(key);
+          if (list) {
+            let bestBroken = null, bestStress = 0;
+            for (const e of list) {
+              if (e.broken && (e.brokenAt == null || upToTime >= e.brokenAt)) { bestBroken = e; break; }
+              if ((e.loadRatio ?? 0) > bestStress) bestStress = e.loadRatio;
+            }
+            if (bestBroken) {
+              const dist = bestBroken.position ? Math.hypot(px - bestBroken.position[0], py - bestBroken.position[1], pz - bestBroken.position[2]) : 0.2;
+              const hot = 1 - smooth01(0.02, 0.18, dist);
+              const k = 0.60 + 0.32 * hot;
+              r = mixByte(r, 0.38 * 255, k); gr = mixByte(gr, 0.025 * 255, k); bl = mixByte(bl, 0.09 * 255, k);
+              trVal = 0.85;
+            } else if (bestStress > 0.42) {
+              const k = smooth01(0.42, 0.98, bestStress) * 0.45;
+              r = mixByte(r, 0.56 * 255, k); gr = mixByte(gr, 0.10 * 255, k); bl = mixByte(bl, 0.08 * 255, k);
+              trVal = k * 0.5;
+            }
+          }
+        }
+      }
+
+      colour[o] = r; colour[o + 1] = gr; colour[o + 2] = bl;
+      traumaArr[v] = trVal;
+    }
+
+    colorAttr.needsUpdate = true;
+    traumaAttr.needsUpdate = true;
+  }
+
   /** Name of a label of the picture. */
   const nameOf = (label) => (label === FAT ? 'fat under the skin' : label === SKIN ? 'skin' : label ? a.tissues[label].name : '');
-  return { group, mesh, fat, cap, show, cut, pick, nameOf, bindFat(skeleton) { fat.bind(skeleton, new THREE.Matrix4()); }, get shown() { return shown; }, materials: [material, fat.material],
+  return { group, mesh, fat, cap, show, cut, pick, nameOf, setTrauma, bindFat(skeleton) { fat.bind(skeleton, new THREE.Matrix4()); }, get shown() { return shown; }, materials: [material, fat.material],
     dispose() { group.removeFromParent(); g.dispose(); fatG.dispose(); capG.dispose(); capM.map?.dispose(); capM.dispose(); material.dispose(); fat.material.dispose(); pickM.dispose(); target.dispose(); } };
 }

@@ -16,6 +16,7 @@
 // Data: tools/human-body/anatomy_*.py; see its README for sources and licences.
 
 import { shapeCoefficients } from './dna.js';
+import { sculptMuscleTone } from './muscleTone.js';
 import { restBody } from './rig.js';
 import { sculptBreastCleft, sculptSoftFatPads } from './shape.js';
 import { links, unfold } from './unfold.js';
@@ -170,7 +171,7 @@ export function* fitting(people, anatomy, person, { closeWeight = true, quick = 
     const t = { ...person, bmi, fatPads: null }; t.shape = shapeCoefficients(model, person.sex, t, person.axes, Array.from(person.shape.slice(-model.skew)));
     const r = restBody(rig, body, t); sculptBreastCleft(r.positions, t); return r;
   });
-  const rest = restBody(rig, body, person); sculptSoftFatPads(rest.positions, person); sculptBreastCleft(rest.positions, person);
+  const rest = restBody(rig, body, person); sculptSoftFatPads(rest.positions, person); sculptMuscleTone(rest.positions, people.faces, people.muscle, person); sculptBreastCleft(rest.positions, person);
   const lean = twins[0], J = rest.joints, S0 = rest.positions, { N, area } = skinNormals(S0, faces, a.skinFace);
   // 1. frame: the skins of two twins, moved onto the person's joints. All frames between and a little beyond them are blends of the two
   yield;

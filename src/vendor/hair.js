@@ -37,7 +37,18 @@ export const HAIR_STYLES = {
   horseshoe: { label: 'Horseshoe', scalp: { hairline: 0.12, temples: 0.03, crownBald: 0.082 }, shade: 0.9, groom: { n: 800, width: 0.0058, len: [0.013, 0.018], vol: [0.004, 0.006], flow: 'crown', lift: [0.2, 0.2], messy: 0.2 } },
 };
 
-export const BEARDS = { none: 'Clean shaven', stubble: 'Stubble', moustache: 'Moustache', goatee: 'Goatee', full: 'Full beard' };
+export const BEARDS = {
+  none: 'Clean shaven',
+  shadow: "5 o'clock shadow",
+  stubble: 'Stubble',
+  short: 'Short boxed beard',
+  moustache: 'Moustache',
+  goatee: 'Goatee',
+  vanDyke: 'Van Dyke',
+  mutton: 'Mutton chops',
+  full: 'Full beard',
+  long: 'Long beard',
+};
 
 export function scalpLook(styleKey) {
   const s = HAIR_STYLES[styleKey] || HAIR_STYLES.crop;

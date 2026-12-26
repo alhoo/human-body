@@ -1,4 +1,4 @@
-// node --test experiments/human-body/belly-button.test.mjs
+// node --test test/belly-button.test.mjs
 // Quantitative verification of the procedural belly button (umbilicus) generator:
 // DNA morphotype decoding, 3D mesh sculpting across all 5 morphotypes & builds, bit-exact idempotence,
 // live morphotype re-sculpting, non-degenerate abdominal triangles, Phase 3 anatomy cross-section
@@ -15,13 +15,14 @@ import {
   bellyButtonOcclusion,
   decodeBellyButton,
   sculptBellyButton,
+  smoothBellyButton,
 } from '../src/bellyButton.js';
 import { DNA_DIMENSIONS, GENE, decodePerson, sampleDNA, shapeCoefficients } from '../src/dna.js';
 import { buildBody, parseBody, parseFaces, shapeVertices, volume } from '../src/shape.js';
 import { fitAnatomy, loadAnatomy } from '../src/anatomy.js';
 import { FAT, SKIN, section } from '../src/section.js';
 import { people } from './node.mjs';
-import { buildHuman } from '../src/character.js';
+import { buildHuman, wear } from '../src/character.js';
 
 const read = (f) => fs.readFileSync(new URL(f, import.meta.url));
 const buffer = (f) => { const b = read(f); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
@@ -373,5 +374,80 @@ test('Phase 3 anatomy cross-sections through the sculpted belly button stay fold
     }
     assert.equal(seen[0], 'air');
     assert.equal(seen[1], 'skin', `${kind} bmi=${bmi}: outer layer at umbilicus is intact dermis (${seen.slice(0, 5).join(' -> ')})`);
+  }
+});
+
+test('garments drape over the smooth abdominal dome without stamping innie pits, outie bumps, or linea alba creases', () => {
+  const FAST = { hair: { style: 'buzz' }, beard: 'none', freckles: 0 };
+
+  // 1. smoothBellyButton restores sculpted innies/linea alba to a smooth, idempotent dome
+  const dnaAth = sampleDNA(17).slice();
+  dnaAth[GENE.strength] = 2.4;
+  dnaAth[GENE.definition] = 2.2;
+  const pAth = decodePerson(model, dnaAth, { kind: 'man', age: 26, bmi: 21, navel: { type: 'hooded', seed: 3 } });
+  const sculpted = sculptBellyButton(unsculptedStanding(pAth), pAth);
+  const smoothed = smoothBellyButton(sculpted.slice());
+  const smoothedAgain = smoothBellyButton(smoothed.slice());
+  let maxSmDiff = 0;
+  for (let i = 0; i < smoothed.length; i++) maxSmDiff = Math.max(maxSmDiff, Math.abs(smoothedAgain[i] - smoothed[i]));
+  assert.equal(maxSmDiff, 0, 'smoothBellyButton is strictly idempotent on innie + linea alba builds');
+  const fSm = bellyButtonFrame(smoothed);
+  const smOmphH = projectHeight(smoothed, fSm, OMPHALION_VERTEX);
+  assert.ok(Math.abs(smOmphH) < 0.0005, `smoothed omphalion lies flush on abdominal dome (${(smOmphH * 1000).toFixed(2)} mm)`);
+
+  // 2. Clothed tank/tee/tucked-skirt bridge smoothly over both deep innies and extreme outies while bare skin keeps its navel
+  const cases = [
+    ['woman tank+jeans (innie)', { kind: 'woman', seed: 17, age: 28, height: 1.72, bmi: 21.5, skinMarks: false, params: FAST, outfit: { top: { type: 'tank', color: '#d6cbbd' }, bottom: { type: 'jeans', color: '#2b4059' }, shoes: { type: 'none' } } }, 1.6, 0.94],
+    ['woman tank+leggings (hooded)', { kind: 'woman', seed: 44, age: 34, height: 1.61, bmi: 25.6, skinMarks: false, params: FAST, navel: { type: 'hooded', seed: 44 }, outfit: { top: { type: 'tank', color: '#8f4f40' }, bottom: { type: 'leggings', color: '#21242b' }, shoes: { type: 'none' } } }, 1.9, 0.94],
+    ['man tee+shorts (hooded)', { kind: 'man', seed: 58, age: 58, height: 1.72, bmi: 29.2, skinMarks: false, params: FAST, outfit: { top: { type: 'tee', color: '#4f6256' }, bottom: { type: 'shorts', color: '#343a44' }, shoes: { type: 'none' } } }, 2.5, 0.92],
+    ['extreme outie tank+shorts', { kind: 'man', seed: 112, age: 30, height: 1.78, bmi: 35, skinMarks: false, params: FAST, navel: { type: 'outie', papilla: 1.85 }, outfit: { top: { type: 'tank', color: '#eeeeee' }, bottom: { type: 'shorts', color: '#223344' }, shoes: { type: 'none' } } }, 1.8, 0.94],
+  ];
+
+  for (const [label, opts, maxReliefMm, minFrontNz] of cases) {
+    const ch = buildHuman(people, opts);
+    const f = bellyButtonFrame(ch.rest.positions);
+    const skinOmphH = projectHeight(ch.rest.positions, f, OMPHALION_VERTEX);
+    if (opts.navel?.type === 'outie') {
+      assert.ok(skinOmphH > 0.0025, `${label}: bare skin still preserves protruding outie (${(skinOmphH * 1000).toFixed(2)} mm)`);
+    } else {
+      assert.ok(skinOmphH < -0.003, `${label}: bare skin still preserves recessed innie (${(skinOmphH * 1000).toFixed(2)} mm)`);
+    }
+
+    const measureTop = () => {
+      const top = ch.garments.find((m) => m.name === 'top');
+      const pos = top.geometry.getAttribute('position');
+      const nrm = top.geometry.getAttribute('normal');
+      let minGap = Infinity, maxGap = -Infinity, minNz = 1, bestD = Infinity, centerGap = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (z < f.center[2] - 0.08) continue;
+        const dxy = Math.hypot(x - f.center[0], y - f.center[1]);
+        if (dxy >= 0.025) continue;
+        const rx = x - f.base[0], ry = y - f.base[1], rz = z - f.base[2];
+        const u = rx * f.east[0] + ry * f.east[1] + rz * f.east[2];
+        const v = rx * f.north[0] + ry * f.north[1] + rz * f.north[2];
+        const h = rx * f.out[0] + ry * f.out[1] + rz * f.out[2];
+        const gapMm = (h - f.evalDome(u, v)) * 1000;
+        if (gapMm < minGap) minGap = gapMm;
+        if (gapMm > maxGap) maxGap = gapMm;
+        if (nrm.getZ(i) < minNz) minNz = nrm.getZ(i);
+        if (dxy < bestD) { bestD = dxy; centerGap = gapMm; }
+      }
+      return { reliefMm: maxGap - minGap, minNz, clearanceMm: centerGap - skinOmphH * 1000 };
+    };
+
+    const m = measureTop();
+    assert.ok(m.reliefMm <= maxReliefMm, `${label}: shirt relief over navel ${m.reliefMm.toFixed(2)} mm <= ${maxReliefMm} mm`);
+    assert.ok(m.minNz >= minFrontNz, `${label}: smooth shirt front normal minNz=${m.minNz.toFixed(3)} >= ${minFrontNz}`);
+    assert.ok(m.clearanceMm > 1.0, `${label}: positive clearance over omphalion (${m.clearanceMm.toFixed(2)} mm)`);
+
+    // Switching to a tucked high-waisted skirt also keeps the shirt smooth via character.garmentRest
+    if (label.startsWith('woman tank+jeans')) {
+      wear(people, ch, { top: opts.outfit.top, bottom: { type: 'skirt', color: '#2b4059' }, shoes: { type: 'none' } });
+      const ms = measureTop();
+      assert.ok(ms.reliefMm <= 2.3 && ms.minNz >= 0.94 && ms.clearanceMm > 5.0,
+        `tucked skirt top smooth (relief=${ms.reliefMm.toFixed(2)} mm, minNz=${ms.minNz.toFixed(3)}, clr=${ms.clearanceMm.toFixed(2)} mm)`);
+    }
+    ch.dispose();
   }
 });

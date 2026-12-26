@@ -768,7 +768,7 @@ export function packSkinMarksTexture(marks, existingTexture = null) {
   tex.needsUpdate = true;
 
   // 3. Also pack compact 120-vec4 UBO buffer (24 prioritized moles x 4 + 4 birthmarks x 6)
-  //    for zero-sampler-slot WebGPU TSL evaluation in apps/game-client characterMaterials.ts.
+  //    for zero-sampler-slot WebGPU TSL evaluation.
   const tslBuf = marks?.tslBuf instanceof Float32Array && marks.tslBuf.length === TSL_SKIN_MARK_VEC4S * 4
     ? marks.tslBuf
     : new Float32Array(TSL_SKIN_MARK_VEC4S * 4);

@@ -42,7 +42,8 @@ MHR (Meta) learned its correctives from body scans, so it is the nearest thing t
 ## What is not right yet
 
 - **The one pose that misses the gate** is a heavy man of 70 with an arm pressed across his chest (person 105): 2.3 mm instead of 2.
-- **Shoulders** are the least certain part: farthest from MHR, and with the largest learning error.
+- **Shoulders** are the least certain part: farthest from MHR, and with the largest learning error. Raised arms are therefore not left to it alone: from 65° on, [`raisedArm.js`](../../src/raisedArm.js) smooths the skin round the shoulder, gives the body's own forms back and opens the armpit. From 48° on the skin also follows the muscles on top of the shoulder ([`shoulderMuscles.js`](../../src/shoulderMuscles.js)): the front, middle and rear deltoid and the upper trapezius, laid between the places on the bones where they begin and end, thicker as they get shorter. Without them half of the flesh over the upper arm bone went missing at 135°; with them five bodies keep 72 to 87 % of it.
+- **Clothes** follow the bent skin they were cut from ([`clothOnSkin.js`](../../src/clothOnSkin.js)); necklines, armholes, cuffs and open fronts of tops are evened out along themselves ([`hems.js`](../../src/hems.js)); collars and hoods pass over the folds of the skin.
 - **Skin sliding** is only learned roughly (about 4 to 7 mm). It does not change the shape, but a tattoo or a mole would show it.
 - **Hands, feet and head** have no correctives; they fade to plain skinning.
 - **Deep folds need many rounds.** With 2 rounds, as on the live page, an arm pressed across the chest can still cut in by several millimetres.
