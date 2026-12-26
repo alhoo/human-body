@@ -559,9 +559,9 @@ function renderForceTable() {
     + shown.map((r, i) => {
       const pct = Math.round(r.ratio * 100);
       const status = r.broken
-        ? `<span style="color:#c93228;font-weight:700">BROKEN @ ${Math.round((r.brokenAt ?? 0) * 1000)} ms</span>`
+        ? `<span class="broken">BROKEN @ ${Math.round((r.brokenAt ?? 0) * 1000)} ms</span>`
         : 'Survived';
-      return `<tr data-row-idx="${i}" style="cursor:pointer">`
+      return `<tr data-row-idx="${i}" class="row-link">`
         + `<td>${r.label}</td>`
         + `<td>${Math.round(r.peak)} / ${Math.round(r.max)} N</td>`
         + `<td>${pct}%</td>`

@@ -219,17 +219,17 @@ function renderLesionTable() {
   const list = actor.character.damages.list();
   $('count').textContent = String(list.length);
   if (!list.length) {
-    $('lesions').innerHTML = '<tr><td colspan="4" style="color:var(--muted)">No active lesions — click on skin or choose a preset.</td></tr>';
+    $('lesions').innerHTML = '<tr><td colspan="4" class="quiet">No active lesions — click on skin or choose a preset.</td></tr>';
     return;
   }
   $('lesions').innerHTML = '<thead><tr><th>Type</th><th>Region / Tissue</th><th>Stage</th><th></th></tr></thead><tbody>'
     + list.map((l, idx) => {
-      const tissueTag = l.exposedTissue?.label ? ` <span style="color:var(--muted);font-size:11px">(${l.exposedTissue.label})</span>` : '';
-      return `<tr data-focus-idx="${idx}" style="cursor:pointer">`
+      const tissueTag = l.exposedTissue?.label ? ` <span class="quiet note-small">(${l.exposedTissue.label})</span>` : '';
+      return `<tr data-focus-idx="${idx}" class="row-link">`
         + `<td>${DAMAGE_TYPES[l.type]?.label ?? l.type}</td>`
         + `<td>${String(l.region).replaceAll('_', ' ')}${tissueTag}</td>`
         + `<td>${Math.round(l.stage * 100)}%</td>`
-        + `<td><button type="button" data-remove="${l.id}" style="min-height:24px;padding:0 7px">×</button></td>`
+        + `<td><button type="button" data-remove="${l.id}" class="tiny">×</button></td>`
         + '</tr>';
     }).join('')
     + '</tbody>';

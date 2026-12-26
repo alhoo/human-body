@@ -33,7 +33,11 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+// STRICT=1: the content security policy that the built website has to live with (see build-site.mjs)
+const STRICT = process.env.STRICT ? { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'" } : {};
+
 const server = http.createServer((req, res) => {
+  for (const [k, v] of Object.entries(STRICT)) res.setHeader(k, v);
   try {
     const reqUrl = new URL(req.url || '/', `http://${HOST}:${PORT}`);
     let rel = decodeURIComponent(reqUrl.pathname);

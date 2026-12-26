@@ -2,7 +2,7 @@
 
 Parametric adult human body generator for [Three.js](https://threejs.org/) (`>=0.180.0`): 47 DNA genes produce rigged 32,520-vertex adult bodies (~5 ms per mesh) with internal anatomy, WASM joint correctives, elastic-rod hair motion, biomechanical walking/running/turning gait, procedural and baked motion clips, FACS facial expressions, stationary 3D moles and birthmarks, six biological skin damage families, conformal jewellery, live wristwatches, piercings, and 1D NeDO necklace draping.
 
-- **Live:** <https://www.anomalia.io/human-body/>
+- **Live:** <https://www.anomalia.io/human-body/> (the armpit, wind, film and Movement Lab demos need WebAssembly, which that site's security policy blocks, so they run only in a local copy)
 - **License:** [Apache License 2.0](LICENSE) (third-party data and model attributions in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the film's soundtrack is not included, see there)
 - **Node:** `>=20.0.0` (ES modules, zero runtime API keys)
 - **Public motion:** Original procedural loops, bundled physics-optimized Shuffle and Salsa motion loops (`model/clips/`), and user-supplied motion JSON clips via `human-body/motion`. Restricted AIST++ dance references are excluded from this public release.
