@@ -9,6 +9,15 @@ const show = () => {
   document.body.dataset.act = now.parentElement.dataset.act;
 };
 
+// A browser can accept a file and then fail to decode it. It does not try the next one by itself, so do that here.
+film.addEventListener('error', () => {
+  const failed = [...film.querySelectorAll('source')].find((s) => s.src === film.currentSrc), at = film.currentTime;
+  if (!film.error || !failed) return;
+  failed.remove(); film.load();
+  if (at) film.currentTime = at;
+  start();
+});
+
 film.controls = false; play.hidden = false;
 play.addEventListener('click', () => { start(); film.focus(); });
 film.addEventListener('play', () => { play.hidden = true; film.controls = true; show(); });
