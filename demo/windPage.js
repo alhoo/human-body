@@ -208,7 +208,7 @@ function poseCharacterAt(t) {
   }
   actor.root.updateMatrixWorld(true);
   actor.character.human.solve?.();
-  bend?.update({ rounds: 2 });
+  bend?.update({ live: true });
 }
 
 // Wire UI controls

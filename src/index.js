@@ -116,6 +116,14 @@ export { DENSITY, LIPID, PARTS, densityOf, fitAnatomy, loadAnatomy, parseAnatomy
 export { rigAnatomy } from './anatomyRig.js';
 export { FAT, SKIN, section } from './section.js';
 export { weighBody } from './bodyMass.js';
+export { jointLoads } from './jointLoads.js';
+export { MUSCLES, MUSCLE_NAMES, channelOf, muscleForces, muscleStrength } from './muscleForce.js';
+export { createSquat } from './squat.js';
+export { createLunge } from './lunge.js';
+export { createCurl, usualDumbbell } from './curl.js';
+export { createPushUp } from './pushUp.js';
+export { createDumbbells } from './dumbbells.js';
+export { createSkinVeil } from './skinVeil.js';
 export {
   BONE_SPECS,
   MUSCLE_SPECS,

@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SKIN_TONES } from '../src/vendor/params.js';
 import { createHuman, loadHumans } from '../src/character.js';
 import { SHY_BEAT_DURATION, SHY_BEAT_STAGES, createShyLook } from '../src/shyLook.js';
+import { steadyDraw } from './steadyDraw.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -42,6 +43,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(dark ? 0x1e2425 : 0xdde1df);
 
 const camera = new THREE.PerspectiveCamera(22, 1, 0.05, 25);
+const draw = steadyDraw(renderer, scene, camera, $('status'));
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -414,7 +416,7 @@ async function init() {
       }
       syncStageButtons();
     }
-    renderer.render(scene, camera);
+    draw();
   });
 }
 

@@ -1,6 +1,6 @@
 # The movement language
 
-Status: draft, 26 December 2026. The parser, timeline and joint-range check exist (`src/movement/`); the controller so far goes into positions and holds them. How it is to run is in [ai-controller-plan.md](ai-controller-plan.md).
+Status: draft, 26 December 2026. The parser, timeline and joint-range check exist (`src/movement/`); the controller so far moves smoothly into positions and holds them. How it is to run is in [ai-controller-plan.md](ai-controller-plan.md).
 
 One language describes what the body does, from sitting down to a backflip. A program says **what** to achieve. The controller works out **how**: joint angles, balance, push-off, finger closing.
 

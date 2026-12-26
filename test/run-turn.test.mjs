@@ -7,7 +7,7 @@ import { BONE } from '../src/vendor/bases.js';
 import { people } from './node.mjs';
 import { createGait } from '../src/gait.js';
 import { ANGLES } from '../src/gaitAngles.js';
-import { BARE, balance, gaitModel, measure, person } from './gaitCheck.mjs';
+import { BARE, balance, gaitModel, measure, person, soles } from './gaitCheck.mjs';
 
 const DRESSED = { top: { type: 'longsleeve' }, bottom: { type: 'jeans' }, shoes: { type: 'sneakers' } };
 
@@ -31,12 +31,13 @@ test('running has aerial flight, zero-slip contact, low mid-flight GRF, and huma
   ];
   for (const [label, who, outfit] of cohort) {
     const actor = person(people, who, outfit);
+    const pts = soles(actor);
     const gait = createGait(gaitModel, actor);
     const even = createGait(gaitModel, actor, { variation: 0 });
     for (const speed of [2.2, 3.2, 4.2]) {
       const wEven = even.run(speed);
-      const m = measure(actor, gait.run(speed), speed, { strides: 2 });
-      const b = balance(actor, even, wEven);
+      const m = measure(actor, gait.run(speed), speed, { strides: 2, points: pts });
+      const b = balance(actor, even, wEven, { points: pts });
       const share = m.inside.reduce((p, q) => p + q, 0) / ANGLES.length;
       const down = wEven.solution.down;
       const halfAir = (0.5 - down) * 0.35;

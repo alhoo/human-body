@@ -11,6 +11,7 @@ import { buildBellyButtonSkinData } from '../src/bellyButton.js';
 import { parseRig, restBody } from '../src/rig.js';
 import { computeNormals } from '../src/vendor/geometry.js';
 import { generateSkinMarks, projectSkinMarks } from '../src/skinMarks.js';
+import { steadyDraw } from './steadyDraw.js';
 
 const GROUPS = [
   ['Size', { age: 'Age', stature: 'Height', mass: 'Weight for height' }],
@@ -30,6 +31,9 @@ let model, rig, faces, paint, subsurface = null, muscle = null; const bodies = {
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, 1, 0.1, 30), controls = new OrbitControls(camera, renderer.domElement);
+const draw = steadyDraw(renderer, scene, camera, $('status'));
+let stale = true; // nothing moves by itself here, so it is only drawn again when something has changed
+controls.addEventListener('change', () => { stale = true; });
 controls.target.set(0, 0.88, 0); controls.minDistance = 0.22; controls.maxDistance = 9; controls.maxPolarAngle = Math.PI * 0.55;
 scene.add(new THREE.HemisphereLight(0xf4f7ff, 0x8d8478, 1.5));
 for (const [x, y, z, i] of [[2.5, 3.2, 2.6, 2.3], [-3, 1.8, 1.2, 0.6], [-0.5, 2.5, -3, 1.2]]) { const l = new THREE.DirectionalLight(0xffffff, i); l.position.set(x, y, z); scene.add(l); }
@@ -199,7 +203,7 @@ function syncSkinMarks(positions) {
     projectSkinMarks(skinMarks, positions, faces);
   }
 }
-function dress() { const on = $('swimwear').checked ? 1 : 0; suit.value.set(on, state.sex === 'female' ? on : 0); }
+function dress() { stale = true; const on = $('swimwear').checked ? 1 : 0; suit.value.set(on, state.sex === 'female' ? on : 0); }
 function place(mesh, person) {
   const g = mesh.geometry, old = g.getAttribute('position'), built = buildBody(bodies[person.sex], person, old?.array);
   sculptMuscleTone(built.positions, faces, muscle, person);
@@ -213,6 +217,7 @@ function place(mesh, person) {
 const cm = (x) => `${(x * 100).toFixed(1)} cm`;
 let person;
 function update() {
+  stale = true;
   const kind = state.sex === 'female' ? 'woman' : 'man';
   person = decodePerson(model, state.dna, { kind, age: state.age, muscleTone: state.muscleTone, bodyFat: state.sex === 'male' ? state.bodyFat : null });
   const built = place(figure, person);
@@ -274,7 +279,7 @@ function look(yaw) {
 }
 function resize() {
   const { clientWidth: w, clientHeight: h } = renderer.domElement.parentElement;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); stale = true;
 }
 
 try {
@@ -305,7 +310,7 @@ try {
   $('athletic').onclick = athletic;
   $('muscle-tone').oninput = (e) => { state.muscleTone = +e.target.value; $('muscle-tone-out').textContent = state.muscleTone.toFixed(2); schedule(); };
   for (const b of document.querySelectorAll('[data-yaw]')) b.onclick = () => look(+b.dataset.yaw);
-  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+  renderer.setAnimationLoop(() => { controls.update(); if (stale && draw()) stale = false; });
   $('status').textContent = '';
 } catch (e) {
   $('status').textContent = `The body model could not be loaded (${e.message}). Build it with tools/human-body/export.py.`;

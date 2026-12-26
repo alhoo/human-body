@@ -10,8 +10,8 @@ import { JEWELS } from './jewels.js';
 import { STAR } from './wardrobe.js';
 import { anatomyBody } from './tissue.js';
 
-export const look = { paper: '#157a78', keyI: 4.2, skyI: 0.95, env: 0.42, rim: 1.6, rimWarm: 1.8, glowI: 34, from: [-0.62, 0.7, 0.72] };
-export const grade = { exposure: 1.02, bloom: 0.26 };
+export const look = { paper: '#1a6462', keyI: 4.7, skyI: 0.54, env: 0.30, rim: 0.55, rimWarm: 1.25, glowI: 28, from: [-0.78, 0.62, 0.58] };
+export const grade = { exposure: 1.01, bloom: 0.20 };
 const SHOUT = 67.4, BPM = 60 / BEAT;
 // who, where, dancing what, and how many beats of the dance go into one of the song
 const CAST = [['senior', -1.95, 0.12, 'shuffleRunningMan', 1], ['giant', -1.02, -0.3, 'salsaMaleShines', 1], ['runner', 0, 0.3, 'shuffleGroove', 1], ['star', 1.0, 0.02, 'salsaFemaleShines', 1], ['petite', 1.92, 0.14, 'shuffle', 1]];
@@ -24,7 +24,7 @@ function steady(clip) {
 
 export async function build({ people, cast, set, group }) {
   const { cone, sign, confetti } = set.props, hat = cone.clone(); group.add(hat);
-  const who = { ...COMPANY, runner: { ...COMPANY.runner, damages: [{ type: 'bruise', region: 'left_forearm', severity: 0.7, stage: 0.6 }] }, star: { ...STAR, params: { ...STAR.params, hair: { style: 'long', color: '#201713' } }, outfit: { top: { type: 'sundress', color: '#b3261a' }, bottom: { type: 'none' }, shoes: { type: 'sneakers', color: '#f4efe6', sole: '#ffffff' } }, jewellery: JEWELS.jewellery, watch: JEWELS.watch } };
+  const who = { ...COMPANY, runner: { ...COMPANY.runner, damages: [{ type: 'bruise', region: 'left_forearm', severity: 0.7, stage: 0.6 }] }, star: { ...STAR, params: { ...STAR.params, hair: { style: 'long', color: '#201713' } }, outfit: { top: { type: 'floraldress', color: '#9e261d', pattern: 'solid' }, bottom: { type: 'none' }, shoes: { type: 'sneakers', color: '#f0ebe2', sole: '#f8f6f0' } }, jewellery: JEWELS.jewellery, watch: JEWELS.watch } };
   who.giant = { ...who.giant, axillaHair: 'trimmed' };
   const line = []; for (const [id, x, z, clip, rate] of CAST) { const p = cast({ ...who[id] }); const data = steady(await loadDanceClip(clip)); Object.assign(p, { id, x, z, clip: createMotionClip(data, p.actor), rate: (rate * BPM) / data.bpm }); line.push(p); } const by = Object.fromEntries(line.map((p) => [p.id, p]));
   const bones = await anatomyBody(people, group, { kind: 'man', seed: 31, bmi: 24.4, height: 1.84, strength: 0.9, quick: true }), salsa = steady(await loadDanceClip('shuffle')), jig = createMotionClip(salsa, bones.actor); bones.show('bones', 'organs'); bones.slice(null);
@@ -72,7 +72,7 @@ export const shots = [
   { id: 'bones', a: 65.38, moments: 4, samples: 24, cam: (t, u) => ({ pos: [lerp(-0.9, 0.2, u), 1.1, 3.85], at: [-0.36, 0.95, 0], focus: [0, 1.1, 0.1], fov: 34, lens: 0.012, radius: 1.6 }) },
   { id: 'groove', a: 66.4, moments: 4, samples: 24, cam: (t, u) => ({ pos: [lerp(-0.5, 0.1, u), 0.42, lerp(4.3, 5.2, u)], at: [0.1, lerp(1.2, 1.42, u), -0.2], focus: [0, 1.2, 0.3], fov: 34, lens: 0.014, radius: 2.4 }) },
   { id: 'body', a: SHOUT, moments: 3, samples: 26, cam: (t, u) => { const w = ease(0, 0.55, u); return { pos: [lerp(0.1, -0.3, u), lerp(0.5, 1.2, w), lerp(5.3, 6.5, w)], at: [0, lerp(1.42, 1.36, w), -0.2], focus: [0, 1.2, 0.2], fov: 34, lens: 0.012, radius: 3, shake: 0.02 * Math.exp(-(t - SHOUT) * 8) }; } },
-  { id: 'wink', a: 71.5, moments: 2, samples: 30, look: { keyI: 3.6, glowI: 22, skyI: 0.8 }, cam: (t, u, A) => { const e = A.by.runner.eyes(); return { pos: [0.1, 1.63, 0.3 + lerp(1.12, 0.98, u)], at: [0, 1.62, 0.36], focus: e.toArray(), fov: 28, lens: 0.009, radius: 0.8 }; }, expose: (t) => ({ fade: 1 - ease(72.94, 73, t) }) },
+  { id: 'wink', a: 71.5, moments: 2, samples: 30, look: { keyI: 4.0, glowI: 18, skyI: 0.52 }, cam: (t, u, A) => { const e = A.by.runner.eyes(); return { pos: [0.1, 1.63, 0.3 + lerp(1.12, 0.98, u)], at: [0, 1.62, 0.36], focus: e.toArray(), fov: 28, lens: 0.009, radius: 0.8 }; }, expose: (t) => ({ fade: 1 - ease(72.94, 73, t) }) },
 ];
 
 name(62.6, 64.2, 'Dances from video', 'human-body/motion'); name(64.42, 65.3, 'At any age', 'human-body/motion'); name(65.45, 66.35, 'Anatomy that dances along', 'human-body/anatomyRig');

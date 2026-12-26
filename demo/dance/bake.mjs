@@ -11,12 +11,13 @@ import { rigAnatomy } from '../../src/anatomyRig.js';
 import { section } from '../../src/section.js';
 import { buildLattice } from './lattice.js';
 import { clothTopology, nightdress, onSkin } from './pattern.js';
-import { choreograph, LEAD, LENGTH, WHO } from './choreography.js';
 import { createHairMotion } from '../../src/hairMotion.js';
 
+// `node bake.mjs scene swing`: the short dance of swing.js, into out/swing
+const dance = process.argv[2] === 'scene' && process.argv[3] ? process.argv[3] : null, { choreograph, FLESH = {}, LEAD, LENGTH, WHO } = await import(dance ? `./${dance}.js` : './choreography.js');
 export const KEY_RATE = 120;
 export const CLOTH = { density: 0.12, tri_ke: 12, tri_ka: 25, edge_ke: 1.2e-5, friction: 0.28, cloth_friction: 0.3, body_contact_radius: 0.005, body_contact_stiffness: 2000, cloth_contact_radius: 0.002, cloth_contact_stiffness: 1000, iterations: 5 }; // satin of 120 g per square metre; the rest as in the reference's jump.yaml and rumba.yaml
-const none = { type: 'none' }, here = new URL('./', import.meta.url), size = +(process.env.CELL ?? 0.018);
+const none = { type: 'none' }, here = new URL('./', import.meta.url), to = new URL(dance ? `out/${dance}/` : 'out/', here), size = +(process.env.CELL ?? 0.018);
 const read = async (f) => { const b = fs.readFileSync(new URL(`../../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 
 export async function build() {
@@ -45,9 +46,9 @@ export function appendHairBlocks(character, headBoneIndex, write, one) {
 }
 
 if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of the body, in out/stance.json
-  const clock = (t0 = performance.now()) => () => `${((performance.now() - t0) / 1000).toFixed(1)} s`, t = clock(); fs.mkdirSync(new URL('out/', here), { recursive: true });
+  const clock = (t0 = performance.now()) => () => `${((performance.now() - t0) / 1000).toFixed(1)} s`, t = clock(); fs.mkdirSync(to, { recursive: true });
   const { actor, inside, move, a } = await build(), { rig, faces } = people, c = actor.character, S = inside.rest.positions; console.log('body', c.person.height.toFixed(2), 'm', c.person.weight.toFixed(1), 'kg', t());
-  const L = buildLattice(people, inside, { size }); console.log('lattice', L.cells, 'cells', L.rest.length / 3, 'nodes', L.tets.length / 4, 'tets', L.pinned.reduce((s, x) => s + x, 0), 'held,', L.hold.reduce((s, x) => s + (x > 0), 0), 'tied', L.mass.reduce((s, x) => s + x, 0).toFixed(1), 'kg', t());
+  const L = buildLattice(people, inside, { size, ...FLESH }); console.log('lattice', L.cells, 'cells', L.rest.length / 3, 'nodes', L.tets.length / 4, 'tets', L.pinned.reduce((s, x) => s + x, 0), 'held,', L.hold.reduce((s, x) => s + (x > 0), 0), 'tied', L.mass.reduce((s, x) => s + x, 0).toFixed(1), 'kg', t());
   const J = (n) => inside.rest.joints[rig.joints.indexOf(n)], region = a.skinRegion, trunk = new Set(), near = (j) => { const q = J(j); return (v) => Math.hypot(S[v * 3] - q[0], S[v * 3 + 1] - q[1], S[v * 3 + 2] - q[2]); };
   // the dress is cut round trunk and legs: points that an arm carries are left out
   const armBones = new Set(rig.names.map((n, i) => (/UpperArm|Forearm|Hand|elbow|arm|finger|thumb|index|middle|ring|pinky/i.test(n) ? i : -1))); const use = (v) => { let s = 0; for (let k = v * 4; k < v * 4 + 4; k++) if (armBones.has(rig.skinIndex[k])) s += rig.skinWeight[k]; return s < 0.35 && S[v * 3 + 1] < J('neck')[1] + 0.03; }; void region; void trunk; void near;
@@ -70,7 +71,7 @@ if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of t
   console.log('motion', frames, 'keys', nb, 'bones; scale of the frame', new THREE.Vector3().setFromMatrixScale(W).x.toFixed(5), 'lowest skin', low.map((x) => (x * 1000).toFixed(0)).join('..'), 'mm; hips go', away.toFixed(2), 'm', t());
   { const acc = track.map((p, i) => { const a = track[Math.max(0, i - 3)], b = track[Math.min(frames - 1, i + 3)]; return Math.hypot(...[0, 1, 2].map((k) => a[k] - 2 * p[k] + b[k])) * (KEY_RATE / 3) ** 2; }), out = []; for (let s = -LEAD; s < LENGTH; s += 0.5) out.push(`${s.toFixed(1)}:${Math.max(...acc.slice(Math.round((s + LEAD) * KEY_RATE), Math.round((s + LEAD + 0.5) * KEY_RATE))).toFixed(0)}`); console.log('hardest pull at the hips in m/s2, every half second:', out.join(' ')); }
   // file
-  const skinWeight = Float32Array.from(rig.skinWeight), at = L.locate(S), f = fs.openSync(new URL('out/scene.bin', here), 'w'), write = (name, data) => { const h = Buffer.alloc(36); h.write(name, 0, 23); h.writeInt32LE(data instanceof Float32Array ? 0 : 1, 24); h.writeBigInt64LE(BigInt(data.length), 28); fs.writeSync(f, h); fs.writeSync(f, new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); }, one = (name, x) => write(name, Float32Array.of(x));
+  const skinWeight = Float32Array.from(rig.skinWeight), at = L.locate(S), f = fs.openSync(new URL('scene.bin', to), 'w'), write = (name, data) => { const h = Buffer.alloc(36); h.write(name, 0, 23); h.writeInt32LE(data instanceof Float32Array ? 0 : 1, 24); h.writeBigInt64LE(BigInt(data.length), 28); fs.writeSync(f, h); fs.writeSync(f, new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); }, one = (name, x) => write(name, Float32Array.of(x));
   one('bones', nb); one('keyRate', KEY_RATE); one('keyStart', -LEAD); one('start', -LEAD); one('end', LENGTH); one('fps', 100); one('dt', 1 / 300); one('tissueDt', 1 / 200); one('poisson', 0.45); one('tissueDamping', 2.45); one('tissueTolerance', 4e-3); for (const [k, v] of Object.entries(CLOTH)) one(k, v);
   write('keys', floats); write('nodeRest', L.rest); write('nodeMass', L.mass); write('nodePin', L.pinned); write('nodeHold', L.hold); one('nodePer', L.per); write('nodeBone', L.nodeBone); write('nodeWeight', L.nodeWeight); write('tets', L.tets); write('tetE', L.tetE); write('tetVol', L.tetVol);
   write('skinRest', Float32Array.from(S)); write('skinBone', Int32Array.from(rig.skinIndex, (x) => x + L.bones)); write('skinWeight', skinWeight); write('skinCell', at.cell); write('skinShare', at.share); write('bodyFaces', Int32Array.from(Array.from(a.skinFace).flatMap((q) => [faces[q * 3], faces[q * 3 + 1], faces[q * 3 + 2]])));
@@ -87,7 +88,7 @@ if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of t
     const sBox = [zLo[0] - 0.008, -0.004, zHi[0] + 0.008, hi[1] + 0.004], ss = section(inside, faces, { axis: 0, at: sx, pitch: p, box: sBox }), sw = Math.ceil(ss.width / step), sh = Math.ceil(ss.rows / step), SP = new Float32Array((sw + 1) * (sh + 1) * 3);
     for (let j = 0; j <= sh; j++) for (let i = 0; i <= sw; i++) SP.set([sx, sBox[1] + j * step * p, sBox[0] + i * step * p], (j * (sw + 1) + i) * 3);
     const sq = L.locate(SP); write('sagSize', Int32Array.of(ss.width, ss.rows, step, sw, sh)); write('sagAt', Float32Array.of(sx)); write('sagLabels', Int32Array.from(ss.labels)); write('sagCell', sq.cell); write('sagShare', sq.share);
-    fs.writeFileSync(new URL('out/tissues.json', here), JSON.stringify(a.tissues.map((x) => [x.name, x.layer]))); }
+    fs.writeFileSync(new URL('tissues.json', to), JSON.stringify(a.tissues.map((x) => [x.name, x.layer]))); }
   appendHairBlocks(c, L.bones + rig.names.indexOf('Bip01_Head'), write, one);
-  fs.closeSync(f); console.log('written', (fs.statSync(new URL('out/scene.bin', here)).size / 1e6).toFixed(0), 'MB', t());
+  fs.closeSync(f); console.log('written', (fs.statSync(new URL('scene.bin', to)).size / 1e6).toFixed(0), 'MB', t());
 }

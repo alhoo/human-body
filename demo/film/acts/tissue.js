@@ -10,8 +10,8 @@ import { loadBakedDanceStage } from '../../bakedDanceStage.js';
 import { V, clamp, ease, lerp, shadows } from '../cast.js';
 import { name } from '../titles.js';
 
-export const look = { paper: '#16324c', keyI: 4.4, skyI: 0.9, env: 0.55, rim: 2, rimWarm: 1.8, glowI: 27, from: [-0.7, 0.62, 0.66] };
-export const grade = { exposure: 1.04, bloom: 0.2 };
+export const look = { paper: '#19354d', keyI: 4.7, skyI: 0.54, env: 0.42, rim: 0.65, rimWarm: 1.35, glowI: 22, from: [-0.78, 0.60, 0.58] };
+export const grade = { exposure: 1.03, bloom: 0.16 };
 export const solves = true; // the dancer is worked out on the processor, vertex by vertex: see ../between.js
 
 /** A body whose tissues can be seen: `show` layers, `slice` at a share of its depth (null: whole). */
@@ -25,19 +25,15 @@ export async function anatomyBody(people, parent, { kind, seed, bmi, height, str
     slice(share) { for (const m of view.materials) if (Boolean(m.clippingPlanes?.length) !== (share !== null)) { m.clippingPlanes = share === null ? null : [knife]; m.needsUpdate = true; } if (share === null) { view.cut(null); return; } const at = lo + (hi - lo) * share + 1e-5; view.cut({ axis: 2, at, pitch: 0.0013, posed: true }); home.setComponents(0, 0, -1, at); knife.copy(home).applyMatrix4(c.human.root.parent.matrixWorld); } };
 }
 
-// when the dancer's own clock runs: shimmy-bounce for front bust + tets, hip-shake for rear gluteus maximus, freeze rebound for cutaway, then satin spin
-const CLOCK = [[51.7, 1.15], [53.2, 2.65], [54.52, 5.75], [56.12, 7.35], [57.1, 10.62], [58.06, 11.58], [59.85, 12.17]];
-const dance = (t) => {
-  if (t >= 56.12 && t < 57.1) return 8.77;
-  if (t >= 53.2 && t < 54.52) return lerp(4.35, 5.75, clamp((t - 53.2) / (54.52 - 53.2)));
-  if (t >= 54.52 && t < 56.12) return lerp(6.48, 7.68, clamp((t - 54.52) / (56.12 - 54.52)));
-  const i = Math.max(0, Math.min(CLOCK.length - 2, CLOCK.findLastIndex(([a]) => t >= a))), [a, x] = CLOCK[i], [b, y] = CLOCK[i + 1];
-  return lerp(x, y, clamp((t - a) / (b - a)));
-};
+// the dancer's own clock: for each shot, when it starts, the second of the dance it starts with, and how fast she dances (1: as she was simulated)
+const CLOCK = { tets: [51.7, 1.525, 0.5], glutes: [53.2, 4.705, 0.53], ounce: [54.5, 6.48, 0.375], slice: [56.1, 8.77, 0], spin: [57.1, 0.75, 0.8] };
+const dance = (t, id) => { const [a, from, speed] = CLOCK[id]; return from + Math.max(0, t - a) * speed; };
 
 export async function build({ people, group, cast }) {
   const stage = new T3.Group(), clinic = new T3.Group(); group.add(stage, clinic);
-  const baked = await loadBakedDanceStage(people, stage); if (!baked) throw new Error('demo/dance/out is missing: bake the dance first (demo/dance/README.md)'); shadows(baked.left);
+  const long = new T3.Group(), short = new T3.Group(); stage.add(long, short); const baked = await loadBakedDanceStage(people, long); if (!baked) throw new Error('demo/dance/out is missing: bake the dance first (demo/dance/README.md)'); shadows(baked.left);
+  // the satin shot is a dance of its own, simulated apart (demo/dance/swing.js)
+  const swing = await loadBakedDanceStage(people, short, { dance: 'swing' }); if (!swing) throw new Error('demo/dance/out/swing is missing: bake it (demo/dance/README.md)'); shadows(swing.left); swing.setMode({ dress: 'satin', under: 'bikini', showCut: false });
   const man = await anatomyBody(people, clinic, { kind: 'man', seed: 33, bmi: 24.6, height: 1.8, strength: 0.85 }); man.show('muscles', 'bones', 'organs', 'filling');
 
   // the tetrahedra of the solver across the body (now including breast & glute volumes), drawn slightly shrunken and coloured by displacement from the bones
@@ -46,19 +42,22 @@ export async function build({ people, group, cast }) {
   const FACE = [0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3], cool = new T3.Color('#8fd0bd'), warm = new T3.Color('#ff8a3d'), q = new Float32Array(12);
   const solids = () => { for (let e = 0; e < n; e++) { let x = 0, y = 0, z = 0, m = 0; for (let k = 0; k < 4; k++) { const o = tets[e * 4 + k] * 3; q[k * 3] = nodes[o]; q[k * 3 + 1] = nodes[o + 1]; q[k * 3 + 2] = nodes[o + 2]; x += q[k * 3] / 4; y += q[k * 3 + 1] / 4; z += q[k * 3 + 2] / 4; m += Math.hypot(moved[o], moved[o + 1], moved[o + 2]) / 4; } const h = clamp(m / 0.028), r = lerp(cool.r, warm.r, h), g = lerp(cool.g, warm.g, h), b = lerp(cool.b, warm.b, h); for (let k = 0; k < 12; k++) { const i = e * 36 + k * 3, o = FACE[k] * 3; P[i] = x + 0.8 * (q[o] - x); P[i + 1] = y + 0.8 * (q[o + 1] - y); P[i + 2] = z + 0.8 * (q[o + 2] - z); C[i] = r; C[i + 1] = g; C[i + 2] = b; } } geo.attributes.position.needsUpdate = geo.attributes.color.needsUpdate = true; };
   const skins = new Set(); baked.left.traverse((o) => { if (o.isMesh && o !== cells && o !== baked.satin) for (const m of [].concat(o.material)) skins.add(m); }); for (const m of skins) { m.clippingPlanes = [above]; m.needsUpdate = true; }
+  // the highest blocks at her neck: skin gives way up to there and no higher, or her head would float when she dips
+  const collar = [...new Set(tets)].filter((o) => rest[o * 3 + 1] > 1.40 && rest[o * 3 + 1] < 1.425 && Math.abs(rest[o * 3]) < 0.055), neck = () => collar.reduce((low, o) => Math.min(low, nodes[o * 3 + 1]), Infinity) - 0.004;
   let mode = ''; const camera = new T3.PerspectiveCamera(); let hips = V();
 
   function update(t, s) {
-    const slice = s.id === 'slice'; stage.visible = !slice; clinic.visible = slice;
+    const slice = s.id === 'slice', satin = s.id === 'spin'; stage.visible = !slice; clinic.visible = slice; long.visible = !satin; short.visible = satin;
     if (slice) { const u = (t - 56.12) / 0.98; man.actor.root.position.set(0, 0, 0); man.actor.root.rotation.y = lerp(-0.34, 0.12, ease(0, 1, u)); poseIdle(man.actor, t); const c = man.c.human; for (const [b, x, z] of [['L_UpperArm', 10, -26], ['R_UpperArm', 10, 26], ['L_Forearm', -8, 0], ['R_Forearm', -8, 0]]) c.byName[`Bip01_${b}`].quaternion.setFromEuler(new T3.Euler(x * T3.MathUtils.DEG2RAD, 0, z * T3.MathUtils.DEG2RAD, 'YXZ')); c.solve(); man.solve(); man.slice(lerp(0.86, 0.5, ease(0.02, 0.8, u))); return; }
+    if (satin) { const at = s.cam(t, (t - s.a) / (s.b - s.a), { hips: () => hips }); camera.position.set(...at.pos); swing.update(dance(t, s.id), camera); return; }
     if (mode !== s.id) {
       mode = s.id;
       const inBikini = s.id === 'tets' || s.id === 'glutes' || s.id === 'ounce';
       baked.setMode({ dress: inBikini ? 'bikini' : 'satin', showCut: s.id === 'ounce', cutAxis: s.id === 'ounce' ? 'sag' : 'cor', apart: 0.48, cutYaw: s.id === 'ounce' ? -1.45 : 0.1, yaw: s.id === 'glutes' ? Math.PI - 0.28 : 0 });
     }
-    const at = s.cam(t, 0, { hips: () => hips }); camera.position.set(...at.pos); const { hipX, hipZ } = baked.update(dance(t), camera); hips = V(hipX, 0.95, hipZ);
+    const at = s.cam(t, 0, { hips: () => hips }); camera.position.set(...at.pos); const { hipX, hipZ } = baked.update(dance(t, s.id), camera); hips = V(hipX, 0.95, hipZ);
     // from the feet up to the chin during `tets`, skin gives way to the 3D neo-Hookean lattice; `glutes` shows pure bare skin & bikini gluteus maximus shake
-    const h = s.id === 'tets' ? lerp(-0.05, 1.41, ease(52.15, 53.05, t)) : -1; above.constant = -h; below.constant = h; cells.visible = h > -0.04; if (cells.visible) solids();
+    const h = s.id === 'tets' ? lerp(-0.05, neck(), ease(52.15, 53.05, t)) : -1; above.constant = -h; below.constant = h; cells.visible = h > -0.04; if (cells.visible) solids();
   }
   return { update, hips: () => hips };
 }

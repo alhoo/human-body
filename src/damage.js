@@ -26,6 +26,7 @@
 //                        crimson vascularized subdermal fascicles, deep maroon venous clot pooling, cavity AO,
 //                        and ultra-glossy wet blood/serous specular film.
 
+import { cellSearch } from './cellNoise.js';
 import * as THREE from 'three';
 import { clamp, computeNormals, noise3, rng, smoothstep } from './vendor/geometry.js';
 
@@ -292,6 +293,7 @@ export function computeInnerCavityMask(positions, faces, paint, rig) {
   const yLo = mouthY - 0.048 * s;
   const yHi = topY;
   const frontTris = [];
+  let fxMin = Infinity, fxMax = -Infinity, fyMin = Infinity, fyMax = -Infinity;
   for (let t = 0; t < faces.length; t += 3) {
     const a = faces[t], b = faces[t + 1], c = faces[t + 2];
     if (paint[a * 3 + 2] > 0 || paint[b * 3 + 2] > 0 || paint[c * 3 + 2] > 0) continue;
@@ -301,22 +303,49 @@ export function computeInnerCavityMask(positions, faces, paint, rig) {
     if (Math.max(az, bz, cz) < 0.03) continue;
     const ax = positions[a * 3], bx = positions[b * 3], cx = positions[c * 3];
     if (Math.min(Math.abs(ax), Math.abs(bx), Math.abs(cx)) > 0.068 * s) continue;
-    frontTris.push([
-      ax, ay, az, bx, by, bz, cx, cy, cz,
-      Math.min(ax, bx, cx), Math.max(ax, bx, cx),
-      Math.min(ay, by, cy), Math.max(ay, by, cy),
-    ]);
+    const lx = Math.min(ax, bx, cx), hx = Math.max(ax, bx, cx);
+    const ly = Math.min(ay, by, cy), hy = Math.max(ay, by, cy);
+    if (lx < fxMin) fxMin = lx;
+    if (hx > fxMax) fxMax = hx;
+    if (ly < fyMin) fyMin = ly;
+    if (hy > fyMax) fyMax = hy;
+    frontTris.push([ax, ay, az, bx, by, bz, cx, cy, cz, lx, hx, ly, hy]);
+  }
+  if (!frontTris.length) return mask;
+
+  const inv = 1 / 0.0025;
+  const gw = Math.max(1, Math.floor((fxMax - fxMin) * inv) + 1);
+  const gh = Math.max(1, Math.floor((fyMax - fyMin) * inv) + 1);
+  const grid = new Array(gw * gh);
+  for (let i = 0; i < frontTris.length; i++) {
+    const tr = frontTris[i];
+    const gx0 = Math.max(0, Math.floor((tr[9] - fxMin) * inv));
+    const gx1 = Math.min(gw - 1, Math.floor((tr[10] - fxMin) * inv));
+    const gy0 = Math.max(0, Math.floor((tr[11] - fyMin) * inv));
+    const gy1 = Math.min(gh - 1, Math.floor((tr[12] - fyMin) * inv));
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const row = gy * gw;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const idx = row + gx;
+        if (grid[idx]) grid[idx].push(tr);
+        else grid[idx] = [tr];
+      }
+    }
   }
 
-  const lipsSet = new Set(rig.lips);
+  const isLip = new Uint8Array(n);
+  for (let i = 0; i < rig.lips.length; i++) isLip[rig.lips[i]] = 1;
   for (let v = 0; v < n; v++) {
-    if (paint[v * 3 + 2] > 0) continue;
+    if (paint[v * 3 + 2] > 0 || isLip[v]) continue; // keep exposed vermilion lip skin outer-eligible
     const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
     if (y < yLo || y > yHi || Math.abs(x) > 0.056 * s || z < 0.01) continue;
-    if (lipsSet.has(v)) continue; // keep exposed vermilion lip skin outer-eligible
+    const gx = Math.floor((x - fxMin) * inv), gy = Math.floor((y - fyMin) * inv);
+    if (gx < 0 || gx >= gw || gy < 0 || gy >= gh) continue;
+    const bucket = grid[gy * gw + gx];
+    if (!bucket) continue;
     let bestZ = -9;
-    for (let i = 0; i < frontTris.length; i++) {
-      const tr = frontTris[i];
+    for (let i = 0; i < bucket.length; i++) {
+      const tr = bucket[i];
       if (x < tr[9] || x > tr[10] || y < tr[11] || y > tr[12]) continue;
       const det = (tr[3] - tr[0]) * (tr[7] - tr[1]) - (tr[6] - tr[0]) * (tr[4] - tr[1]);
       if (Math.abs(det) < 1e-12) continue;
@@ -1777,7 +1806,11 @@ export function evaluateDamageAt(
 // (Zero derivatives inside non-uniform branches; uses hoisted `pixFoot`!)
 // ---------------------------------------------------------------------------
 
+const LOBULE_CELLS = cellSearch({ lo: '0.14', span: '0.72', reach: 1, hit: 'if ( dist2 < d1 ) { d2 = d1; d1 = dist2; } else if ( dist2 < d2 ) d2 = dist2;' });
+
+// Only in shaders with HB_DAMAGE defined: it doubles the skin shader, which DirectX is slow to compile. See `prepare` below.
 export const DAMAGE_SKIN_GLSL = /* glsl */`
+#ifdef HB_DAMAGE
 uniform int uDamageCount;
 uniform sampler2D uDamageTex;
 
@@ -1788,32 +1821,10 @@ vec2 hbVoronoiLobule( vec3 p ) {
     cgNoise( p * 0.52 + vec3( 14.3, 2.8, 9.2 ) ) - 0.5,
     cgNoise( p * 0.52 + vec3( 6.7, 19.1, 4.5 ) ) - 0.5
   ) * 0.68;
-  vec3 q = p + warp;
-  vec3 ip = floor( q );
-  vec3 fp = fract( q );
+  p += warp;
   float d1 = 8.0;
   float d2 = 8.0;
-  for ( int z = -1; z <= 1; z++ ) {
-    for ( int y = -1; y <= 1; y++ ) {
-      for ( int x = -1; x <= 1; x++ ) {
-        vec3 nb = vec3( float( x ), float( y ), float( z ) );
-        vec3 cell = ip + nb;
-        vec3 jit = vec3(
-          cgHash( cell ),
-          cgHash( cell + vec3( 17.3, 5.1, 9.7 ) ),
-          cgHash( cell + vec3( 3.9, 23.7, 13.1 ) )
-        );
-        vec3 r = nb + 0.14 + 0.72 * jit - fp;
-        float dist2 = dot( r, r );
-        if ( dist2 < d1 ) {
-          d2 = d1;
-          d1 = dist2;
-        } else if ( dist2 < d2 ) {
-          d2 = dist2;
-        }
-      }
-    }
-  }
+  ${LOBULE_CELLS}
   float r1 = sqrt( d1 );
   float r2 = sqrt( d2 );
   float edge = r2 - r1;
@@ -1822,6 +1833,8 @@ vec2 hbVoronoiLobule( vec3 p ) {
   float dome = cleft * cleft * ( 3.0 - 2.0 * cleft ) * crown;
   return vec2( dome, edge );
 }
+
+#endif
 
 struct HbDamageOut {
   vec3 color;
@@ -1835,6 +1848,7 @@ struct HbDamageOut {
   vec3 skinPull;
 };
 
+#ifdef HB_DAMAGE
 HbDamageOut hbEvaluateDamages(
   vec3 restP,
   vec4 restNormCavity,
@@ -1864,13 +1878,12 @@ HbDamageOut hbEvaluateDamages(
 
   for ( int i = 0; i < 32; i++ ) {
     if ( i >= uDamageCount ) break;
-    float rowV = ( float( i ) + 0.5 ) / 32.0;
-    vec4 row0 = texture2D( uDamageTex, vec2( 0.10, rowV ) );
+    vec4 row0 = texelFetch( uDamageTex, ivec2( 0, i ), 0 );
     vec3 d = restP - row0.xyz;
     float boundR = row0.w;
     if ( dot( d, d ) > boundR * boundR ) continue;
 
-    vec4 row1 = texture2D( uDamageTex, vec2( 0.30, rowV ) );
+    vec4 row1 = texelFetch( uDamageTex, ivec2( 1, i ), 0 );
     vec3 n0 = row1.xyz;
     float facing = smoothstep( -0.12, 0.28, dot( nRest, n0 ) );
     float wN = dot( d, n0 );
@@ -1879,8 +1892,8 @@ HbDamageOut hbEvaluateDamages(
     float gate = facing * boundFade * ( 1.0 - smoothstep( slabLim * 0.65, slabLim, abs( wN ) ) ) * innerGate;
     if ( gate <= 0.0001 ) continue;
 
-    vec4 row2 = texture2D( uDamageTex, vec2( 0.50, rowV ) );
-    vec4 row3 = texture2D( uDamageTex, vec2( 0.70, rowV ) );
+    vec4 row2 = texelFetch( uDamageTex, ivec2( 2, i ), 0 );
+    vec4 row3 = texelFetch( uDamageTex, ivec2( 3, i ), 0 );
     vec3 t0 = row2.xyz;
     vec3 b0 = normalize( cross( n0, t0 ) );
     float u = dot( d, t0 );
@@ -2238,7 +2251,7 @@ HbDamageOut hbEvaluateDamages(
       // 6. FLESH WOUND (Refs 4 & 5 + Phase 3 Anatomy: thick rolled lips, dense crumbs, Voronoi fat, aperiodic muscle/tendon/bone)
       float s = u / rU;
       if ( abs( s ) < 1.46 ) {
-        vec4 row4 = texture2D( uDamageTex, vec2( 0.90, rowV ) );
+        vec4 row4 = texelFetch( uDamageTex, ivec2( 4, i ), 0 );
         float dermisM = max( 0.0008, row4.x > 0.0001 ? row4.x : 0.0015 );
         float fatM = max( 0.00025, row4.y > 0.00005 ? row4.y : 0.0038 );
         float deepCode = row4.z;
@@ -2476,6 +2489,7 @@ HbDamageOut hbEvaluateDamages(
   }
   return res;
 }
+#endif
 `;
 
 // ---------------------------------------------------------------------------
@@ -2567,12 +2581,13 @@ export function createDamageController(people, character, { innerMask = null } =
   const headMesh = character.meshes?.head;
   if (!bodyMesh || !headMesh) throw new Error('Character lacks body/head skin meshes');
 
-  const cavityMask = innerMask ?? computeInnerCavityMask(
-    character.rest.positions,
+  let cavityMask = innerMask;
+  const getCavityMask = () => (cavityMask ??= computeInnerCavityMask(
+    character.damageBasePositions ?? character.rest.positions,
     people.faces,
     people.paint,
     people.rig,
-  );
+  ));
 
   // Immutable clean rest-space baselines for exact bit-identical restoration on clear()
   character.damageBasePositions = new Float32Array(character.rest.positions);
@@ -2613,6 +2628,16 @@ export function createDamageController(people, character, { innerMask = null } =
   let lesions = [];
   let deformed = false;
 
+  /** Put the wounds into the skin shader. It stays there, so that healing and hurting do not compile it again. */
+  function prepare() {
+    for (const { mesh } of meshSnapshots) {
+      const mat = mesh.material;
+      if (!mat.userData.uniforms?.uDamageCount || mat.defines?.HB_DAMAGE) continue;
+      mat.defines = { ...mat.defines, HB_DAMAGE: 1 };
+      mat.needsUpdate = true;
+    }
+  }
+
   function syncGpuAndGeometry() {
     if (lesions.length > MAX_DAMAGES) {
       // Keep highest-severity / most recent lesions within GPU cap
@@ -2650,6 +2675,7 @@ export function createDamageController(people, character, { innerMask = null } =
     }
     damageTex.needsUpdate = true;
     countBox.value = lesions.length;
+    if (lesions.length) prepare();
 
     for (const { mesh } of meshSnapshots) {
       for (const mat of [].concat(mesh.material)) {
@@ -2725,11 +2751,12 @@ export function createDamageController(people, character, { innerMask = null } =
     const ox = qx + nx0 * 0.036, oy = qy + ny0 * 0.036, oz = qz + nz0 * 0.036;
     const dx = -nx0, dy = -ny0, dz = -nz0;
 
+    const cm = getCavityMask();
     let bestHit = null;
     for (let t = 0; t < faces.length; t += 3) {
       const ia = faces[t], ib = faces[t + 1], ic = faces[t + 2];
       if (paint[ia * 3 + 2] > 0 || paint[ib * 3 + 2] > 0 || paint[ic * 3 + 2] > 0) continue;
-      if (cavityMask && (cavityMask[ia] > 0.5 || cavityMask[ib] > 0.5 || cavityMask[ic] > 0.5)) continue;
+      if (cm && (cm[ia] > 0.5 || cm[ib] > 0.5 || cm[ic] > 0.5)) continue;
       const ax = P[ia * 3], ay = P[ia * 3 + 1], az = P[ia * 3 + 2];
       if (Math.abs(ax - qx) > 0.055 || Math.abs(ay - qy) > 0.055 || Math.abs(az - qz) > 0.055) continue;
       const bx = P[ib * 3], by = P[ib * 3 + 1], bz = P[ib * 3 + 2];
@@ -2755,7 +2782,7 @@ export function createDamageController(people, character, { innerMask = null } =
     if (!bestHit) {
       let bestD2 = Infinity, bestV = -1;
       for (let v = 0; v < P.length / 3; v++) {
-        if (paint[v * 3 + 2] > 0 || (cavityMask && cavityMask[v] > 0.5)) continue;
+        if (paint[v * 3 + 2] > 0 || (cm && cm[v] > 0.5)) continue;
         const vx = P[v * 3] - qx, vy = P[v * 3 + 1] - qy, vz = P[v * 3 + 2] - qz;
         const d2 = vx * vx + vy * vy + vz * vz;
         if (d2 > 0.055 * 0.055) continue;
@@ -2825,7 +2852,7 @@ export function createDamageController(people, character, { innerMask = null } =
         offsetAlong: jitterAlong,
         offsetAround: jitterAround,
         angle,
-        innerMask: cavityMask,
+        innerMask: getCavityMask(),
       });
     }
 
@@ -2876,6 +2903,8 @@ export function createDamageController(people, character, { innerMask = null } =
 
   const controller = {
     texture: damageTex,
+    /** Compile the skin with wounds from the start, where they are sure to come, rather than at the first one. */
+    prepare,
     get count() { return lesions.length; },
     list() {
       return lesions.map((l) => ({

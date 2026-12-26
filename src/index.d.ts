@@ -661,3 +661,53 @@ export declare function createRagdoll(actor: Record<string, any>, options: { peo
 export declare const THRESHOLDS: Readonly<Record<'rash' | 'graze' | 'bruise' | 'split', readonly [number, number]>>;
 export declare function woundsFromImpacts(felt: ImpactPoint[], options?: { most?: number; ageHours?: number; seed?: number; trauma?: TraumaReport | null }): Array<Record<string, any>>;
 export declare function weighBody(character: Record<string, any>): { weight: number; litres: number; parts: Array<{ bone: number; mass: number; centre: [number, number, number]; points: number[][] }> };
+/** A movement that repeats: `pose` places the actor at a time and returns the distance walked, `stands` tells whether a foot is on the floor. */
+export interface RepeatingMotion {
+  period: number; pose(seconds: number): number | void; stands(seconds: number, side: 'L' | 'R'): boolean;
+  /** Weights in the hands, placed in the rest pose. */ held?: HeldWeight[];
+  /** Where the hands bear on the floor all the time, in the rest pose; `may`: how much of its share a spot takes. */ palms?: Array<{ side: 'L' | 'R'; at: [number, number, number]; may: number }>;
+  /** Feet that are set down flat and stay, instead of rolling from heel to toe. */ planted?: boolean;
+  /** Hertz up to which the movement counts, instead of what follows from its period. */ quick?: number;
+}
+export interface HeldWeight { side: 'L' | 'R'; kg: number; at: [number, number, number]; axis?: [number, number, number]; radius?: number; thick?: number; grip?: number }
+export interface JointLoads {
+  frames: number; period: number; kg: number;
+  /** Newton metres that hold each joint, by bone and frame. */ moments: Record<string, Array<[number, number, number]>>;
+  /** Newtons of the floor on each foot, by frame. */ ground: Record<'L' | 'R', Array<[number, number, number]>>;
+  /** The same for each hand. */ hands: Record<'L' | 'R', Array<[number, number, number]>>;
+  /** What the feet leave unexplained: body weight, and body weight x metre. */ missing: { force: number; moment: number };
+  [more: string]: any;
+}
+export declare function jointLoads(actor: Record<string, any>, motion: RepeatingMotion, options?: { frames?: number; cutoff?: number; early?: number; mass?: Record<string, any> }): JointLoads;
+export declare function createSquat(actor: Record<string, any>, options?: { knees?: number; lean?: number; seconds?: [number, number, number, number]; mass?: Record<string, any> }): RepeatingMotion & { mode: 'squat'; knees: number; ankles: number; lean: number; depth(seconds: number): number };
+export declare function createLunge(actor: Record<string, any>, options?: { length?: number; knee?: number; seconds?: number; mass?: Record<string, any> }): RepeatingMotion & { mode: 'lunge'; step: number; speed: number; knees: number[]; reach: number };
+export declare function createCurl(actor: Record<string, any>, options?: { kg?: number; elbow?: number; seconds?: [number, number, number, number]; mass?: Record<string, any> }): RepeatingMotion & { mode: 'curl'; kg: number; held: HeldWeight[]; elbow: number; wide: number; lean: number; bent(seconds: number): number };
+export declare function usualDumbbell(person: Record<string, any>): number;
+export declare function createPushUp(actor: Record<string, any>, options?: { elbow?: number; seconds?: [number, number, number, number]; mass?: Record<string, any> }): RepeatingMotion & { mode: 'pushUp'; elbow: number; incline: [number, number]; down(seconds: number): number };
+export declare function createDumbbells(actor: Record<string, any>, held: HeldWeight[]): { show(yes: boolean): void; dispose(): void };
+export interface Muscle { label: string; group: string; fibre: number; levers(bend: { h: number; k: number; e: number }): Record<string, number | number[]>; of?: string[] }
+export declare const MUSCLES: Readonly<Record<string, Muscle>>;
+export declare const MUSCLE_NAMES: readonly string[];
+export declare function channelOf(muscle: string, side: 'L' | 'R'): number;
+export declare function muscleStrength(inside: Record<string, any>): Float64Array;
+export declare function muscleForces(actor: Record<string, any>, inside: Record<string, any>, motion: RepeatingMotion, options?: { loads?: JointLoads; frames?: number; cutoff?: number }): {
+  period: number; frames: number; loads: JointLoads;
+  /** Newtons each muscle can pull at most, by channel. */ most: Float64Array;
+  /** Share of its strength each muscle uses, by channel (see channelOf). */ at(seconds: number, out?: Float32Array): Float32Array;
+  newtons(seconds: number, muscle: string, side: 'L' | 'R'): number;
+  [more: string]: any;
+};
+export declare function createSkinVeil(character: Record<string, any>): { on(yes: boolean): void; set(amount: number): void; readonly amount: number };
+/** One garment of an outfit, as `createHuman(people, { outfit: { inner, top, bottom, shoes } })` and `wear` take it. */
+export interface Garment {
+  /** A name in TOPS or BOTTOMS. Sewn from a pattern and draped: `boxytee`, `croptop`, `singlet`, `runtop`, `tanktop`, `scrubtop`, `plaidshirt`, `fieldjacket`, `wooljacket`, `trench`, `floraldress`; `bluejeans`, `cargoshorts`, `cargotrousers`, `sweatpants`, `scrubpants`, `runshorts`, `tights`, `shorttights`, `pleatedmini`. */ type: string;
+  color?: string;
+  /** Tailored jackets: the inside with the hood or the collar. */ lining?: string;
+  /** Three more colours: `camo` of its spots, `plaid` of its broad stripes, thin stripes and pale stripes, `flowers` of two kinds of petals and the leaves. */ camo?: [string, string, string]; plaid?: [string, string, string]; flowers?: [string, string, string];
+  /** Stripes across: their colour; `sett`: metres from one to the next and the share that is coloured. */ stripes?: [string]; sett?: number[];
+  /** Tailored shorts, tights and trousers: height of the waist, as a share of the way from the fork to the neck. */ at?: number;
+  /** `solid`, `stripes`, `camo` or `plaid`; `solid` leaves out a print the garment comes with. */ pattern?: string; [more: string]: any;
+}
+export declare const TOPS: Readonly<Record<string, { label: string; tailored?: boolean; [more: string]: any }>>;
+export declare const BOTTOMS: Readonly<Record<string, { label: string; tailored?: boolean; [more: string]: any }>>;
+export declare function generateOutfit(seed: number, options: { kind?: string; sex?: 'female' | 'male'; theme?: string }): Record<string, any>;

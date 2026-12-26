@@ -142,27 +142,35 @@ export function balance(actor, gait, walk, { N = 64, points = soles(actor), harm
   const M = parts.reduce((s, p) => s + p.m, 0);
   const sum = Array.from({ length: N }, () => [0, 0, 0]);
   const W = TAU / walk.period;
+  const cosTable = Array.from({ length: harmonics + 1 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.cos((TAU * k * i) / N)));
+  const sinTable = Array.from({ length: harmonics + 1 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.sin((TAU * k * i) / N)));
+  const acc0 = new Float64Array(N), acc1 = new Float64Array(N), acc2 = new Float64Array(N);
+  const accs = [acc0, acc1, acc2];
   parts.forEach((p, j) => {
-    const acc = [0, 1, 2].map((c) => {
-      const a = new Float64Array(N);
+    for (let c = 0; c < 3; c++) {
+      const a = accs[c];
+      a.fill(0);
       for (let k = 1; k <= harmonics; k++) {
+        const ck = cosTable[k], sk = sinTable[k];
         let A = 0, B = 0;
         for (let i = 0; i < N; i++) {
-          A += at[i][j][c] * Math.cos((TAU * k * i) / N);
-          B += at[i][j][c] * Math.sin((TAU * k * i) / N);
+          const val = at[i][j][c];
+          A += val * ck[i];
+          B += val * sk[i];
         }
+        const scale = -(2 / N) * (k * W) ** 2;
+        const sA = scale * A, sB = scale * B;
         for (let i = 0; i < N; i++) {
-          a[i] -= (2 / N) * (k * W) ** 2 * (A * Math.cos((TAU * k * i) / N) + B * Math.sin((TAU * k * i) / N));
+          a[i] += sA * ck[i] + sB * sk[i];
         }
       }
-      return a;
-    });
+    }
     for (let i = 0; i < N; i++) {
       const [x, y, z] = at[i][j];
-      const up = p.m * (acc[1][i] + 9.81);
+      const up = p.m * (acc1[i] + 9.81);
       sum[i][0] += up;
-      sum[i][1] += up * x - p.m * y * acc[0][i];
-      sum[i][2] += up * z - p.m * y * acc[2][i];
+      sum[i][1] += up * x - p.m * y * acc0[i];
+      sum[i][2] += up * z - p.m * y * acc2[i];
     }
   });
   const lift = sum.map((s) => s[0] / M / 9.81);

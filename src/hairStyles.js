@@ -27,7 +27,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 48, pull: 0.15, tipBreakup: 0.5 },
       wave: { amp: 0, freq: 12 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0046, outerWidth: 0.0036, taper: 0.55, rows: 5 },
+      ribbon: { split: 2, underWidth: 0.0046, outerWidth: 0.0036, taper: 0.55, rows: 5 },
     },
   },
   crop: {
@@ -43,7 +43,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 72, pull: 0.30, tipBreakup: 0.55 },
       wave: { amp: 0.0008, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0092, outerWidth: 0.0068, taper: 0.58, rows: 8 },
+      ribbon: { split: 3, underWidth: 0.0092, outerWidth: 0.0068, taper: 0.58, rows: 5 },
     },
   },
   sidepart: {
@@ -59,7 +59,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 84, pull: 0.38, tipBreakup: 0.58 },
       wave: { amp: 0.0012, freq: 11 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0102, outerWidth: 0.0076, taper: 0.66, rows: 11 },
+      ribbon: { split: 3, underWidth: 0.0102, outerWidth: 0.0076, taper: 0.66, rows: 8 },
     },
   },
   quiff: {
@@ -75,7 +75,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 80, pull: 0.36, tipBreakup: 0.55 },
       wave: { amp: 0.0014, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0098, outerWidth: 0.0074, taper: 0.64, rows: 11 },
+      ribbon: { split: 3, underWidth: 0.0098, outerWidth: 0.0074, taper: 0.64, rows: 8 },
     },
   },
   curly: {
@@ -91,7 +91,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 96, pull: 0.44, tipBreakup: 0.45 },
       wave: { amp: 0.0020, freq: 14 },
       curl: { radius: 0.0046, turns: 1.65, coil: false },
-      ribbon: { underWidth: 0.0096, outerWidth: 0.0072, taper: 0.62, rows: 12 },
+      ribbon: { split: 2, underWidth: 0.0096, outerWidth: 0.0072, taper: 0.62, rows: 12 },
     },
   },
   afro: {
@@ -107,7 +107,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 112, pull: 0.35, tipBreakup: 0.50 },
       wave: { amp: 0.0018, freq: 16 },
       curl: { radius: 0.0044, turns: 2.1, coil: true },
-      ribbon: { underWidth: 0.0112, outerWidth: 0.0086, taper: 0.50, rows: 12 },
+      ribbon: { split: 2, underWidth: 0.0112, outerWidth: 0.0086, taper: 0.50, rows: 12 },
     },
   },
   pixie: {
@@ -123,7 +123,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 84, pull: 0.36, tipBreakup: 0.62 },
       wave: { amp: 0.0015, freq: 11 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0094, outerWidth: 0.0070, taper: 0.70, rows: 11 },
+      ribbon: { split: 3, underWidth: 0.0094, outerWidth: 0.0070, taper: 0.70, rows: 7 },
     },
   },
   bob: {
@@ -139,7 +139,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 96, pull: 0.36, tipBreakup: 0.64 },
       wave: { amp: 0.0032, freq: 12 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0135, outerWidth: 0.0094, taper: 0.76, rows: 16 },
+      ribbon: { split: 2, underWidth: 0.0135, outerWidth: 0.0094, taper: 0.76, rows: 13 },
     },
   },
   long: {
@@ -155,7 +155,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 104, pull: 0.35, tipBreakup: 0.65 },
       wave: { amp: 0.0055, freq: 13.5 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0135, outerWidth: 0.0094, taper: 0.84, rows: 18 },
+      ribbon: { split: 2, underWidth: 0.0135, outerWidth: 0.0094, taper: 0.84, rows: 15 },
     },
   },
   ponytail: {
@@ -171,7 +171,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 64, pull: 0.28, tipBreakup: 0.35 },
       wave: { amp: 0, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0112, outerWidth: 0.0082, taper: 0.38, rows: 12 },
+      ribbon: { split: 2, underWidth: 0.0112, outerWidth: 0.0082, taper: 0.38, rows: 12 },
       ties: [{ pos: [0, 0.052, -0.104], bandRadius: 0.0135, bandWidth: 0.0085 }],
       tail: { guides: 44, strands: 340, sheen: 140, len: 0.34, radius: 0.028, wave: 0.0045, rows: 16 },
     },
@@ -189,7 +189,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 64, pull: 0.28, tipBreakup: 0.35 },
       wave: { amp: 0, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0110, outerWidth: 0.0080, taper: 0.38, rows: 12 },
+      ribbon: { split: 2, underWidth: 0.0110, outerWidth: 0.0080, taper: 0.38, rows: 12 },
       ties: [
         { pos: [0.082, 0.022, -0.032], bandRadius: 0.011, bandWidth: 0.0075 },
         { pos: [-0.082, 0.022, -0.032], bandRadius: 0.011, bandWidth: 0.0075 },
@@ -210,7 +210,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 64, pull: 0.26, tipBreakup: 0.30 },
       wave: { amp: 0, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0112, outerWidth: 0.0082, taper: 0.36, rows: 12 },
+      ribbon: { split: 2, underWidth: 0.0112, outerWidth: 0.0082, taper: 0.36, rows: 12 },
       ties: [{ pos: [0, 0.072, -0.090], bandRadius: 0.015, bandWidth: 0.008 }],
       bun: { guides: 28, strands: 320, sheen: 120, radius: 0.037, rows: 12 },
     },
@@ -229,7 +229,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 56, pull: 0.26, tipBreakup: 0.55 },
       wave: { amp: 0, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0082, outerWidth: 0.0062, taper: 0.62, rows: 7 },
+      ribbon: { split: 3, underWidth: 0.0082, outerWidth: 0.0062, taper: 0.62, rows: 5 },
     },
   },
   horseshoe: {
@@ -246,7 +246,7 @@ export const HAIR_STYLE_SPECS = Object.freeze({
       clump: { guides: 44, pull: 0.24, tipBreakup: 0.55 },
       wave: { amp: 0, freq: 10 },
       curl: { radius: 0, turns: 0, coil: false },
-      ribbon: { underWidth: 0.0080, outerWidth: 0.0060, taper: 0.62, rows: 6 },
+      ribbon: { split: 3, underWidth: 0.0080, outerWidth: 0.0060, taper: 0.62, rows: 5 },
     },
   },
 });

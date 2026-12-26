@@ -3,6 +3,7 @@
 //   const learned = await loadCorrectives(read);                      // read(file) -> ArrayBuffer of model/<file>
 //   const bend = bendCharacter(people, learned, character);           // skin and clothes of buildHuman
 //   bend.update();                                                    // after the skeleton has been posed
+//   bend.update({ live: true });                                      // the same in every frame of a moving body, at a tenth of the cost
 //
 // Plain skinning blends the matrices of the bones; bent elbows lose flesh and raised shoulders swell. Here every point is first carried by
 // blended turns (dual quaternions) and then shifted by what simulated flesh does in such a pose on a body of that sex and build. The result is
@@ -72,19 +73,46 @@ function jointTerms(centres, names, joints, jointNames) {
 // Elbows and knees reach from the middle of the bone above to just short of wrist or ankle. What is left is the trunk, with five soft places.
 const LIMB = [['left_elbow', 'left_arm', 'left_hand', 'L_Forearm'], ['right_elbow', 'right_arm', 'right_hand', 'R_Forearm'], ['left_knee', 'left_leg', 'left_foot', 'L_Calf'], ['right_knee', 'right_leg', 'right_foot', 'R_Calf']], SOFT = [['left_arm', 0.17], ['right_arm', 0.17], ['left_leg', 0.21], ['right_leg', 0.21], ['spine_1', 0.2]], TRUNK = ['spine_1', 'Pelvis'];
 /** Correctives for one person. `rest`: skin at rest (all points of the rig), `joints`: at rest. `update(M)` with M: movement of every bone from rest, 3 x 4 row by row, fills
- *  `moved` (the skin) and `before` (the body at rest that plain skinning would take there). `rounds`: how often contact and volume are gone over; 0 leaves them out. */
+ *  `moved` (the skin) and `before` (the body at rest that plain skinning would take there). `rounds`: how often contact and volume are gone over, 16 if not given; 0 leaves them out.
+ *  `live`: for a body that moves from picture to picture. Goes on from the last one, with 1 round if not given, for about a tenth of the time. */
 export function createCorrective(people, learned, person, rest, joints) {
   const { rig, faces } = people, { a, half, parts } = learned, { used, free } = a, n = used.length, nv = rig.vertices, nb = rig.names.length, terms = jointTerms(learned.centres, rig.names, joints, rig.joints), size = person.tape.stature / 1.7, at = (j) => joints[rig.joints.indexOf(j)], bone = (b) => rig.names.indexOf(`Bip01_${b}`);
   const { exports: C } = new WebAssembly.Instance(learned.code), room = [], put = (Type, count, from) => { const p = C.alloc(count * Type.BYTES_PER_ELEMENT), e = { p, Type, count, view: null }; room.push(e); if (from) new Type(C.memory.buffer, p, count).set(from); return e; }, F32 = Float32Array, I32 = Int32Array;
   // where volume is kept
   const slot = new I32(nv).fill(-1), sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]], fade = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); }, limbOf = new Int8Array(nv).fill(-1), places = new F32(n * 9); used.forEach((v, u) => { slot[v] = u; });
   const len = (p, up, s, down, t) => { const [q, h] = t > 0 && t > s ? [down, t] : [up, Math.max(0, s)]; return Math.hypot(p[0] - q[0] * h, p[1] - q[1] * h, p[2] - q[2] * h); }; // from the axis of the limb
-  LIMB.forEach(([j, upper, lower], k) => { const c = at(j), up = sub(at(upper), c), down = sub(at(lower), c), lu = Math.hypot(...up), ld = Math.hypot(...down); for (let v = 0; v < nv; v++) { const p = [rest[v * 3] - c[0], rest[v * 3 + 1] - c[1], rest[v * 3 + 2] - c[2]]; if (Math.hypot(...p) > 1.05 * Math.max(lu, ld) || c[0] * rest[v * 3] < 0) continue; const s = dot(p, up) / lu / lu, t = dot(p, down) / ld / ld; if (s < 0.5 && t < 0.92 && len(p, up, s, down, t) < 0.42 * lu) { limbOf[v] = k; if (slot[v] >= 0) places[k * n + slot[v]] = fade((0.5 - s) / 0.3) * fade((0.92 - t) / 0.25) * free[slot[v]]; } } });
+  LIMB.forEach(([j, upper, lower], k) => {
+    const c = at(j), up = sub(at(upper), c), down = sub(at(lower), c), lu = Math.hypot(...up), ld = Math.hypot(...down);
+    const maxR = 1.05 * Math.max(lu, ld), maxR2 = maxR * maxR, c0 = c[0], c1 = c[1], c2 = c[2];
+    for (let v = 0; v < nv; v++) {
+      const rx = rest[v * 3];
+      if (c0 * rx < 0) continue;
+      const px = rx - c0, py = rest[v * 3 + 1] - c1, pz = rest[v * 3 + 2] - c2;
+      if (px * px + py * py + pz * pz > maxR2) continue;
+      const p = [px, py, pz];
+      const s = dot(p, up) / lu / lu;
+      if (s >= 0.5) continue;
+      const t = dot(p, down) / ld / ld;
+      if (t < 0.92 && len(p, up, s, down, t) < 0.42 * lu) {
+        limbOf[v] = k;
+        if (slot[v] >= 0) places[k * n + slot[v]] = fade((0.5 - s) / 0.3) * fade((0.92 - t) / 0.25) * free[slot[v]];
+      }
+    }
+  });
   SOFT.forEach(([j, r], k) => { const c = at(j); for (let u = 0; u < n; u++) { const v = used[u] * 3; if (limbOf[used[u]] < 0) places[(4 + k) * n + u] = fade((1 - Math.hypot(rest[v] - c[0], rest[v + 1] - c[1], rest[v + 2] - c[2]) / r) / 0.5) * free[u]; } });
   const limbFace = Int8Array.from({ length: faces.length / 3 }, (_, f) => { const k = limbOf[faces[f * 3]]; return k === limbOf[faces[f * 3 + 1]] && k === limbOf[faces[f * 3 + 2]] ? k : -1; });
-  // patches of 40 mm, to find quickly what comes near what
-  const heads = [], patch = new I32(n); for (let u = 0; u < n; u++) { const v = used[u] * 3; let best = -1, d = 0.04 ** 2; for (let i = 0; i < heads.length; i++) { const w = heads[i], e = (rest[v] - rest[w]) ** 2 + (rest[v + 1] - rest[w + 1]) ** 2 + (rest[v + 2] - rest[w + 2]) ** 2; if (e < d) { d = e; best = i; } } if (best < 0) { best = heads.length; heads.push(v); } patch[u] = best; }
-  const S = put(F32, nv * 3, rest); C.init(nv, faces.length / 3, n, heads.length, put(I32, faces.length, faces).p, put(I32, n, used).p, put(I32, n, patch).p, put(Int8Array, limbFace.length, limbFace).p, S.p, put(F32, n, free).p, put(F32, n * 9, places).p);
+  // patches of about 15 mm in areas of about 45 mm, to find quickly what comes near what; numbered area by area
+  const group = (points, r) => {
+    const heads = [], cells = new Map(), key = (x, y, z) => (x + 512) * 1048576 + (y + 512) * 1024 + z + 512, of = points.map((v) => {
+      const [x, y, z] = [0, 1, 2].map((k) => Math.floor(rest[v + k] / r)); let best = -1, d = r * r;
+      for (let a = x - 1; a <= x + 1; a++) for (let b = y - 1; b <= y + 1; b++) for (let c = z - 1; c <= z + 1; c++) for (const i of cells.get(key(a, b, c)) ?? []) { const w = heads[i], e = (rest[v] - rest[w]) ** 2 + (rest[v + 1] - rest[w + 1]) ** 2 + (rest[v + 2] - rest[w + 2]) ** 2; if (e < d) { d = e; best = i; } }
+      if (best < 0) { best = heads.length; heads.push(v); const k = key(x, y, z); if (cells.has(k)) cells.get(k).push(best); else cells.set(k, [best]); }
+      return best;
+    });
+    return { heads, of };
+  };
+  const small = group(Array.from(used, (v) => v * 3), 0.015), large = group(small.heads, 0.045), order = small.heads.map((_, p) => p).sort((p, q) => large.of[p] - large.of[q] || p - q), rank = new I32(order.length), areas = new I32(large.heads.length + 1).fill(order.length); order.forEach((p, i) => { rank[p] = i; areas[large.of[p]] = Math.min(areas[large.of[p]], i); }); const patch = I32.from(small.of, (p) => rank[p]);
+  const S = put(F32, nv * 3, rest); C.init(nv, faces.length / 3, n, order.length, large.heads.length, put(I32, faces.length, faces).p, put(I32, n, used).p, put(I32, n, patch).p, put(I32, areas.length, areas).p, put(Int8Array, limbFace.length, limbFace).p, S.p, put(F32, n, free).p, put(F32, n * 9, places).p);
   // the learned part for this body: patterns x terms
   const body = [1, clamp((person.bmi - 26) / 7, -1.35, 2.7), person.sex === 'male' ? 1 : -1].slice(0, learned.bodyTerms), own = parts.map((p, i) => {
     const E = a[`coef${i}`], k = p.patterns, t = E.length / k / body.length, m = new F32(k * t); for (let f = 0; f < t; f++) for (let b = 0; b < body.length; b++) for (let q = 0; q < k; q++) m[q * t + f] += E[(f * body.length + b) * k + q] * body[b] * size;
@@ -112,16 +140,27 @@ export function createCorrective(people, learned, person, rest, joints) {
   const shareOf = (kind) => { const is = rig.names.map((b) => kind.test(b)); return (v) => { let s = 0; for (let k = v * 4; k < v * 4 + 4; k++) if (is[rig.skinIndex[k]]) s += rig.skinWeight[k]; return s; }; }, onArm = shareOf(/UpperArm|Forearm|Hand|_(arm|elbow|hand)/), onNeck = shareOf(/Neck|Head|neck|head/);
   const loose = new F32(nv); used.forEach((v, u) => { loose[v] = free[u]; }); const shoulders = createRaisedArm(faces, rest, loose, at, size, onArm, onNeck, person), armBones = ['L', 'R'].map((q) => ({ chest: bone('Spine2'), clavicle: bone(`${q}_Clavicle`), upperArm: bone(`${q}_UpperArm`), neck: bone('Neck') }));
   const turned = (M, p, q) => { const A = bone(p) * 12, B = bone(q) * 12; let tr = 0; for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) tr += M[A + i] * M[B + i]; return Math.acos(clamp((tr - 1) / 2, -1, 1)); };
-  function update(M, { rounds = 16 } = {}) {
-    see(); Mw.view.set(M); asQuaternions(M, dq.view); shifts(M); const up = [0, 1].map((side) => shoulders.raised(side, M, armBones[side]));
-    up.forEach((how, side) => shoulders.calm(side, shift.view, slot, how)); C.carry(Mw.p, dq.p, index.p, weight.p, shift.p, blend.p, X.p); up.forEach((how, side) => shoulders.form(side, X.view, how));
+  // Live: what contact and volume did to the last picture is where this one starts, so one round a picture does. It fades, slowly where skin lies on skin, or it
+  // would creep on for ever. A bone that turned by more than JUMP (rad) since then starts afresh.
+  const FADE = 0.85, HELD = 0.9, JUMP = 0.5, last = new F32(nb * 12); let going = false;
+  const jumped = (M) => { for (let b = 0; b < nb * 12; b += 12) { let tr = 0; for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) tr += M[b + i] * last[b + i]; if (tr < 1 + 2 * Math.cos(JUMP)) return true; } return false; };
+  function update(M, { rounds, live = false, skipShoulders = false, skipBack = false } = {}) {
+    rounds ??= live ? 1 : 16;
+    see(); Mw.view.set(M); asQuaternions(M, dq.view); shifts(M);
+    const up = skipShoulders ? null : [0, 1].map((side) => shoulders.raised(side, M, armBones[side]));
+    if (up) up.forEach((how, side) => shoulders.calm(side, shift.view, slot, how));
+    C.carry(Mw.p, dq.p, index.p, weight.p, shift.p, blend.p, X.p);
+    if (up) up.forEach((how, side) => shoulders.form(side, X.view, how));
+    const on = live && going && !jumped(M); if (live && rounds) { if (!on) rounds = Math.max(rounds, 2); last.set(M); } going = live && rounds > 0;
     if (rounds) {
       const trunk = [turned(M, 'Spine2', 'L_UpperArm'), turned(M, 'Spine2', 'R_UpperArm'), turned(M, 'Pelvis', 'L_Thigh'), turned(M, 'Pelvis', 'R_Thigh'), 1.5 * turned(M, 'Pelvis', 'Spine2')], limbs = [turned(M, 'L_UpperArm', 'L_Forearm'), turned(M, 'R_UpperArm', 'R_Forearm'), turned(M, 'L_Thigh', 'L_Calf'), turned(M, 'R_Thigh', 'R_Calf')];
       const self = Math.min(1, trunk.reduce((x, y) => x + y) / 0.3), all = limbs.reduce((x, y) => x + y) + 1e-3; act.view.set([...limbs.map((x) => ((1 - self) * x) / all), ...trunk, self]);
       [...LIMB.map((l) => [l[0], l[3]]), TRUNK].forEach(([j, b], k) => { const p = at(j), m = bone(b) * 12; for (let i = 0; i < 3; i++) centre.view[k * 3 + i] = M[m + i * 4] * p[0] + M[m + i * 4 + 1] * p[1] + M[m + i * 4 + 2] * p[2] + M[m + i * 4 + 3]; });
-      const r = new F32(C.memory.buffer, C.settle(X.p, centre.p, goal.p, act.p, rounds), 4); report.crumpled = r[3]; report.left = r[0]; report.deepest = r[1] * 1000; report.rounds = r[2];
+      const r = new F32(C.memory.buffer, C.settle(X.p, centre.p, goal.p, act.p, rounds, on ? 2 : live ? 1 : 0, blend.p, FADE, HELD), 4); report.crumpled = r[3]; report.left = r[0]; report.deepest = r[1] * 1000; report.rounds = r[2]; if (live) C.keep(X.p, blend.p);
     }
-    up.forEach((how, side) => shoulders.finish(side, X.view, how)); C.back(X.p, blend.p, Y.p); see(); out.moved = X.view; out.before = Y.view; return Y.view;
+    if (up) up.forEach((how, side) => shoulders.finish(side, X.view, how));
+    if (skipBack) { see(); out.moved = X.view; return Y.view; }
+    C.back(X.p, blend.p, Y.p); see(); out.moved = X.view; out.before = Y.view; return Y.view;
   }
   /** Normals of the skin where it is (`posed`), or those that plain skinning turns into them. The shifted body at rest is no surface to take normals from: under a raised
    *  arm the blended matrices squeeze and shear, so what lies open there is folded over at rest, and its normals would point into the body. */
@@ -142,7 +181,8 @@ export function bendCharacter(people, learned, character) {
   const { rig } = people, { human, rest } = character, P0 = rest.positions, core = createCorrective(people, learned, character.person, P0, rest.joints), nb = rig.names.length, M = new Float32Array(nb * 12), T = new THREE.Matrix4(), root = new THREE.Matrix4();
   const same = new Map(); for (let v = 0; v < P0.length / 3; v++) same.set(`${Math.fround(P0[v * 3])},${Math.fround(P0[v * 3 + 1])},${Math.fround(P0[v * 3 + 2])}`, v);
   const isUsed = new Uint8Array(rig.vertices); for (const v of core.used) isUsed[v] = 1;
-  const skins = ['body', 'head'].map((k) => { const g = character.meshes[k].geometry, p = g.getAttribute('position'), n = g.getAttribute('normal'), from = [], to = []; for (let i = 0; i < p.count; i++) { const v = same.get(`${p.array[i * 3]},${p.array[i * 3 + 1]},${p.array[i * 3 + 2]}`); if (v !== undefined && isUsed[v]) { from.push(v); to.push(i); } } return { p, n, from: Int32Array.from(from), to: Int32Array.from(to), p0: p.array.slice(), n0: n.array.slice() }; }).filter((x) => x.to.length);
+  const inSkins = new Uint8Array(rig.vertices);
+  const skins = ['body', 'head'].map((k) => { const g = character.meshes[k].geometry, p = g.getAttribute('position'), n = g.getAttribute('normal'), from = [], to = []; for (let i = 0; i < p.count; i++) { const v = same.get(`${p.array[i * 3]},${p.array[i * 3 + 1]},${p.array[i * 3 + 2]}`); if (v !== undefined && isUsed[v]) { from.push(v); to.push(i); inSkins[v] = 1; } } return { p, n, from: Int32Array.from(from), to: Int32Array.from(to), p0: p.array.slice(), n0: n.array.slice() }; }).filter((x) => x.to.length);
   // Clothes go along with the skin under them. Molded footwear keeps its rigid sole/last geometry instead of inheriting ankle-flesh rest shifts.
   const B0 = character.host.body.positions; let worn, clothes = [];
   /** `wear` may have changed the clothes since. */
@@ -155,14 +195,21 @@ export function bendCharacter(people, learned, character) {
     if (bend.idle) return bend;
     human.byName.Bip01_Pelvis.updateWorldMatrix(true, true); root.copy(human.root.matrixWorld).invert(); // in the frame of the skeleton, wherever the person stands
     rig.names.forEach((n, i) => { const b = human.byName[n]; if (b) T.multiplyMatrices(root, b.matrixWorld).multiply(human.skeleton.boneInverses[i]); else T.identity(); const e = T.elements; for (let r = 0; r < 3; r++) for (let k = 0; k < 4; k++) M[i * 12 + r * 4 + k] = e[k * 4 + r]; });
-    dressed(); const before = core.update(M, options); if (clothes.length) { const up = core.normals(true); for (const c of clothes) c.update(M, core.moved, up); }
+    dressed(); const before = core.update(M, options);
+    if (options?.positionsOnly) {
+      if (!options.skipBack) {
+        for (const { p, from, to } of skins) { const A = p.array; for (let i = 0; i < to.length; i++) { const v = from[i] * 3, o = to[i] * 3; A[o] = before[v]; A[o + 1] = before[v + 1]; A[o + 2] = before[v + 2]; } p.needsUpdate = true; }
+      }
+      return bend;
+    }
+    if (clothes.length) { const up = core.normals(true); for (const c of clothes) c.update(M, core.moved, up); }
     const N = core.normals(); // skinning turns them into those of the bent skin
     for (const { p, n, from, to } of skins) { const A = p.array, B = n.array; for (let i = 0; i < to.length; i++) { const v = from[i] * 3, o = to[i] * 3; A[o] = before[v]; A[o + 1] = before[v + 1]; A[o + 2] = before[v + 2]; B[o] = N[v]; B[o + 1] = N[v + 1]; B[o + 2] = N[v + 2]; } p.needsUpdate = n.needsUpdate = true; }
     character.adornments?.syncCorrectives?.(before, P0, core.used);
     character.axillaHair?.syncCorrectives?.(before, P0, core.used);
     return bend;
   }
-  const bend = { update, core, isUsed, bones: M, names: rig.joints, idle: false, 
+  const bend = { update, core, isUsed, inSkins, bones: M, names: rig.joints, idle: false, 
   /** The skin where it is in the scene, all points of the rig. */
   world(out, normals = null) {
     const e = human.root.matrixWorld.elements, carry = (X, to, w) => { for (let i = 0; i < X.length; i += 3) { const x = X[i], y = X[i + 1], z = X[i + 2]; to[i] = e[0] * x + e[4] * y + e[8] * z + w * e[12]; to[i + 1] = e[1] * x + e[5] * y + e[9] * z + w * e[13]; to[i + 2] = e[2] * x + e[6] * y + e[10] * z + w * e[14]; } };

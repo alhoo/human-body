@@ -10,8 +10,9 @@ import { createSet } from './film/set.js';
 import { drawTitles } from './film/titles.js';
 import { economy, performer } from './film/cast.js';
 
-export const LENGTH = 73, FPS = 30;
-const query = new URLSearchParams(location.search), record = query.has('record'), [W, H] = (query.get('size') ?? (record ? '1920x1080' : '960x540')).split('x').map(Number), quality = Number(query.get('quality') ?? (record ? 1 : 0.12));
+const query = new URLSearchParams(location.search);
+export const LENGTH = 73, FPS = Number(query.get('fps') ?? 60);
+const record = query.has('record'), [W, H] = (query.get('size') ?? (record ? '1920x1080' : '960x540')).split('x').map(Number), quality = Number(query.get('quality') ?? (record ? 1 : 0.12));
 
 await Promise.all(['800 40px "Host Grotesk"', '500 40px "Host Grotesk"', '500 20px "JetBrains Mono"'].map((f) => document.fonts.load(f).catch(() => null)));
 const gl = document.createElement('canvas'), film = createFilmRenderer(gl, { width: W, height: H }), scene = new THREE.Scene(), set = createSet(film.renderer, scene);

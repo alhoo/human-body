@@ -34,11 +34,19 @@ export function weldedHead(host) {
   return (host._realisticWeldedHead = { positions: w.positions, normals, indices: w.indices, interior });
 }
 
+/** What sets one person's hairline apart: its height, how far the temples go back, a widow's peak, and how much it wanders. */
+export function hairlineTraits(seed = null, female = true) {
+  if (seed === null || seed === undefined) return { height: 0, temples: 0, peak: 0, side: 0, seed: 0 };
+  const r = rng(((seed || 1) * 40503 + 77) >>> 0 || 5), n = () => r() * 2 - 1;
+  return { height: 0.0035 * n(), temples: (female ? 0.0020 : 0.0045) * n(), peak: r() < 0.3 ? 0.004 + 0.003 * r() : 0, side: 0.0016 * n(), seed: (seed % 97) * 0.37 };
+}
+const NO_TRAITS = hairlineTraits();
+
 /**
- * Natural oval hairline signed distance field (in cm, > 0 inside hair) framing the forehead
- * proportionally (~5.7 cm above eye level at trichion, rounded temples, soft sideburns).
+ * Natural oval hairline signed distance field (in cm, > 0 inside hair) framing the forehead: the hair starts about as far
+ * above the brows as the nose ends below them (~6.7 cm above the eyes), and comes down in an arch to the temples.
  */
-export function realisticHairlineField(styleScalp, x, y, z, L, k, female = true) {
+export function realisticHairlineField(styleScalp, x, y, z, L, k, female = true, traits = NO_TRAITS) {
   if (!styleScalp || styleScalp.bald) return -9;
   if (styleScalp.crownBald || (styleScalp.hairline && styleScalp.hairline > 0.075)) {
     return hairlineField(styleScalp, x, y, z, L, k);
@@ -47,16 +55,17 @@ export function realisticHairlineField(styleScalp, x, y, z, L, k, female = true)
   const adx = Math.abs(x - xMid);
   const earZ = (L.earL[2] + L.earR[2]) * 0.5;
   const phi = (Math.atan2(adx, z - earZ - 0.012 * k) * 180) / Math.PI;
-  const hFront = female ? 0.0565 : 0.0625;
+  const hFront = (female ? 0.0665 : 0.0685) + traits.height + traits.side * Math.sign(x - xMid) * Math.min(1, phi / 20);
+  const fall = female ? 0.0185 : 0.0125; // from the middle of the forehead down to the temple
   let lineH;
   if (phi < 44) {
     const u = phi / 44;
-    const templeLift = (female ? 0.0028 : 0.0075) * Math.sin(Math.PI * u) ** 1.4;
-    const centerDip = female ? -0.0012 * Math.exp(-((phi / 10) ** 2)) : 0;
-    lineH = hFront + centerDip + templeLift - (female ? 0.0125 : 0.0065) * (u ** 2.1);
+    const templeLift = ((female ? 0.0022 : 0.0075) + traits.temples) * Math.sin(Math.PI * u) ** 1.4;
+    const centerDip = -traits.peak * Math.exp(-((phi / 8) ** 2));
+    lineH = hFront + centerDip + templeLift - fall * (u ** 2.0);
   } else if (phi < 74) {
     const u = (phi - 44) / 30;
-    const yStart = hFront - (female ? 0.0125 : 0.0065);
+    const yStart = hFront - fall;
     const ySideburn = female ? -0.010 : -0.026;
     lineH = mix(yStart, ySideburn, smoothstep(0, 1, u));
   } else if (phi < 104) {
@@ -68,7 +77,9 @@ export function realisticHairlineField(styleScalp, x, y, z, L, k, female = true)
     const u = clamp((phi - 104) / 76, 0, 1);
     lineH = mix(-0.016, -0.088, smoothstep(0, 1, u));
   }
-  const microBreak = 0.0022 * (noise3(x * 85, y * 85, z * 85) - 0.5);
+  // a hairline wanders subtly by a millimetre or two, without artificial scalloped teeth
+  const wander = phi < 80 ? 0.0022 * (noise3(x * 36 + traits.seed, y * 24, z * 32) - 0.5) : 0;
+  const microBreak = wander + 0.0014 * (noise3(x * 210, y * 210, z * 210) - 0.5);
   return (((y - L.eyeY) / k) - (lineH + microBreak)) * 100;
 }
 
@@ -109,18 +120,18 @@ export function scalpUvAt(pt, L, k, styleScalp = null, female = true) {
 export function evaluateScalpCoverage(styleSpec, x, y, z, L, k, female = true, seed = 1) {
   const scalp = styleSpec?.scalp;
   if (!scalp || scalp.bald) return { hl: -9, rootCov: 0, partKeepSkin: 0 };
-  const hl = realisticHairlineField(scalp, x, y, z, L, k, female);
-  if (hl <= 0.04) return { hl, rootCov: 0, partKeepSkin: 0 };
+  const hl = realisticHairlineField(scalp, x, y, z, L, k, female, hairlineTraits(seed, female));
+  if (hl <= -0.10) return { hl, rootCov: 0, partKeepSkin: 0 };
   const partVal = scalp.part;
   const hasPart = partVal !== undefined && partVal !== null;
   let partKeepSkin = 0;
   if (hasPart && y > L.eyeY + 0.042 * k && z > L.center[2] - 0.045 * k) {
     const partX = partLineAt(L, k, seed, z, partVal);
     const distPart = Math.abs(x - partX);
-    partKeepSkin = 1 - smoothstep(0.0006 * k, 0.0022 * k, distPart);
+    partKeepSkin = 1 - smoothstep(0.0005 * k, 0.0017 * k, distPart);
   }
   const n1 = noise3(x * 160, y * 160, z * 160);
-  const rootCov = smoothstep(0.06, 0.70, hl + (n1 - 0.5) * 0.14) * (1 - 0.56 * partKeepSkin);
+  const rootCov = smoothstep(-0.08, 0.96, hl + (n1 - 0.5) * 0.28) * (1 - 0.48 * partKeepSkin);
   return { hl, rootCov, partKeepSkin, noise: n1 };
 }
 
@@ -149,14 +160,43 @@ export function buildSkullField(host, includeEars) {
   }
   const P = Float32Array.from(pts);
   const nPts = P.length;
+  const G = 8, G2 = G * G;
+  const bins = new Array(G * G2);
+  const binIdx = (v) => Math.max(0, Math.min(G - 1, ((v + 1) * (G * 0.5)) | 0));
+  for (let o = 0; o < nPts; o += 4) {
+    const idx = binIdx(P[o]) * G2 + binIdx(P[o + 1]) * G + binIdx(P[o + 2]);
+    if (bins[idx]) bins[idx].push(o); else bins[idx] = [o];
+  }
   const W = 80, V = 44, R = new Float32Array((W + 1) * (V + 1));
   const invSigma = 1 / 0.0030;
+  const rad0 = 0.277; // sqrt(2 * (1 - 0.962)) = 0.27568
   for (let j = 0; j <= V; j++) {
     const ph = (j / V) * Math.PI, cy = Math.cos(ph), sp = Math.sin(ph);
+    const y0 = binIdx(cy - rad0), y1 = binIdx(cy + rad0);
     for (let i = 0; i <= W; i++) {
       const th = (i / W) * TAU, sx = sp * Math.sin(th), sz = sp * Math.cos(th);
       let s = 0, w = 1e-12;
-      for (let near = 0.962; w <= 1e-6 && near > -1.5; near -= 0.48) {
+      const x0 = binIdx(sx - rad0), x1 = binIdx(sx + rad0);
+      const z0 = binIdx(sz - rad0), z1 = binIdx(sz + rad0);
+      for (let bx = x0; bx <= x1; bx++) {
+        const rx = bx * G2;
+        for (let by = y0; by <= y1; by++) {
+          const ry = rx + by * G;
+          for (let bz = z0; bz <= z1; bz++) {
+            const list = bins[ry + bz];
+            if (!list) continue;
+            for (let m = 0; m < list.length; m++) {
+              const o = list[m];
+              const d = sx * P[o] + cy * P[o + 1] + sz * P[o + 2];
+              if (d < 0.962) continue;
+              const g = Math.exp((d - 1) * invSigma);
+              s += g * P[o + 3];
+              w += g;
+            }
+          }
+        }
+      }
+      for (let near = 0.962 - 0.48; w <= 1e-6 && near > -1.5; near -= 0.48) {
         for (let o = 0; o < nPts; o += 4) {
           const d = sx * P[o] + cy * P[o + 1] + sz * P[o + 2];
           if (d < near) continue;
@@ -349,15 +389,16 @@ function traceScalpStrand(ctx, root, nrm, opt) {
     const layer = opt.layer ?? 0.5;
     const targetTie = ties.length > 1 ? (side >= 0 ? ties[0] : ties[1]) : ties[0];
     const u0 = unit([root[0] - c[0], root[1] - c[1], root[2] - c[2]]);
+    const r0 = len3([root[0] - c[0], root[1] - c[1], root[2] - c[2]]);
     const u1 = targetTie.dir;
     const cosAng = clamp(dot(u0, u1), -0.9995, 0.9995);
     const omega = Math.acos(cosAng);
     const sinOmega = Math.sin(omega) || 1e-6;
-    // Temple strands arch gently upward so they sweep cleanly over the superior ear helix
+    // Temple strands arch gently upward so they sweep cleanly over the superior ear helix without lifting off the skull
     const templeArch = smoothstep(-0.02, 0.045, (root[2] - c[2]) / k)
       * (1 - smoothstep(0.015, 0.062, (root[1] - c[1]) / k))
       * smoothstep(0.032, 0.060, Math.abs(root[0] - xMid) / k);
-    const pts = [[root[0] + nrm[0] * 0.0006 * k, root[1] + nrm[1] * 0.0006 * k, root[2] + nrm[2] * 0.0006 * k]];
+    const pts = [[root[0] + nrm[0] * 0.0005 * k, root[1] + nrm[1] * 0.0005 * k, root[2] + nrm[2] * 0.0005 * k]];
     for (let i = 1; i <= rows; i++) {
       const t = i / rows;
       let dir;
@@ -367,18 +408,22 @@ function traceScalpStrand(ctx, root, nrm, opt) {
         const w0 = Math.sin((1 - t) * omega) / sinOmega;
         const w1 = Math.sin(t * omega) / sinOmega;
         dir = [
-          u0[0] * w0 + u1[0] * w1 + opt.jitter[0] * 0.12 * Math.sin(Math.PI * t),
-          u0[1] * w0 + u1[1] * w1 + (templeArch * 0.24 + opt.lift * 0.06) * Math.sin(Math.PI * t),
-          u0[2] * w0 + u1[2] * w1 + opt.jitter[2] * 0.12 * Math.sin(Math.PI * t),
+          u0[0] * w0 + u1[0] * w1 + opt.jitter[0] * 0.10 * Math.sin(Math.PI * t),
+          u0[1] * w0 + u1[1] * w1 + (templeArch * 0.17 + opt.lift * 0.05) * Math.sin(Math.PI * t),
+          u0[2] * w0 + u1[2] * w1 + opt.jitter[2] * 0.10 * Math.sin(Math.PI * t),
         ];
         dir = unit(dir);
       }
       const up = smoothstep(-0.01, 0.075, dir[1]);
       const volHere = mix(vol[0], vol[1], up) * k;
-      const rise = Math.sin(Math.PI * Math.min(1, t * 0.92)) ** 0.75;
-      const baseR = mix(S.radius(dir) + 0.0012 * k + volHere * layer * rise, targetTie.radius, smoothstep(0.72, 1.0, t));
+      const rise = Math.sin(Math.PI * Math.min(1, t * 0.92)) ** 0.85;
+      // Blend smoothly from the true temple root radius into the ear-cleared skull envelope so strands never gap off the temples.
+      const envR = S.radius(dir);
+      const huggedR = mix(Math.min(envR, r0 + 0.0018 * k), envR, smoothstep(0.0, 0.42, t));
+      const baseR = mix(huggedR + 0.0008 * k + volHere * layer * rise, targetTie.radius, smoothstep(0.72, 1.0, t));
       const pt = [c[0] + dir[0] * baseR, c[1] + dir[1] * baseR, c[2] + dir[2] * baseR];
-      pts.push(liftAboveSkull(S, L, pt, 0.0011 + 0.0010 * layer));
+      const clear = t < 0.35 ? 0.0005 : (0.0009 + 0.0008 * layer);
+      pts.push(t < 0.35 ? pt : liftAboveSkull(S, L, pt, clear));
     }
     return pts;
   }
@@ -408,7 +453,13 @@ function traceScalpStrand(ctx, root, nrm, opt) {
 
   // Initial emergence direction: smooth tangent sweep for ties & short hair, parted arch for parted styles
   let d;
-  if (targetTie && !opt.isBaby) {
+  if (flowMode === 'tie' && ties?.length && opt.isBaby) {
+    // Pulled-back tie styles (`bun`, `ponytail`, `pigtails`): fine baby hairs sweep softly back and up along the hairline, never hanging down as bangs
+    const target = ties.length > 1 ? (side >= 0 ? ties[0] : ties[1]) : ties[0];
+    const toTie = [target.at[0] - p[0], target.at[1] - p[1], target.at[2] - p[2]];
+    const tang = unit(flat(toTie, nrm));
+    d = unit(add(tang, nrm, 0.08 + 0.06 * opt.lift));
+  } else if (targetTie && !opt.isBaby) {
     const toTie = [targetTie.at[0] - p[0], targetTie.at[1] - p[1], targetTie.at[2] - p[2]];
     const tang = unit(flat(toTie, nrm));
     d = unit(add(tang, nrm, 0.14 + 0.10 * opt.lift));
@@ -452,7 +503,10 @@ function traceScalpStrand(ctx, root, nrm, opt) {
     const sHere = hasPart ? (q[0] >= partHere ? 1 : -1) : side;
 
     let flow;
-    if (targetTie && !opt.isBaby) {
+    if (flowMode === 'tie' && ties?.length && opt.isBaby) {
+      const target = ties.length > 1 ? (side >= 0 ? ties[0] : ties[1]) : ties[0];
+      flow = [target.at[0] - p[0] + side * 0.015 * k, target.at[1] - p[1] + 0.012 * k, target.at[2] - p[2]];
+    } else if (targetTie && !opt.isBaby) {
       // Geodesic pull toward tie anchor, arching cleanly over the ear helix when coming from temples
       const toTie = [targetTie.at[0] - p[0], targetTie.at[1] - p[1], targetTie.at[2] - p[2]];
       const overEar = smoothstep(-0.025, 0.045, q[2]) * (1 - smoothstep(0.015, 0.058, q[1]))
@@ -466,8 +520,8 @@ function traceScalpStrand(ctx, root, nrm, opt) {
       const away = unit([dx + 0.12 * dz, q[1] - crown[1], dz - 0.12 * dx]);
       const sideDown = 1 - smoothstep(0.015, 0.072, q[1]);
       // Keep frontal crop fringe tidy along the upper brow hairline without stray locks dropping mid-forehead
-      const browSweep = smoothstep(0.048, 0.082, q[2]) * (1 - smoothstep(0.042, 0.072, q[1]));
-      flow = [away[0] + 0.75 * Math.sign(q[0] || 1) * browSweep, away[1] * 0.45 - 0.85 * sideDown + 0.38 * browSweep, away[2] - 0.55 * browSweep];
+      const browSweep = smoothstep(0.038, 0.075, q[2]) * (1 - smoothstep(0.040, 0.074, q[1]));
+      flow = [away[0] + 0.95 * Math.sign(q[0] || 1) * browSweep, away[1] * 0.45 - 0.85 * sideDown + 0.52 * browSweep, away[2] - 0.68 * browSweep];
     } else if (flowMode === 'back') {
       const top = smoothstep(0.025, 0.070, q[1]);
       flow = [q[0] * 0.85 * top, top * 0.12 - (1 - top) * 0.78, -1.0];
@@ -558,7 +612,8 @@ function traceScalpStrand(ctx, root, nrm, opt) {
     const e = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
     const er = len3(e), v = [e[0] / er, e[1] / er, e[2] / er];
     const up = smoothstep(-0.01, 0.075, e[1] / k);
-    const volHere = mix(vol[0], vol[1], up) * k * (1 + (hasStyledSweep ? 0.14 : 0.06) * partArch * Math.sin(Math.PI * Math.min(1, t * 2.0)));
+    const besidePart = hasPart ? mix(0.40, 1, smoothstep(0, 0.062, Math.abs(q[0] - partHere))) : 1;
+    const volHere = mix(vol[0], vol[1], up) * besidePart * k * (1 + (hasStyledSweep ? 0.14 : 0.06) * partArch * Math.sin(Math.PI * Math.min(1, t * 2.0)));
     const tieTapering = targetTie ? (1 - 0.65 * smoothstep(0.75, 1.0, t)) : 1;
     const rise = flowMode === 'out'
       ? smoothstep(0, 0.85, t)
@@ -889,7 +944,8 @@ export function compileHairGroom(character, customSpec = null) {
   const vol = earTuck && flowMode === 'fall'
     ? [ops.volume.sides * 1.25, ops.volume.top * 1.25]
     : [ops.volume.sides, ops.volume.top];
-  const line = (pt) => realisticHairlineField(spec.scalp, pt[0], pt[1], pt[2], L, k, female);
+  const traits = hairlineTraits(params.seed ?? 1, female);
+  const line = (pt) => realisticHairlineField(spec.scalp, pt[0], pt[1], pt[2], L, k, female, traits);
   const curly = ops.curl.radius > 0 && ops.curl.turns > 0;
   const ctx = {
     S, L, wall, partAtZ, flowMode, vol, earTuck, hasPart, ties, curly,
@@ -900,7 +956,11 @@ export function compileHairGroom(character, customSpec = null) {
   const stature = (params.height || 1.66) / 1.7;
   const lengthAt = (root) => {
     const up = smoothstep(-0.02, 0.075, (root[1] - c[1]) / k);
-    const raw = mix(ops.length.sides, ops.length.top, up);
+    // curls and short forward-swept crops taper neatly at the forehead hairline so stray locks never spike over the brow
+    const frontOfEar = root[2] > (L.earL[2] + L.earR[2]) * 0.5;
+    const atFace = curly && frontOfEar ? mix(0.42, 1, smoothstep(0.2, 3.2, line(root)))
+      : (flowMode === 'crown' && frontOfEar ? mix(0.36, 1, smoothstep(0.15, 2.4, line(root))) : 1);
+    const raw = mix(ops.length.sides, ops.length.top, up) * atFace;
     return raw * (ops.length.hangs ? 0.5 * k + 0.5 * stature : k);
   };
 
@@ -912,8 +972,9 @@ export function compileHairGroom(character, customSpec = null) {
   // -------------------------------------------------------------------------
   // 1. Master Scalp Guide Rods (Group 0)
   // -------------------------------------------------------------------------
+  // Guides are not seen, so they stand on the hairline all people share: how hair moves does not hang on a person's own hairline
   const guideRoots = sampleScalpRoots(host, ops.clump.guides, (pt) => {
-    const hl = line(pt);
+    const hl = realisticHairlineField(spec.scalp, pt[0], pt[1], pt[2], L, k, female);
     const partGap = Math.abs(pt[0] - partAtZ(pt[2]));
     if (hasPart && partGap < 0.0022 * k && pt[1] > L.eyeY + 0.04 * k && pt[2] > L.center[2] - 0.035 * k) return -1;
     return hl - 0.10;
@@ -972,8 +1033,9 @@ export function compileHairGroom(character, customSpec = null) {
   const mainRoots = sampleScalpRoots(host, mainCount, (pt) => {
     const hl = line(pt);
     const partGap = Math.abs(pt[0] - partAtZ(pt[2]));
-    if (hasPart && partGap < 0.0020 * k && pt[1] > L.eyeY + 0.044 * k && pt[2] > L.center[2] - 0.04 * k) return -1;
-    return hl;
+    if (hasPart && partGap < 0.0013 * k && pt[1] > L.eyeY + 0.044 * k && pt[2] > L.center[2] - 0.04 * k) return -1;
+    // On pulled-back tie styles, keep dense main cards seated cleanly inside the feathered hairline transition so stray tips never spike onto the forehead.
+    return flowMode === 'tie' && pt[2] > earZ - 0.005 * k ? hl - 0.16 : hl;
   }, r, ops.scatter.edgeAccept ?? 0.62);
 
   // Extra crown-whorl rosette fill so short styles (`crop`, `quiff`, `pixie`, `curly`, `tie`) never expose bare crown triangles
@@ -987,13 +1049,26 @@ export function compileHairGroom(character, customSpec = null) {
     return dCrown < 0.072 ? (1.4 - dCrown * 15) : -1;
   }, r, 0.85);
 
+  // What lies on top is seen lock by lock, so there one wide card becomes a few narrow ones beside each other. Below, wide
+  // cards close the gaps.
+  const split = Math.max(1, Math.round(ops.ribbon.split ?? 2));
+  const lockRoots = [];
   for (const [root, nrm, dens] of [...mainRoots, ...crownRoots]) {
     const up = smoothstep(-0.02, 0.085, (root[1] - c[1]) / k);
-    const gd = nearestScalpGuide(root);
     const layer = clamp((0.12 + 0.80 * up * (0.40 + 0.60 * r())) * (0.55 + 0.45 * Math.min(1, dens / 1.6)), 0.05, 0.96);
-    const nearFrontHairline = root[2] > earZ - 0.005 * k && dens < (earTuck ? 0.95 : 0.72);
-    const hairlineZone = !earTuck && root[2] > earZ - 0.01 * k && dens < 1.2;
+    const nearFrontHairline = root[2] > earZ - 0.005 * k && dens < (earTuck ? 0.95 : (flowMode === 'tie' ? 0.45 : 0.72));
+    const hairlineZone = !earTuck && root[2] > earZ - 0.01 * k && dens < (flowMode === 'tie' ? 1.05 : 1.2);
     const isUnderVolume = layer < (earTuck ? 0.48 : 0.46) && !nearFrontHairline;
+    const n = isUnderVolume && !hairlineZone ? 1 : split;
+    const across = unit(cross(nrm, [0.3, 0.2, 1]));
+    for (let j = 0; j < n; j++) {
+      const off = n > 1 ? ((j + 0.5) / n - 0.5 + (r() - 0.5) * 0.4) * ops.ribbon.outerWidth * k : 0;
+      const at = off ? liftAboveSkull(S, L, add(root, across, off), 0) : root;
+      lockRoots.push({ root: at, nrm, dens, up, layer: clamp(layer + (n > 1 ? (r() - 0.5) * 0.10 : 0), 0.05, 0.96), nearFrontHairline, hairlineZone, isUnderVolume, slim: n > 1 ? 1.12 / n : 1 });
+    }
+  }
+  for (const { root, nrm, dens, up, layer, nearFrontHairline, hairlineZone, isUnderVolume, slim } of lockRoots) {
+    const gd = nearestScalpGuide(root);
     const edgeFactor = clamp(0.55 + dens * 0.35, 0.58, 1.0);
     const lenScale = mix(ops.length.minScale, ops.length.maxScale, r() ** 0.85)
       * (ops.length.hangs ? 0.80 + 0.20 * edgeFactor : edgeFactor);
@@ -1027,9 +1102,9 @@ export function compileHairGroom(character, customSpec = null) {
     if (curly) pts = applyHelixCurl(pts, S, L, ops.curl.radius * (0.85 + 0.3 * r()), ops.curl.turns, phase);
 
     const col = ops.curl.coil ? (isUnderVolume ? 0 : 1)
-      : isUnderVolume ? 0 : (hairlineZone ? (r() < 0.55 ? 2 : 1) : nearFrontHairline && dens < 0.6 ? 2 : (r() < 0.74 ? 1 : 2));
+      : isUnderVolume ? 0 : (hairlineZone ? (flowMode === 'tie' ? (r() < 0.42 ? 1 : 2) : (r() < 0.55 ? 2 : 1)) : nearFrontHairline && dens < 0.6 ? 2 : (r() < 0.74 ? 1 : 2));
     const rawW = (isUnderVolume ? ops.ribbon.underWidth : ops.ribbon.outerWidth) * (earTuck && flowMode === 'fall' ? 1.16 : 1.0);
-    const baseW = rawW * k * (hairlineZone ? 0.52 : nearFrontHairline && dens < 0.6 ? 0.62 : 1.0);
+    const baseW = rawW * slim * k * (hairlineZone ? (flowMode === 'tie' ? 0.64 : 0.52) : nearFrontHairline && dens < 0.6 ? 0.62 : 1.0);
     const faceFrameBoost = root[2] > earZ - 0.01 * k ? 0.10 : 0.0;
     mainRibbons.push({
       pts,
@@ -1044,7 +1119,7 @@ export function compileHairGroom(character, customSpec = null) {
       rootAO: earTuck ? (nearFrontHairline ? 0.88 : (dens < 0.65 ? 0.82 : 0.62)) : (dens < 0.65 ? 0.80 : 0.54),
       hlStart: clamp(0.42 - 0.12 * layer - faceFrameBoost * 0.25 + (r() - 0.5) * 0.12, 0.26, 0.56),
       hlAmp: clamp(0.28 + 0.58 * layer + faceFrameBoost + (r() - 0.5) * 0.14, 0.20, 0.96),
-      rootSoft: hairlineZone ? 0.007 * k : 0,
+      rootSoft: hairlineZone ? (flowMode === 'tie' ? (0.008 + 0.004 * r()) : (0.007 + 0.003 * r())) * k : 0,
     });
   }
 
@@ -1057,7 +1132,7 @@ export function compileHairGroom(character, customSpec = null) {
       for (let i = 0; i < nPart; i++) {
         const u = (i + 0.25 + 0.5 * r()) / nPart;
         const z = mix(zFront, zBack, u);
-        const halfGap = mix(0.0016, 0.0005, smoothstep(0.55, 1.0, u)) * k;
+        const halfGap = mix(0.0010, 0.0004, smoothstep(0.55, 1.0, u)) * k;
         const x = partAtZ(z) + side * (halfGap + 0.0008 * k * r());
         const dx = x - c[0], dz = z - c[2];
         const yGuess = c[1] + Math.sqrt(Math.max(0.0004, (0.095 * k) ** 2 - dx * dx - dz * dz));
@@ -1102,19 +1177,20 @@ export function compileHairGroom(character, customSpec = null) {
   // Soft-rooted frontal hairline fringe
   if (!earTuck && (ops.scatter.fringeCount ?? 0) > 0) {
     const isCropMode = flowMode === 'crown';
-    const edgeRoots = sampleScalpRoots(host, Math.round(ops.scatter.fringeCount * density), (pt) => {
+    const isTieMode = flowMode === 'tie';
+    const edgeRoots = sampleScalpRoots(host, Math.round((isTieMode ? 2.4 : 2.2) * ops.scatter.fringeCount * density), (pt) => {
       if (pt[2] < earZ - 0.01 * k) return -1;
       const hl = line(pt);
-      return hl > (isCropMode ? 0.22 : 0.05) && hl < 0.85 ? 1 : -1;
+      return hl > (isCropMode ? 0.30 : (isTieMode ? 0.18 : 0.05)) && hl < (isTieMode ? 0.80 : 0.85) ? 1 : -1;
     }, r, 1);
     for (const [root, nrm] of edgeRoots) {
       const gd = nearestScalpGuide(root);
       const layer = 0.55 + 0.3 * r();
       const phase = (gd ? gd.phase : 0) + (r() - 0.5) * 0.9;
       let pts = traceScalpStrand(ctx, root, nrm, {
-        length: lengthAt(root) * (isCropMode ? 0.45 + 0.22 * r() : 0.72 + 0.32 * r()),
+        length: lengthAt(root) * (isCropMode ? 0.36 + 0.18 * r() : 0.72 + 0.32 * r()),
         layer,
-        lift: 0.12 + 0.12 * r(),
+        lift: 0.10 + 0.10 * r(),
         jitter: [(r() - 0.5) * 0.08, (r() - 0.5) * 0.05, (r() - 0.5) * 0.08],
         front: gd ? gd.front : false,
         splay: (r() - 0.5) * Math.min(1.2, ops.flow.splay),
@@ -1127,17 +1203,17 @@ export function compileHairGroom(character, customSpec = null) {
       mainRibbons.push({
         pts,
         group: 0,
-        width: 0.0042 * k * (0.7 + 0.6 * r()),
-        col: r() < 0.7 ? 2 : 1,
+        width: (isCropMode ? 0.0028 : (isTieMode ? 0.0031 : 0.0020)) * k * (0.72 + 0.54 * r()),
+        col: isCropMode ? (r() < 0.50 ? 1 : 2) : (isTieMode ? (r() < 0.36 ? 1 : 2) : (r() < 0.65 ? 2 : 1)),
         shade: 0.86 + 0.20 * r(),
         layer,
         roll: (r() - 0.5) * 0.20,
         twist: (r() - 0.5) * 0.40,
-        taper: ops.ribbon.taper,
-        rootAO: 0.85,
+        taper: isCropMode ? Math.min(0.48, ops.ribbon.taper) : ops.ribbon.taper,
+        rootAO: isTieMode ? 0.84 : 0.85,
         hlStart: 0.34 + 0.10 * r(),
         hlAmp: 0.60 + 0.30 * r(),
-        rootSoft: 0.008 * k,
+        rootSoft: (isCropMode ? 0.006 : (isTieMode ? (0.009 + 0.004 * r()) : 0.008)) * k,
       });
     }
   }
@@ -1191,16 +1267,16 @@ export function compileHairGroom(character, customSpec = null) {
   const babyRoots = sampleScalpRoots(host, Math.round(ops.scatter.babyCount * density), (pt) => {
     if (pt[2] < L.earL[2] + (flowMode === 'tie' ? 0.012 : -0.008) * k || pt[1] < L.eyeY + (flowMode === 'tie' ? 0.005 : -0.022) * k) return -1;
     const hl = line(pt);
-    if (earTuck) {
-      if (hl < -0.02 || hl > 0.62) return -1;
-      return 1.2 - Math.abs(hl - 0.26) * 1.8;
+    if (earTuck || flowMode === 'tie') {
+      if (hl < -0.03 || hl > 0.52) return -1;
+      return 1.2 - Math.abs(hl - 0.22) * 1.8;
     }
     if (hl < -0.22 || hl > 0.58) return -1;
     return 1.2 - Math.abs(hl - 0.16) * 1.8;
   }, r, 0.55);
 
   for (const [root, nrm] of babyRoots) {
-    const babyLen = Math.min(lengthAt(root) * 0.8, (0.010 + 0.020 * (r() ** 1.2)) * k);
+    const babyLen = Math.min(lengthAt(root) * 0.8, (flowMode === 'tie' ? (0.006 + 0.010 * (r() ** 1.2)) : (0.010 + 0.020 * (r() ** 1.2))) * k);
     const pts = traceScalpStrand(ctx, root, nrm, {
       length: babyLen,
       layer: 0.35 + 0.35 * r(),
@@ -1216,9 +1292,9 @@ export function compileHairGroom(character, customSpec = null) {
     fineRibbons.push({
       pts,
       group: 0,
-      width: 0.0017 * k * (0.65 + 0.55 * r()),
-      col: r() < 0.72 ? 2 : 3,
-      shade: 0.84 + 0.24 * r(),
+      width: (flowMode === 'tie' ? 0.00055 : 0.0008) * k * (0.65 + 0.55 * r()),
+      col: flowMode === 'tie' ? 3 : (r() < 0.5 ? 2 : 3),
+      shade: 0.98 + 0.24 * r(),
       layer: 0.66,
       roll: (r() - 0.5) * 0.35,
       twist: 0,

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wardrobe — human-body</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="wardrobe.css">
+  <script type="importmap">
+    { "imports": {
+      "three": "/node_modules/three/build/three.module.js",
+      "three/addons/": "/node_modules/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <main>
+    <section class="stage" aria-label="Dressed body">
+      <canvas id="view"></canvas>
+      <p id="status" role="status">Loading the body model…</p>
+      <div class="views" role="group" aria-label="Camera" id="views"></div>
+    </section>
+    <aside>
+      <h1>Wardrobe</h1>
+      <p class="lead">Each garment is cut from a pattern in the wearer's size, sewn, and draped by gravity.</p>
+      <div id="looks" class="looks" role="group" aria-label="Outfit"></div>
+      <h2>Movement</h2>
+      <div id="move" class="switch" role="group" aria-label="Movement"></div>
+      <h2>Colours</h2>
+      <div id="controls"></div>
+      <dl id="facts"></dl>
+      <p class="note">Drag to turn, scroll to look closer.</p>
+    </aside>
+  </main>
+  <script type="module" src="wardrobePage.js"></script>
+</body>
+</html>

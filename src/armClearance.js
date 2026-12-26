@@ -17,18 +17,41 @@ const _n = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3
 /** Outlines of the trunk, tubes for the thighs, thickness along the arms; metres in the rest pose. */
 function measure({ host }) {
   const { positions: P, skinIndex: SI, skinWeight: SW, crotchY } = host.body, n = P.length / 3, J = (name) => host.joints[BONE[`Bip01_${name}`]];
-  const share = (i, set) => { let w = 0; for (let k = 0; k < 4; k++) if (set.includes(SI[i * 4 + k])) w += SW[i * 4 + k]; return w; };
-  const ids = (re) => BONES.map((b, i) => (re.test(b.name) ? i : -1)).filter((i) => i >= 0);
-  const armIds = ids(/UpperArm|Forearm|Hand/), thighIds = ids(/Thigh/);
+  const maskOf = (re) => {
+    const m = new Uint8Array(64);
+    for (let i = 0; i < BONES.length; i++) if (re.test(BONES[i].name)) m[i] = 1;
+    return m;
+  };
+  const armMask = maskOf(/UpperArm|Forearm|Hand/), thighMask = maskOf(/Thigh/), upperMask = maskOf(/UpperArm|Forearm/), foreMask = maskOf(/Forearm|Hand/);
+  const trunkMask = new Uint8Array(64), trunkSlot = new Int8Array(64).fill(-1);
+  for (let t = 0; t < TRUNK.length; t++) { trunkMask[TRUNK[t]] = 1; trunkSlot[TRUNK[t]] = t; }
   const y0 = crotchY - 0.02, y1 = J('L_UpperArm')[1] - 0.02, count = Math.max(4, Math.round((y1 - y0) / STEP) + 1), dy = (y1 - y0) / (count - 1);
   const rows = Array.from({ length: count }, (_, k) => ({ y: y0 + k * dy, front: -1, back: 1, r: new Float32Array(ANGLES), w: new Float32Array(TRUNK.length) })), near = [];
+  const thighVerts = [], upperVerts = [], foreVerts = [];
   for (let i = 0; i < n; i++) {
+    const i4 = i * 4;
+    let wArm = 0, wTrunk = 0, wThigh = 0, wUpper = 0, wFore = 0;
+    for (let q = 0; q < 4; q++) {
+      const b = SI[i4 + q], w = SW[i4 + q];
+      if (!w) continue;
+      if (armMask[b]) wArm += w;
+      if (trunkMask[b]) wTrunk += w;
+      if (thighMask[b]) wThigh += w;
+      if (upperMask[b]) wUpper += w;
+      if (foreMask[b]) wFore += w;
+    }
+    if (wThigh >= 0.5) thighVerts.push(i);
+    if (wUpper >= 0.5) upperVerts.push(i);
+    if (wFore >= 0.5) foreVerts.push(i);
     const y = P[i * 3 + 1], k = Math.round((y - y0) / dy);
-    if (k < 0 || k >= count || share(i, armIds) > 0.35 || share(i, TRUNK) + share(i, thighIds) < 0.6) continue;
+    if (k < 0 || k >= count || wArm > 0.35 || wTrunk + wThigh < 0.6) continue;
     near.push([i, k]);
     const row = rows[k];
     if (Math.abs(P[i * 3]) < 0.03) { row.front = Math.max(row.front, P[i * 3 + 2]); row.back = Math.min(row.back, P[i * 3 + 2]); }
-    TRUNK.forEach((b, t) => { row.w[t] += share(i, [b]); });
+    for (let q = 0; q < 4; q++) {
+      const s = trunkSlot[SI[i4 + q]];
+      if (s >= 0) row.w[s] += SW[i4 + q];
+    }
   }
   // A slice that met the skin on the front or on the back only (few vertices near the crotch) would sit off the line of the others
   // and tilt the space around it: such a slice takes its outline from the nearest whole ones.
@@ -53,20 +76,27 @@ function measure({ host }) {
     row.r[k] = (row.r[(k - a + ANGLES) % ANGLES] * b + row.r[(k + b) % ANGLES] * a) / (a + b);
   }
   // mean distance of the skin from the line between two joints, at `stations` along it
-  const along = (from, to, bones, stations, side = null) => {
-    const f = J(from), d = J(to).map((x, c) => x - f[c]), L2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2, sum = stations.map(() => [0, 0]);
-    for (let i = 0; i < n; i++) {
-      if (share(i, bones) < 0.5) continue;
-      const v = [0, 1, 2].map((c) => P[i * 3 + c] - f[c]), t = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / L2;
-      if (side && v[0] * side < 0) continue; // the outer half, where an arm hangs
-      stations.forEach((s, k) => { if (Math.abs(t - s) < 0.07) { sum[k][0] += Math.hypot(...v.map((x, c) => x - t * d[c])); sum[k][1]++; } });
+  const along = (from, to, verts, stations, side = null) => {
+    const f = J(from), toJ = J(to), d0 = toJ[0] - f[0], d1 = toJ[1] - f[1], d2 = toJ[2] - f[2], L2 = d0 * d0 + d1 * d1 + d2 * d2;
+    const ns = stations.length, sumD = new Float64Array(ns), sumN = new Int32Array(ns);
+    for (let m = 0; m < verts.length; m++) {
+      const i3 = verts[m] * 3;
+      const v0 = P[i3] - f[0], v1 = P[i3 + 1] - f[1], v2 = P[i3 + 2] - f[2];
+      if (side && v0 * side < 0) continue; // the outer half, where an arm hangs
+      const t = (v0 * d0 + v1 * d1 + v2 * d2) / L2;
+      for (let k = 0; k < ns; k++) {
+        if (Math.abs(t - stations[k]) < 0.07) {
+          sumD[k] += Math.hypot(v0 - t * d0, v1 - t * d1, v2 - t * d2);
+          sumN[k]++;
+        }
+      }
     }
-    return sum.map(([a, b], k) => (b ? a / b : 0.05 - 0.02 * stations[k]));
+    return stations.map((s, k) => (sumN[k] ? sumD[k] / sumN[k] : 0.05 - 0.02 * s));
   };
   const sides = ['L', 'R'].map((s) => ({
-    thigh: along(`${s}_Thigh`, `${s}_Calf`, thighIds, [0.08, 0.3, 0.55, 0.8, 1], s === 'L' ? 1 : -1),
-    upper: along(`${s}_UpperArm`, `${s}_Forearm`, ids(/UpperArm|Forearm/), [0.7, 1]),
-    fore: along(`${s}_Forearm`, `${s}_Hand`, ids(/Forearm|Hand/), [0.35, 0.7, 1]),
+    thigh: along(`${s}_Thigh`, `${s}_Calf`, thighVerts, [0.08, 0.3, 0.55, 0.8, 1], s === 'L' ? 1 : -1),
+    upper: along(`${s}_UpperArm`, `${s}_Forearm`, upperVerts, [0.7, 1]),
+    fore: along(`${s}_Forearm`, `${s}_Hand`, foreVerts, [0.35, 0.7, 1]),
   }));
   return { rows, sides };
 }

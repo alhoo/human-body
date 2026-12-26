@@ -53,6 +53,15 @@ test('the deltoid stays on top of a raised shoulder, on both sides alike', () =>
   const rest = [0, 1].map((side) => flesh(me.S, null, side));
   for (const up of [95, 115, 135]) { const M = posed(raise(up)); fix.update(M, { rounds: 16 }); const now = [0, 1].map((side) => flesh(fix.moved, M, side)); now.forEach((x, side) => assert.ok(x > 0.95 * rest[side], `arms at ${up}: ${x} mm of flesh, ${rest[side]} at rest`)); assert.ok(Math.abs(now[0] - now[1]) < 2.5, `arms at ${up}: ${now[0]} and ${now[1]} mm`); }
 });
+test('live goes on from the picture before, and stays with the answer found from scratch', () => {
+  const how = (t) => both({ arm: { up: 40 - 32 * t, plane: 20 }, elbow: { flex: 30 + 95 * t }, hip: { flex: 85 * t }, knee: { flex: 110 * t } }), live = createCorrective(people, learned, me.person, me.S, me.joints), fresh = createCorrective(people, learned, me.person, me.S, me.joints);
+  const far = () => { const d = all.map((v) => Math.hypot(...[0, 1, 2].map((k) => live.moved[v * 3 + k] - fresh.moved[v * 3 + k])) * 1000).sort((x, y) => x - y); return d[Math.floor(d.length * 0.99)]; };
+  for (let i = 0; i <= 60; i++) { live.update(posed(how(i / 60)), { live: true }); assert.ok(i < 2 || live.report.rounds === 1, `${live.report.rounds} rounds in picture ${i}`); }
+  const M = posed(how(1)); fresh.update(M); const hold = (n) => { for (let i = 0; i < n; i++) live.update(M, { live: true }); return live.moved.slice(); };
+  const soon = hold(60), d = far(), late = hold(60); assert.ok(d < 4, `${d} mm from scratch at the 99th percentile`); fresh.update(M, { rounds: 2 }); assert.ok(live.report.deepest < Math.min(5, fresh.report.deepest), `${live.report.deepest} mm of overlap, ${fresh.report.deepest} in 2 rounds from scratch`);
+  assert.ok(most(soon, late, all) < 0.005, `crept on by ${most(soon, late, all) * 1000} mm while nothing moved`);
+  const A = posed(how(0)); live.update(A, { live: true }); const jumped = live.moved.slice(); fresh.update(A, { rounds: 2 }); assert.ok(most(jumped, fresh.moved, all) < 1e-6, 'a jump starts afresh');
+});
 test('same numbers as the fitting program', { skip: !fs.existsSync(new URL('bend/out/learn/expect.json', import.meta.url)) }, async () => {
   const want = JSON.parse(fs.readFileSync(new URL('bend/out/learn/expect.json', import.meta.url))), j = JSON.parse(fs.readFileSync(new URL(`bend/out/learn/${want.person}.json`, import.meta.url))), raw = fs.readFileSync(new URL(`bend/out/learn/${want.person}.bin`, import.meta.url)), nv = people.rig.vertices, nb = people.rig.names.length, S = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + nv * 12));
   const c = createCorrective(people, learned, j.person, S, j.joints); want.poses.forEach((p, i) => { const at = raw.byteOffset + nv * 12 + p * nb * 48, M = new Float32Array(raw.buffer.slice(at, at + nb * 48)); c.update(M, { rounds: 0 }); let far = 0; [...c.used].forEach((v, u) => { far = Math.max(far, Math.hypot(...[0, 1, 2].map((d) => c.moved[v * 3 + d] - want.points[i][u][d]))); }); assert.ok(far < 2e-4, `pose ${p}: ${far * 1000} mm apart`); });

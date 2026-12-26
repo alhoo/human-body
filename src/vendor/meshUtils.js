@@ -4,9 +4,13 @@ import * as THREE from 'three';
 const NOISE_GLSL = /* glsl */`
 float cgHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float cgNoise(vec3 x) {
+  // cgHash of the eight corners, with what they share per axis worked out once: this runs a hundred times per pixel of skin
   vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(cgHash(i), cgHash(i + vec3(1,0,0)), f.x), mix(cgHash(i + vec3(0,1,0)), cgHash(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(cgHash(i + vec3(0,0,1)), cgHash(i + vec3(1,0,1)), f.x), mix(cgHash(i + vec3(0,1,1)), cgHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+  vec3 a = fract(i * 0.3183099 + 0.1) * 17.0, b = fract((i + 1.0) * 0.3183099 + 0.1) * 17.0;
+  vec4 px = vec4(a.x, b.x, a.x, b.x), py = vec4(a.y, a.y, b.y, b.y), m = px * py, s = px + py;
+  vec4 n = mix(fract(m * a.z * (s + a.z)), fract(m * b.z * (s + b.z)), f.z);
+  vec2 k = mix(n.xy, n.zw, f.y);
+  return mix(k.x, k.y, f.x);
 }
 float cgFbm(vec3 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * cgNoise(p); p *= 2.03; a *= 0.5; } return s; }
 `;

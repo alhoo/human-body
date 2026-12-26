@@ -29,9 +29,9 @@ export function finder(P, use = null, cell = 0.02) {
 
 /**
  * Cells of `size` metres. Returns nodes (rest positions, mass, pinned, bones with weights), tetrahedra with their firmness, and `locate`,
- * which gives the eight nodes and shares of any point. Bone numbers: those of the anatomy first, then those of the skin's skeleton.
+ * which gives the eight nodes and shares of any point. `breast`: share of the usual firmness of the breasts. Bone numbers: those of the anatomy first, then those of the skin's skeleton.
  */
-export function buildLattice(people, inside, { size = 0.018, per = 6, joint = 500, shift = 0 } = {}) {
+export function buildLattice(people, inside, { size = 0.018, per = 6, joint = 500, shift = 0, breast = 1 } = {}) {
   const { anatomy: a, rest: { positions: S }, positions: X } = inside, { rig, faces } = people, p = size / 3, tissues = a.tissues, bones = a.controls + a.bones.length;
   const lo = [9, 9, 9], hi = [-9, -9, -9]; for (let i = 0; i < S.length; i++) { lo[i % 3] = Math.min(lo[i % 3], S[i]); hi[i % 3] = Math.max(hi[i % 3], S[i]); }
   const nx = Math.ceil(Math.max(-lo[0], hi[0]) / size) * 2, ox = (-nx / 2) * size, oz = lo[2] - (0.5 + shift) * size, nz = Math.ceil((hi[2] - oz) / size) + 1, ny = Math.ceil(hi[1] / size) + 1, origin = [ox, 0, oz], crotch = S[rig.landmarks.crotch * 3 + 1];
@@ -68,7 +68,7 @@ export function buildLattice(people, inside, { size = 0.018, per = 6, joint = 50
     const bFrac = inBreast ? softN / n : 0, gFrac = inGlute ? softN / n : 0;
     const skinMult = inBreast ? 1 - 0.65 * Math.min(1, bFrac * 1.4) : inGlute ? 1 - 0.42 * Math.min(1, gFrac * 1.5) : inAbdomen ? 1.55 : 1;
     let ce = Math.min(FIRMEST, e / 27 + (FIRM.skin * skinMult * skinIn[index(i, j, k)]) / size ** 3);
-    if (bFrac > 0.25) { const w = Math.min(1, (bFrac - 0.25) / 0.45), softBreast = Math.max(FIRM['breast tissue'] * 0.7, FIRM['breast tissue'] / (0.65 + 0.35 * bFrac)) + (FIRM.skin * 0.35 * skinIn[index(i, j, k)]) / size ** 3; ce = inBreast && ce < softBreast ? ce * (1 - w) + softBreast * w : ce * (1 - w) + Math.min(ce, softBreast) * w; }
+    if (bFrac > 0.25) { const w = Math.min(1, (bFrac - 0.25) / 0.45), softBreast = breast * (Math.max(FIRM['breast tissue'] * 0.7, FIRM['breast tissue'] / (0.65 + 0.35 * bFrac)) + (FIRM.skin * 0.35 * skinIn[index(i, j, k)]) / size ** 3); ce = inBreast && ce < softBreast ? ce * (1 - w) + softBreast * w : ce * (1 - w) + Math.min(ce, softBreast) * w; }
     else if (gFrac > 0.35) { const w = Math.min(1, (gFrac - 0.35) / 0.45), softGlute = 2550 + (FIRM.skin * 0.45 * skinIn[index(i, j, k)]) / size ** 3; ce = ce * (1 - w) + Math.min(ce, softGlute) * w; }
     else if (inAbdomen) { const wCore = Math.exp(-0.5 * (cx / 0.085) ** 2) * Math.min(1, (cz - 0.015) / 0.045); ce = Math.min(FIRMEST, ce + 18000 * wCore); }
     cellE.push(ce); cellR.push(r / 27); cellTissue.push(best >= 0 && seen.get(best) >= 10 ? best : -1);

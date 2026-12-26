@@ -14,8 +14,8 @@ import { clamp, smoothstep } from './vendor/geometry.js';
 
 /** Per finger joint, from the knuckle out. `relaxed` and `fist` are poses, the rest are limits. The thumb starts at its saddle joint. */
 export const FINGER_LIMITS = Object.freeze({
-  finger: Object.freeze({ flex: [90, 105, 80], ext: [30, 0, 8], spread: 20, relaxed: [20, 28, 14], fist: [80, 98, 62] }),
-  thumb: Object.freeze({ flex: [45, 55, 80], ext: [15, 10, 15], spread: 25, relaxed: [6, 12, 12], fist: [26, 38, 48] }),
+  finger: Object.freeze({ flex: [90, 105, 80], ext: [30, 0, 8], spread: 20, relaxed: [13, 15, 6], fist: [80, 98, 62] }),
+  thumb: Object.freeze({ flex: [45, 55, 80], ext: [15, 10, 15], spread: 25, relaxed: [14, 8, 5], fist: [26, 38, 48] }),
 });
 export const EYE_LIMITS = Object.freeze({ side: 45, up: 30, down: 45 });
 

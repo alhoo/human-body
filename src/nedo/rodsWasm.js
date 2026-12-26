@@ -3,6 +3,7 @@
 // ~6-8x faster in both main-thread and Web Worker contexts.
 
 let _compiledModule = null;
+let _autoLoadTried = false;
 
 export async function loadHairRodsWasm(read = null) {
   if (_compiledModule) return _compiledModule;
@@ -27,6 +28,20 @@ export function compileHairRodsWasmSync(bytes) {
 }
 
 export function getCompiledHairRodsWasm() {
+  if (!_compiledModule && !_autoLoadTried) {
+    _autoLoadTried = true;
+    if (typeof process !== 'undefined' && process.versions?.node) {
+      try {
+        const fs = process.getBuiltinModule?.('node:fs');
+        if (fs) {
+          const b = fs.readFileSync(new URL('../../model/hair_rods.wasm', import.meta.url));
+          _compiledModule = new WebAssembly.Module(b);
+        }
+      } catch {
+        // Fallback to JS solver if synchronous Wasm compilation is unavailable
+      }
+    }
+  }
   return _compiledModule;
 }
 

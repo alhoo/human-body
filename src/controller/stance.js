@@ -273,7 +273,7 @@ export function createStances(body) {
   /** What the solver is asked to meet for a stance held still. */
   kit.terms = (stance) => {
     const terms = [], kind = kindOf(stance);
-    for (const [name, at] of Object.entries(stance.contacts)) terms.push(...kit.pins(name, at).map((t) => ({ ...t, contact: true })), ...kit.resting(name, at));
+    for (const [name, at] of Object.entries(stance.contacts)) terms.push(...kit.pins(name, at).map((t) => ({ ...t, contact: true })), ...kit.resting(name, at).map((t) => ({ ...t, contact: true })));
     for (const [name, [to, w]] of Object.entries(stance.values)) terms.push({ kind: 'value', i: dof[name], to, w });
     terms.push(...Object.values(stance.aims), ...Object.values(stance.reaches).filter(Boolean));
     if (stance.hips) terms.push({ kind: 'value', i: dof.y, to: stance.hips.y, w: stance.hips.w });

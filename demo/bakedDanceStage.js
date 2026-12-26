@@ -49,10 +49,12 @@ function normals(P, index, N) {
   return N;
 }
 
-export async function loadBakedDanceStage(people, parentGroup) {
+/** `dance`: name of another dance than the long one, baked into `dance/out/<name>` by `dance/<name>.js`, which also says what her face does. */
+export async function loadBakedDanceStage(people, parentGroup, { dance = null } = {}) {
+  const own = dance ? await import(`./dance/${dance}.js`) : null, faceAt = own?.faceAt ? (t) => own.faceAt(t, danceExpressionAt) : danceExpressionAt;
   const fetchBin = async (name, must = false) => {
     try {
-      const r = await fetch(`./dance/out/${name}`, { cache: 'no-store' });
+      const r = await fetch(`./dance/out/${dance ? `${dance}/` : ''}${name}`, { cache: 'no-store' });
       if (!r.ok) return must ? Promise.reject(new Error(`Missing ${name}`)) : null;
       return r.arrayBuffer();
     } catch {
@@ -78,6 +80,7 @@ export async function loadBakedDanceStage(people, parentGroup) {
 
   const LOOK = {
     ...WHO,
+    ...own?.LOOK,
     params: {
       skin: '#c88f68',
       face: { petiteChin: true },
@@ -625,7 +628,7 @@ export async function loadBakedDanceStage(people, parentGroup) {
   function pose(t, camera, expressive = true) {
     left.position.y = right.position.y = lift(t);
     blend(B.keys, nb * 12, B.keyRate[0], t, M);
-    const expr = danceExpressionAt(t);
+    const expr = faceAt(t);
 
     _qTiltFull.setFromEuler(_eTilt.set(expr.headPitch, expr.headYaw, expr.headRoll, 'YXZ'));
     _qTiltNeck.slerpQuaternions(_qGaze.identity(), _qTiltFull, 0.38);
@@ -653,14 +656,14 @@ export async function loadBakedDanceStage(people, parentGroup) {
     _vTarget.copy(camera.position).add(_vDir.set(0.02, 0.02, 0)).applyMatrix4(_mLeftInv).applyMatrix4(_mHeadInv);
     const frontCos = _vTarget.z / Math.max(0.25, _vTarget.length());
     const contactWeight = smooth(0.08, 0.52, frontCos) * expr.eyeContact;
-    const midDirX = _vTarget.x * 0.78;
+    const midDirX = _vTarget.x * (own ? 1 : 0.78);
     const targetDepth = Math.max(0.42, _vTarget.z);
     const shyDist = 1.45;
     const shyTx = shyDist * Math.sin(expr.shyYaw), shyTyOff = shyDist * Math.sin(expr.shyPitch);
     const shyTz = Math.max(0.55, shyDist * Math.cos(expr.shyYaw) * Math.cos(expr.shyPitch));
 
     const solveEye = (eyeC) => {
-      const dxCam = midDirX - eyeC.x, dyCam = (_vTarget.y - eyeC.y) * 0.82;
+      const dxCam = midDirX - eyeC.x, dyCam = (_vTarget.y - eyeC.y) * (own ? 1 : 0.82);
       const camYaw = Math.atan2(dxCam, targetDepth) + expr.saccadeYaw;
       const camPitch = Math.atan2(dyCam, Math.hypot(dxCam, targetDepth)) + expr.saccadePitch;
       const avertedYaw = Math.atan2(shyTx - eyeC.x, shyTz);
@@ -682,21 +685,6 @@ export async function loadBakedDanceStage(people, parentGroup) {
     if (tissue) spread(B.skinCell, B.skinShare, off, skinAt, true);
     flesh?.add(M, first, skinAt);
     if (cloth) blend(cloth.x, clothN * 3, fps, t, clothAt); else clothAt.set(B.clothRest);
-
-    const shY = c.rest.joints[rig.joints.indexOf('left_arm')][1];
-    const shLo = shY - 0.255, shMid = shY - 0.095, shHi0 = shY + 0.035, shHi1 = shY + 0.105;
-    for (let v = 0; v < P0.length / 3; v++) {
-      const rx = P0[v * 3], ry = P0[v * 3 + 1];
-      if (rx > 0.025 && rx < 0.26 && ry > shLo && ry < shHi1) {
-        skinAt[v * 3 + 1] -= 0.0102 * smooth(0.025, 0.115, rx) * (1 - smooth(0.180, 0.255, rx)) * smooth(shLo, shMid, ry) * (1 - smooth(shHi0, shHi1, ry));
-      }
-    }
-    for (let v = 0; v < clothN; v++) {
-      const rx = B.clothRest[v * 3], ry = B.clothRest[v * 3 + 1];
-      if (rx > 0.025 && rx < 0.26 && ry > shLo && ry < shHi1) {
-        clothAt[v * 3 + 1] -= 0.0102 * smooth(0.025, 0.115, rx) * (1 - smooth(0.180, 0.255, rx)) * smooth(shLo, shMid, ry) * (1 - smooth(shHi0, shHi1, ry));
-      }
-    }
     normals(skinAt, faces, skinN);
 
     bones.forEach((b, i) => {
@@ -730,9 +718,11 @@ export async function loadBakedDanceStage(people, parentGroup) {
     },
   });
 
-  let curDress = 'satin', curShowCut = true, curApart = 0.56, curCutYaw = null, curYaw = 0;
-  function setMode({ dress = curDress, showCut = curShowCut, cutAxis = 'sag', apart = curApart, cutYaw = null, yaw = 0 } = {}) {
-    curDress = dress; curShowCut = showCut; curApart = apart; curCutYaw = cutYaw;
+  let curDress = 'satin', curUnder = 'shorts', curShowCut = true, curApart = 0.56, curCutYaw = null, curYaw = 0;
+  // `under`: what she wears under the dress, 'shorts' or 'bikini' (its bottom)
+  function setMode({ dress = curDress, under = curUnder, showCut = curShowCut, cutAxis = 'sag', apart = curApart, cutYaw = null, yaw = 0 } = {}) {
+    if (!cloth && own) dress = 'bikini'; // the dress of this dance is not simulated yet
+    curDress = dress; curUnder = under; curShowCut = showCut; curApart = apart; curCutYaw = cutYaw;
     const isBikini = dress === 'bikini', isFitted = dress === 'fitted', isSheer = dress === 'sheer';
     satin.mesh.visible = !isFitted && !isBikini;
     satin.mesh.material.transparent = isSheer;
@@ -740,7 +730,7 @@ export async function loadBakedDanceStage(people, parentGroup) {
     satin.mesh.material.depthWrite = !isSheer;
     satin.mesh.castShadow = !isSheer && !isFitted && !isBikini;
     satin.mesh.material.needsUpdate = true;
-    bikini.setVisible(isBikini);
+    const bottom = dress === 'satin' && under === 'bikini'; bikini.setVisible(isBikini || bottom, { top: isBikini });
 
     for (const g of garmentEntries) {
       if (isBikini) {
@@ -750,7 +740,7 @@ export async function loadBakedDanceStage(people, parentGroup) {
         g.mat.color.setHex(0x3a2624);
         g.mat.roughness = 0.34; g.mat.metalness = 0.14; g.mat.clearcoat = 0.26;
       } else {
-        g.mesh.visible = !g.isTop;
+        g.mesh.visible = !g.isTop && !bottom;
         g.mat.color.setHex(0xf1efec);
         g.mat.roughness = 0.80; g.mat.metalness = 0.0; g.mat.clearcoat = 0.0;
       }

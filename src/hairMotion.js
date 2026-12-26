@@ -241,13 +241,55 @@ class Crowd {
   constructor(cell = 0.024, max = 1 << 17) { this.cell = cell; this.g = new Float32Array(max * 4); this.lo = [0, 0, 0]; this.dim = [1, 1, 1]; }
   /** Spread mass and momentum of all points. */
   gather(X, V, M) {
-    const { g, cell } = this, lo = [9e9, 9e9, 9e9], hi = [-9e9, -9e9, -9e9]; for (let i = 0; i < X.length; i++) { const d = i % 3; if (X[i] < lo[d]) lo[d] = X[i]; if (X[i] > hi[d]) hi[d] = X[i]; }
-    this.dim = lo.map((x, d) => Math.min(48, Math.ceil((hi[d] - x) / cell) + 3)); this.lo = lo.map((x) => x - cell); g.fill(0, 0, this.dim[0] * this.dim[1] * this.dim[2] * 4);
-    for (let i = 0, n = X.length / 3; i < n; i++) this.each(X, i * 3, (c, w) => { w *= M[i]; g[c] += w; g[c + 1] += w * V[i * 3]; g[c + 2] += w * V[i * 3 + 1]; g[c + 3] += w * V[i * 3 + 2]; });
+    const { g, cell } = this, lo = [9e9, 9e9, 9e9], hi = [-9e9, -9e9, -9e9];
+    for (let i = 0; i < X.length; i += 3) {
+      const x0 = X[i], x1 = X[i + 1], x2 = X[i + 2];
+      if (x0 < lo[0]) lo[0] = x0; if (x0 > hi[0]) hi[0] = x0;
+      if (x1 < lo[1]) lo[1] = x1; if (x1 > hi[1]) hi[1] = x1;
+      if (x2 < lo[2]) lo[2] = x2; if (x2 > hi[2]) hi[2] = x2;
+    }
+    const d0 = Math.min(48, Math.ceil((hi[0] - lo[0]) / cell) + 3);
+    const d1 = Math.min(48, Math.ceil((hi[1] - lo[1]) / cell) + 3);
+    const d2 = Math.min(48, Math.ceil((hi[2] - lo[2]) / cell) + 3);
+    this.dim = [d0, d1, d2];
+    const l0 = lo[0] - cell, l1 = lo[1] - cell, l2 = lo[2] - cell;
+    this.lo = [l0, l1, l2];
+    g.fill(0, 0, d0 * d1 * d2 * 4);
+    const k = 1 / cell, d0Max = d0 - 2, d1Max = d1 - 2, d2Max = d2 - 2, sY = d0 * 4, sZ = d1 * sY;
+    for (let idx = 0, n = X.length / 3; idx < n; idx++) {
+      const o = idx * 3, mi = M[idx], vx = V[o], vy = V[o + 1], vz = V[o + 2];
+      const x = (X[o] - l0) * k, y = (X[o + 1] - l1) * k, z = (X[o + 2] - l2) * k;
+      const ix = Math.min(d0Max, Math.floor(x)), iy = Math.min(d1Max, Math.floor(y)), iz = Math.min(d2Max, Math.floor(z));
+      const a = x - ix, b = y - iy, c = z - iz, oa = 1 - a, ob = 1 - b, oc = 1 - c;
+      const base = iz * sZ + iy * sY + ix * 4;
+      for (let q = 0; q < 8; q++) {
+        const w = (q & 4 ? a : oa) * (q & 2 ? b : ob) * (q & 1 ? c : oc) * mi;
+        const off = base + (q & 4 ? 4 : 0) + (q & 2 ? sY : 0) + (q & 1 ? sZ : 0);
+        g[off] += w; g[off + 1] += w * vx; g[off + 2] += w * vy; g[off + 3] += w * vz;
+      }
+    }
   }
   each(X, o, f) { const { cell, lo, dim } = this, k = 1 / cell, x = (X[o] - lo[0]) * k, y = (X[o + 1] - lo[1]) * k, z = (X[o + 2] - lo[2]) * k, i = Math.min(dim[0] - 2, Math.floor(x)), j = Math.min(dim[1] - 2, Math.floor(y)), l = Math.min(dim[2] - 2, Math.floor(z)), a = x - i, b = y - j, c = z - l; for (let q = 0; q < 8; q++) f((((l + (q & 1)) * dim[1] + j + ((q >> 1) & 1)) * dim[0] + i + (q >> 2)) * 4, (q >> 2 ? a : 1 - a) * ((q >> 1) & 1 ? b : 1 - b) * (q & 1 ? c : 1 - c), q, a, b, c); }
   /** Mass, mean speed and slope of the mass at a point: out[0..6]. */
-  read(X, o, out) { const { g, cell } = this; out.fill(0); this.each(X, o, (n, w, q, a, b, c) => { const m = g[n], wx = q >> 2 ? 1 : -1, wy = (q >> 1) & 1 ? 1 : -1, wz = q & 1 ? 1 : -1, A = q >> 2 ? a : 1 - a, B = (q >> 1) & 1 ? b : 1 - b, C = q & 1 ? c : 1 - c; out[0] += w * m; out[1] += w * g[n + 1]; out[2] += w * g[n + 2]; out[3] += w * g[n + 3]; out[4] += (wx * B * C * m) / cell; out[5] += (A * wy * C * m) / cell; out[6] += (A * B * wz * m) / cell; }); if (out[0] > 1e-9) { out[1] /= out[0]; out[2] /= out[0]; out[3] /= out[0]; } }
+  read(X, o, out) {
+    const { g, cell, lo, dim } = this, invC = 1 / cell;
+    const d0 = dim[0], d1 = dim[1], d2 = dim[2], sY = d0 * 4, sZ = d1 * sY;
+    const x = (X[o] - lo[0]) * invC, y = (X[o + 1] - lo[1]) * invC, z = (X[o + 2] - lo[2]) * invC;
+    const ix = Math.min(d0 - 2, Math.floor(x)), iy = Math.min(d1 - 2, Math.floor(y)), iz = Math.min(d2 - 2, Math.floor(z));
+    const a = x - ix, b = y - iy, c = z - iz, oa = 1 - a, ob = 1 - b, oc = 1 - c;
+    const base = iz * sZ + iy * sY + ix * 4;
+    let o0 = 0, o1 = 0, o2 = 0, o3 = 0, o4 = 0, o5 = 0, o6 = 0;
+    for (let q = 0; q < 8; q++) {
+      const A = q & 4 ? a : oa, B = q & 2 ? b : ob, C = q & 1 ? c : oc, w = A * B * C;
+      const n = base + (q & 4 ? 4 : 0) + (q & 2 ? sY : 0) + (q & 1 ? sZ : 0), m = g[n];
+      o0 += w * m; o1 += w * g[n + 1]; o2 += w * g[n + 2]; o3 += w * g[n + 3];
+      o4 += ((q & 4 ? 1 : -1) * B * C * m) * invC;
+      o5 += (A * (q & 2 ? 1 : -1) * C * m) * invC;
+      o6 += (A * B * (q & 1 ? 1 : -1) * m) * invC;
+    }
+    if (o0 > 1e-9) { o1 /= o0; o2 /= o0; o3 /= o0; }
+    out[0] = o0; out[1] = o1; out[2] = o2; out[3] = o3; out[4] = o4; out[5] = o5; out[6] = o6;
+  }
 }
 
 /** Ribbons of a hair mesh: rows of two points each, from root (v = 0) to tip. */
@@ -416,7 +458,41 @@ export function createHairMotion(people, character, {
     const wanted = rig.names.map((x, i) => HEAD_BONES.test(rig.names[rig.coarse[i]])), normal = vertexNormals(rest, faces), cells = new Map(), PICK = 0.0085;
     for (let v = 0; v < rig.vertices; v++) { let k = v * 4; for (let i = 1; i < 4; i++) if (rig.skinWeight[v * 4 + i] > rig.skinWeight[k]) k = v * 4 + i; if (!wanted[rig.skinIndex[k]] || rest[v * 3 + 1] < lo[1] - 0.12) continue; const key = [0, 1, 2].map((d) => Math.floor(rest[v * 3 + d] / PICK)), id = (key[0] + 500) * 1e6 + (key[1] + 500) * 1e3 + key[2] + 500, off = [0, 1, 2].reduce((t, d) => t + (rest[v * 3 + d] / PICK - key[d] - 0.5) ** 2, 0), old = cells.get(id); if (!old || off < old[1]) cells.set(id, [v, off]); }
     use = [...cells.values()].map((x) => x[0]); const at = (v, d) => rest[v * 3 + d], nr = (v, d) => normal[v * 3 + d];
-    { const headV = use.filter((v) => rest[v * 3 + 1] > human.joints[5][1] - 0.03), hidden = new Set(); for (const v of headV) for (const w of headV) { const x = at(w, 0) - at(v, 0), y = at(w, 1) - at(v, 1), z = at(w, 2) - at(v, 2), l = Math.hypot(x, y, z); if (l > 0.004 && l < 0.035 && x * nr(v, 0) + y * nr(v, 1) + z * nr(v, 2) > 0.93 * l) { hidden.add(v); break; } } use = use.filter((v) => !hidden.has(v)); }
+    {
+      const headV = use.filter((v) => rest[v * 3 + 1] > human.joints[5][1] - 0.03), hidden = new Set();
+      const invHc = 1 / 0.035, hGrid = new Map();
+      for (let i = 0; i < headV.length; i++) {
+        const w = headV[i], w3 = w * 3;
+        const hk = (Math.floor(rest[w3] * invHc) + 512) * 1048576 + (Math.floor(rest[w3 + 1] * invHc) + 512) * 1024 + (Math.floor(rest[w3 + 2] * invHc) + 512);
+        const list = hGrid.get(hk);
+        if (list) list.push(w); else hGrid.set(hk, [w]);
+      }
+      for (let i = 0; i < headV.length; i++) {
+        const v = headV[i], v3 = v * 3, vx = rest[v3], vy = rest[v3 + 1], vz = rest[v3 + 2];
+        const nx = nr(v, 0), ny = nr(v, 1), nz = nr(v, 2);
+        const cx = Math.floor(vx * invHc) + 512, cy = Math.floor(vy * invHc) + 512, cz = Math.floor(vz * invHc) + 512;
+        let isHid = false;
+        for (let dx = -1; dx <= 1 && !isHid; dx++) {
+          const kx = (cx + dx) * 1048576;
+          for (let dy = -1; dy <= 1 && !isHid; dy++) {
+            const kxy = kx + (cy + dy) * 1024;
+            for (let dz = -1; dz <= 1; dz++) {
+              const list = hGrid.get(kxy + cz + dz);
+              if (!list) continue;
+              for (let m = 0; m < list.length; m++) {
+                const w3 = list[m] * 3, ex = rest[w3] - vx, ey = rest[w3 + 1] - vy, ez = rest[w3 + 2] - vz;
+                const l2 = ex * ex + ey * ey + ez * ez;
+                if (l2 <= 1.6e-5 || l2 >= 0.001225) continue;
+                const dp = ex * nx + ey * ny + ez * nz;
+                if (dp > 0 && dp * dp > 0.8649 * l2) { hidden.add(v); isHid = true; break; }
+              }
+              if (isHid) break;
+            }
+          }
+        }
+      }
+      use = use.filter((v) => !hidden.has(v));
+    }
     surface = new Surface(use.length); near = new Float32Array(use.length * 3); nn = new Float32Array(use.length * 3); use.forEach((v, i) => { for (let d = 0; d < 3; d++) { near[i * 3 + d] = at(v, d); nn[i * 3 + d] = nr(v, d); } }); surface.P.set(near); surface.N.set(nn);
     for (const P of [...(character.garments ?? []).map((m) => m.userData.atRest ?? m.geometry.getAttribute('position').array), ...over]) { surface.index(); for (let v = 0; v < P.length; v += 3) { if (P[v + 1] < lo[1] - 0.12) continue; let best = -1, d = 0.03 ** 2; const k = 1 / surface.cell, c = [0, 1, 2].map((i) => Math.floor(P[v + i] * k)); for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (let e = -1; e < 2; e++) { const h = surface.key(c[0] + a, c[1] + b, c[2] + e); for (let i = surface.start[h]; i < surface.start[h + 1]; i++) { const p = surface.item[i] * 3, f = (near[p] - P[v]) ** 2 + (near[p + 1] - P[v + 1]) ** 2 + (near[p + 2] - P[v + 2]) ** 2; if (f < d) { d = f; best = p; } } } if (best >= 0) { const up = (P[v] - near[best]) * nn[best] + (P[v + 1] - near[best + 1]) * nn[best + 1] + (P[v + 2] - near[best + 2]) * nn[best + 2]; surface.pad[best / 3] = Math.max(surface.pad[best / 3], Math.min(0.03, up)); } } }
     surface.index();
@@ -707,7 +783,7 @@ export function createHairMotion(people, character, {
         if (beforeStrain > motionSet.maxTotalStrain) stats.strainClamps++;
 
         const { x, v } = strands;
-        const doSweep = sdfCollider && (fast > 0.9 || headSpeed > 1.8);
+        const doSweep = sdfCollider && h >= 1 / 360 && (fast > 0.9 || headSpeed > 1.8);
         for (let sIdx = 0; sIdx < gCount; sIdx++) {
           const base = sIdx * n * 3, hSeg = strands.h[sIdx];
           for (let i = 2; i < n; i++) {
@@ -751,77 +827,80 @@ export function createHairMotion(people, character, {
     if (!sdfCollider && rounds > 1) { surface.P.set(surface.end); surface.index(); }
     else if (sdfCollider) {
       if (rounds > 1) sdfCollider.setSubstepBones(prevBones, bones, 1.0, dt);
-      // Exact length-preserving tangent-circle SDF non-penetration projection (zero sagitta pull-in, zero stretch!)
-      const { x, v } = strands;
-      for (let sIdx = 0; sIdx < gCount; sIdx++) {
-        const base = sIdx * n * 3;
-        for (let pass = 0; pass < 4; pass++) {
-          let moved = false;
-          for (let i = 2; i < n; i++) {
-            const q = sIdx * n + i, o = q * 3;
-            const minClear = Math.min(strands.clear[q], 0);
-            const sd = sdfCollider.signedDistance(x[o], x[o + 1], x[o + 2]);
-            if (sd < minClear) {
-              moved = true;
-              const nx = sdfCollider.out[0], ny = sdfCollider.out[1], nz = sdfCollider.out[2];
-              const need = (minClear - sd) + 2e-4;
-              const px = x[o - 3], py = x[o - 2], pz = x[o - 1];
-              const ox0 = x[o] - px, oy0 = x[o + 1] - py, oz0 = x[o + 2] - pz;
-              const Lseg = Math.hypot(ox0, oy0, oz0) || strands.h[sIdx];
-              let ex = ox0 + nx * need, ey = oy0 + ny * need, ez = oz0 + nz * need;
-              const en = ex * nx + ey * ny + ez * nz;
-              if (Math.abs(en) < Lseg) {
-                const tx = ex - en * nx, ty = ey - en * ny, tz = ez - en * nz;
-                const tl = Math.hypot(tx, ty, tz);
-                if (tl > 1e-9) {
-                  const wantT = Math.sqrt(Math.max(0, Lseg * Lseg - en * en)) / tl;
-                  ex = en * nx + tx * wantT;
-                  ey = en * ny + ty * wantT;
-                  ez = en * nz + tz * wantT;
+      if (dt >= 1 / 240) {
+        // Exact length-preserving tangent-circle SDF non-penetration projection (zero sagitta pull-in, zero stretch!)
+        const { x, v } = strands;
+        const projPad = Math.min(2e-4, 0.012 * dt), maxPush = 1.5 * dt, maxTurn = Math.min(1, 30 * dt);
+        for (let sIdx = 0; sIdx < gCount; sIdx++) {
+          const base = sIdx * n * 3;
+          for (let pass = 0; pass < 4; pass++) {
+            let moved = false;
+            for (let i = 2; i < n; i++) {
+              const q = sIdx * n + i, o = q * 3;
+              const minClear = Math.min(strands.clear[q], 0);
+              const sd = sdfCollider.signedDistance(x[o], x[o + 1], x[o + 2]);
+              if (sd < minClear) {
+                moved = true;
+                const nx = sdfCollider.out[0], ny = sdfCollider.out[1], nz = sdfCollider.out[2];
+                const need = Math.min((minClear - sd) + projPad, maxPush);
+                const px = x[o - 3], py = x[o - 2], pz = x[o - 1];
+                const ox0 = x[o] - px, oy0 = x[o + 1] - py, oz0 = x[o + 2] - pz;
+                const Lseg = Math.hypot(ox0, oy0, oz0) || strands.h[sIdx];
+                let ex = ox0 + nx * need, ey = oy0 + ny * need, ez = oz0 + nz * need;
+                const en = ex * nx + ey * ny + ez * nz;
+                if (Math.abs(en) < Lseg) {
+                  const tx = ex - en * nx, ty = ey - en * ny, tz = ez - en * nz;
+                  const tl = Math.hypot(tx, ty, tz);
+                  if (tl > 1e-9) {
+                    const wantT = Math.sqrt(Math.max(0, Lseg * Lseg - en * en)) / tl;
+                    ex = en * nx + tx * wantT;
+                    ey = en * ny + ty * wantT;
+                    ez = en * nz + tz * wantT;
+                  } else {
+                    const el = Math.hypot(ex, ey, ez) || 1;
+                    ex *= Lseg / el; ey *= Lseg / el; ez *= Lseg / el;
+                  }
                 } else {
                   const el = Math.hypot(ex, ey, ez) || 1;
                   ex *= Lseg / el; ey *= Lseg / el; ez *= Lseg / el;
                 }
-              } else {
-                const el = Math.hypot(ex, ey, ez) || 1;
-                ex *= Lseg / el; ey *= Lseg / el; ez *= Lseg / el;
+                const dx = (px + ex) - x[o], dy = (py + ey) - x[o + 1], dz = (pz + ez) - x[o + 2];
+                for (let pOff = o; pOff < base + n * 3; pOff += 3) {
+                  x[pOff] += dx; x[pOff + 1] += dy; x[pOff + 2] += dz;
+                }
+                const vn = (v[o] - sdfCollider.out[4]) * nx + (v[o + 1] - sdfCollider.out[5]) * ny + (v[o + 2] - sdfCollider.out[6]) * nz;
+                if (vn < 0) { v[o] -= vn * nx; v[o + 1] -= vn * ny; v[o + 2] -= vn * nz; }
               }
-              const dx = (px + ex) - x[o], dy = (py + ey) - x[o + 1], dz = (pz + ez) - x[o + 2];
-              for (let pOff = o; pOff < base + n * 3; pOff += 3) {
-                x[pOff] += dx; x[pOff + 1] += dy; x[pOff + 2] += dz;
-              }
-              const vn = (v[o] - sdfCollider.out[4]) * nx + (v[o + 1] - sdfCollider.out[5]) * ny + (v[o + 2] - sdfCollider.out[6]) * nz;
-              if (vn < 0) { v[o] -= vn * nx; v[o + 1] -= vn * ny; v[o + 2] -= vn * nz; }
             }
+            if (!moved) break;
           }
-          if (!moved) break;
-        }
-        // A point past the middle of a limb or the trunk is nearest to the far side, so the push above drives it deeper. The strand came from
-        // its parent's side: turn the segment towards the parent's outward normal, by the least that clears the body. Lengths stay the same.
-        for (let i = 3; i < n; i++) {
-          const q = sIdx * n + i, o = q * 3, minClear = Math.min(strands.clear[q], 0);
-          if (sdfCollider.signedDistance(x[o], x[o + 1], x[o + 2]) >= minClear - 5e-4) continue;
-          const px = x[o - 3], py = x[o - 2], pz = x[o - 1];
-          if (sdfCollider.signedDistance(px, py, pz) > 1) continue; // the parent is far from the body, so it has no side to give
-          const nx = sdfCollider.out[0], ny = sdfCollider.out[1], nz = sdfCollider.out[2];
-          const sx = x[o] - px, sy = x[o + 1] - py, sz = x[o + 2] - pz, Lseg = Math.hypot(sx, sy, sz) || strands.h[sIdx];
-          const en = (sx * nx + sy * ny + sz * nz) / Lseg, tx = sx / Lseg - en * nx, ty = sy / Lseg - en * ny, tz = sz / Lseg - en * nz, tl = Math.hypot(tx, ty, tz);
-          const from = Math.atan2(en, tl), k = tl > 1e-9 ? 1 / tl : 0;
-          const reach = (a) => {
-            const angle = from + (0.5 * Math.PI - from) * a, c = Lseg * Math.cos(angle) * k, d = Lseg * Math.sin(angle);
-            turned[0] = px + tx * c + nx * d; turned[1] = py + ty * c + ny * d; turned[2] = pz + tz * c + nz * d;
-            return sdfCollider.signedDistance(turned[0], turned[1], turned[2]) - minClear;
-          };
-          let hi = 0;
-          for (let a = 1; a <= 8 && !hi; a++) if (reach(a / 8) >= 2e-4) hi = a / 8;
-          if (!hi) continue;
-          let lo = hi - 1 / 8;
-          for (let it = 0; it < 6; it++) { const mid = 0.5 * (lo + hi); if (reach(mid) >= 2e-4) hi = mid; else lo = mid; }
-          reach(hi);
-          const dx = turned[0] - x[o], dy = turned[1] - x[o + 1], dz = turned[2] - x[o + 2];
-          for (let pOff = o; pOff < base + n * 3; pOff += 3) { x[pOff] += dx; x[pOff + 1] += dy; x[pOff + 2] += dz; }
-          const [ox, oy, oz, , bx, by, bz] = sdfCollider.out, vn = (v[o] - bx) * ox + (v[o + 1] - by) * oy + (v[o + 2] - bz) * oz;
-          if (vn < 0) { v[o] -= vn * ox; v[o + 1] -= vn * oy; v[o + 2] -= vn * oz; }
+          // A point past the middle of a limb or the trunk is nearest to the far side, so the push above drives it deeper. The strand came from
+          // its parent's side: turn the segment towards the parent's outward normal, by the least that clears the body. Lengths stay the same.
+          for (let i = 3; i < n; i++) {
+            const q = sIdx * n + i, o = q * 3, minClear = Math.min(strands.clear[q], 0);
+            if (sdfCollider.signedDistance(x[o], x[o + 1], x[o + 2]) >= minClear - 5e-4) continue;
+            const px = x[o - 3], py = x[o - 2], pz = x[o - 1];
+            if (sdfCollider.signedDistance(px, py, pz) > 1) continue; // the parent is far from the body, so it has no side to give
+            const nx = sdfCollider.out[0], ny = sdfCollider.out[1], nz = sdfCollider.out[2];
+            const sx = x[o] - px, sy = x[o + 1] - py, sz = x[o + 2] - pz, Lseg = Math.hypot(sx, sy, sz) || strands.h[sIdx];
+            const en = (sx * nx + sy * ny + sz * nz) / Lseg, tx = sx / Lseg - en * nx, ty = sy / Lseg - en * ny, tz = sz / Lseg - en * nz, tl = Math.hypot(tx, ty, tz);
+            const from = Math.atan2(en, tl), k = tl > 1e-9 ? 1 / tl : 0;
+            const reach = (a) => {
+              const angle = from + (0.5 * Math.PI - from) * a, c = Lseg * Math.cos(angle) * k, d = Lseg * Math.sin(angle);
+              turned[0] = px + tx * c + nx * d; turned[1] = py + ty * c + ny * d; turned[2] = pz + tz * c + nz * d;
+              return sdfCollider.signedDistance(turned[0], turned[1], turned[2]) - minClear;
+            };
+            let hi = 0;
+            for (let a = 1; a <= 8 && !hi; a++) if (reach((a / 8) * maxTurn) >= projPad) hi = (a / 8) * maxTurn;
+            if (!hi) continue;
+            let lo = hi - (1 / 8) * maxTurn;
+            for (let it = 0; it < 6; it++) { const mid = 0.5 * (lo + hi); if (reach(mid) >= projPad) hi = mid; else lo = mid; }
+            reach(hi);
+            const dx = turned[0] - x[o], dy = turned[1] - x[o + 1], dz = turned[2] - x[o + 2];
+            for (let pOff = o; pOff < base + n * 3; pOff += 3) { x[pOff] += dx; x[pOff + 1] += dy; x[pOff + 2] += dz; }
+            const [ox, oy, oz, , bx, by, bz] = sdfCollider.out, vn = (v[o] - bx) * ox + (v[o + 1] - by) * oy + (v[o + 2] - bz) * oz;
+            if (vn < 0) { v[o] -= vn * ox; v[o + 1] -= vn * oy; v[o + 2] -= vn * oz; }
+          }
         }
       }
     }

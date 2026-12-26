@@ -42,14 +42,38 @@ export function createController(actor, { library = createLibrary(), world = cre
   }
 
   // where each numbered point of the skin is drawn: by the body and head meshes, and by the shoes
-  const drawn = new Map(), shoes = (actor.character.garments ?? []).find((m) => m.name === 'shoes');
-  for (const [mesh, source] of [[meshes.body, meshes.body.userData.source ?? actor.character._trunkSource], [meshes.head, meshes.head.userData.source]]) source.forEach((id, i) => drawn.set(id, [mesh, i]));
-  for (let i = 0; shoes && i < shoes.geometry.getAttribute('position').count; i++) drawn.set(raw.nSkin + i, [shoes, i]);
+  const shoes = (actor.character.garments ?? []).find((m) => m.name === 'shoes');
+  const maxDrawn = raw.nSkin + (shoes ? shoes.geometry.getAttribute('position').count : 0);
+  const drawnMesh = new Array(maxDrawn);
+  const drawnIdx = new Int32Array(maxDrawn).fill(-1);
+  for (const [mesh, source] of [[meshes.body, meshes.body.userData.source ?? actor.character._trunkSource], [meshes.head, meshes.head.userData.source]]) {
+    for (let i = 0; i < source.length; i++) {
+      const id = source[i];
+      drawnMesh[id] = mesh;
+      drawnIdx[id] = i;
+    }
+  }
+  for (let i = 0; shoes && i < shoes.geometry.getAttribute('position').count; i++) {
+    const id = raw.nSkin + i;
+    drawnMesh[id] = shoes;
+    drawnIdx[id] = i;
+  }
   /** How high the lowest of each list of points is drawn. */
   function lowest(state, lists) {
     bones(state, { l: -1, r: -1 });
-    skin?.update({ rounds: 0 });
-    return lists.map((ids) => Math.min(...ids.filter((id) => drawn.has(id)).map((id) => { const [mesh, i] = drawn.get(id); return mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).y; })));
+    skin?.update({ rounds: 0, positionsOnly: true, skipShoulders: true });
+    return lists.map((ids) => {
+      let minY = Infinity;
+      for (let k = 0; k < ids.length; k++) {
+        const id = ids[k];
+        const i = id < maxDrawn ? drawnIdx[id] : -1;
+        if (i < 0) continue;
+        const mesh = drawnMesh[id];
+        const y = mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).y;
+        if (y < minY) minY = y;
+      }
+      return minY;
+    });
   }
 
   const performer = createPerformer(body, { lowest }), standing = performer.start(), motion = createMotion(body, performer, step);

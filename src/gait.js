@@ -29,6 +29,11 @@ import {
 } from './gaitAngles.js';
 
 const DEG = Math.PI / 180, TAU = 2 * Math.PI, N = 64, FINE = 256, B = BONES.length, id = (n) => BONE[`Bip01_${n}`];
+const COS1 = Array.from({ length: 12 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.cos((TAU * k * i) / N)));
+const SIN1 = Array.from({ length: 12 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.sin((TAU * k * i) / N)));
+const COS2 = Array.from({ length: 5 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.cos(2 * TAU * (k + 1) * (i / N))));
+const SIN2 = Array.from({ length: 5 }, (_, k) => Float64Array.from({ length: N }, (_, i) => Math.sin(2 * TAU * (k + 1) * (i / N))));
+const FOURIER_F = Array.from({ length: 11 }, (_, idx) => [idx + 1, COS1[idx + 1], SIN1[idx + 1]]);
 const wrap = (x) => x - Math.floor(x), lerp = (a, b, t) => a + (b - a) * t;
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const PARENT = BONES.map((b) => b.parent), LEGS = ['R', 'L'].map((s, k) => ({ s, m: k ? 1 : -1, late: k * 0.5, thigh: id(`${s}_Thigh`), calf: id(`${s}_Calf`), foot: id(`${s}_Foot`), toe: id(`${s}_Toe0`), clavicle: id(`${s}_Clavicle`), arm: id(`${s}_UpperArm`), fore: id(`${s}_Forearm`), hand: id(`${s}_Hand`) }));
@@ -285,16 +290,22 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
     const around = [null, null, null, 0, 0, 0, 0, tiltAim[0], pushAim, null, null, null, off0, 0, 0, null, 0], loose = [0, 0, 0, 0.004, 0.004, 0.0015, 0.0015, 5, 5, 0, 0, 0, 0.05, 0.12, 0.05, 0, 0.02];
     const quintic = (u, p0, v0, p1, v1) => { const d = p1 - p0, u3 = u * u * u, u4 = u3 * u, u5 = u4 * u; return p0 + v0 * u + (10 * d - 6 * v0 - 4 * v1) * u3 + (-15 * d + 8 * v0 + 7 * v1) * u4 + (6 * d - 3 * v0 - 3 * v1) * u5; };
     const bounce = 0.18 * clamp(s / 0.43, 0.2, 1.4) ** 2; let settled = null; let tilts = null; const legsLift = new Float64Array(N);
+    let b7 = NaN, b8 = NaN, b9 = NaN, b10 = NaN, b11 = NaN, b12 = NaN;
+    let bt0 = 0, bt0b = 0, bt1 = 0, bt1b = 0;
+    const tiltAt = (p) => { const f = wrap(p) * FINE, i = Math.floor(f), u = f - i, g = (k) => tilts[(i + k + FINE) % FINE]; return g(0) + 0.5 * u * (g(1) - g(-1) + u * (2 * g(-1) - 5 * g(0) + 4 * g(1) - g(2) + u * (3 * (g(0) - g(1)) + g(2) - g(-1)))); };
     const bake = (x) => {
+      if (tilts && x[7] === b7 && x[8] === b8 && x[9] === b9 && x[10] === b10 && x[11] === b11 && x[12] === b12) return;
+      b7 = x[7]; b8 = x[8]; b9 = x[9]; b10 = x[10]; b11 = x[11]; b12 = x[12];
       const heel = clamp(x[12], flat + 0.05, 0.6 * down), a = clamp(x[7], -32, -6), t = clamp(x[9], 25, 70);
       tilts = throughPoints([[0, a], [flat, 0], [heel, 0], [lerp(heel, down, 0.55), clamp(x[8], 2, t)], [down, t], [down + 0.16 * h, Math.max(t, x[10])], [down + 0.72 * h, clamp(x[11], -12, 20)], [1 - 0.06 * h, a]], FINE);
       const b = tilts.slice(); for (let i = 0; i < FINE; i++) tilts[i] = 0.25 * b[(i + FINE - 1) % FINE] + 0.5 * b[i] + 0.25 * b[(i + 1) % FINE];
+      const e = 0.004;
+      bt0 = tiltAt(down); bt0b = tiltAt(down - e); bt1 = tiltAt(0); bt1b = tiltAt(e);
     };
-    const tiltAt = (p) => { const f = wrap(p) * FINE, i = Math.floor(f), u = f - i, g = (k) => tilts[(i + k + FINE) % FINE]; return g(0) + 0.5 * u * (g(1) - g(-1) + u * (2 * g(-1) - 5 * g(0) + 4 * g(1) - g(2) + u * (3 * (g(0) - g(1)) + g(2) - g(-1)))); };
     const ankle = (x, p, foot, out) => {
       const tilt = tiltAt(p);
       if (p <= down) { out[0] = foot.along(tilt); out[1] = foot.up(tilt); out[2] = tilt; out[3] = toeBend(tilt, most); return out; }
-      const u = (p - down) / h, e = 0.004, t0 = tiltAt(down), t0b = tiltAt(down - e), t1 = tiltAt(0), t1b = tiltAt(e), slope = (f, a, b) => ((f(b) - f(a)) / e) * h;
+      const u = (p - down) / h, e = 0.004, t0 = bt0, t0b = bt0b, t1 = bt1, t1b = bt1b, slope = (f, a, b) => ((f(b) - f(a)) / e) * h;
       const z = quintic(u, foot.along(t0), slope(foot.along, t0b, t0), length + foot.along(t1), slope(foot.along, t1, t1b)), y = quintic(u, foot.up(t0), slope(foot.up, t0b, t0), foot.up(t1), slope(foot.up, t1, t1b));
       const hill = 16 * u * u * (1 - u) * (1 - u), skew = hill * (2 * u - 1), bend = toeBend(t0, most) * (1 - smoothstep(0, 0.55, u));
       out[0] = z + x[13] * hill + x[14] * skew; out[2] = tilt; out[3] = bend;
@@ -303,18 +314,27 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       return out;
     };
     const hipHeight = (x, p) => { let y = x[0]; for (let k = 0; k < 3; k++) y += x[1 + 2 * k] * Math.cos(2 * TAU * (k + 1) * p) + x[2 + 2 * k] * Math.sin(2 * TAU * (k + 1) * p); return y; };
+    const hipHeightAt = (x, i) => x[0] + x[1] * COS2[0][i] + x[2] * SIN2[0][i] + x[3] * COS2[1][i] + x[4] * SIN2[1][i] + x[5] * COS2[2][i] + x[6] * SIN2[2][i];
     const base = foot.up(0), A = [0, 0, 0, 0]; let tight = 0.1;
+    const swayAt = new Float64Array(N), surgeAt = new Float64Array(N);
+    const refreshWave = () => {
+      for (let i = 0; i < N; i++) {
+        const p = i / N, k = i & 1;
+        swayAt[i] = k ? -wave(sway, wrap(p + 0.5)) : wave(sway, p);
+        surgeAt[i] = wave(surge, wrap(p + k / 2));
+      }
+    };
     const residuals = (x) => {
       bake(x); const r = [];
       for (let i = 0; i < N; i++) {
         const p = i / N, o = pelvis.hip[i], k = i & 1, { upper, lower, reach } = size[k]; ankle(x, p, feet[k], A);
-        const dx = -half - ((k ? -wave(sway, wrap(p + 0.5)) : wave(sway, p)) + o[0]), dy = A[1] - (base + hipHeight(x, p) + o[1]), dz = land + A[0] - length * p - (wave(surge, wrap(p + k / 2)) + o[2]), d = Math.hypot(dx, dy, dz), free = freedom(p, down), D = Math.min(within(d, reach, free), reach), over = 0.5 * (d - reach + Math.sqrt((d - reach) ** 2 + 2.5e-7)) * (1 - 0.95 * free);
+        const dx = -half - (swayAt[i] + o[0]), dy = A[1] - (base + hipHeightAt(x, i) + o[1]), dz = land + A[0] - length * p - (surgeAt[i] + o[2]), d = Math.hypot(dx, dy, dz), free = freedom(p, down), D = Math.min(within(d, reach, free), reach), over = 0.5 * (d - reach + Math.sqrt((d - reach) ** 2 + 2.5e-7)) * (1 - 0.95 * free);
         const knee = 180 - Math.acos(clamp((upper * upper + lower * lower - D * D) / (2 * upper * lower), -1, 1)) / DEG, atHip = Math.acos(clamp((upper * upper + D * D - lower * lower) / (2 * upper * D), -1, 1)) / DEG, thigh = Math.atan2(dz, -dy) / DEG + atHip;
         const w = p < down ? 1.3 : 1;
         r.push((w * (thigh + pelvis.tilt[i] - aim.hip.mean[i])) / 5.5, (w * (knee - aim.knee.mean[i])) / aim.knee.sd[i], (w * (knee - thigh - A[2] - aim.ankle.mean[i])) / aim.ankle.sd[i], over * 4000 * tight, (0.35 * (A[2] - tiltAim[i])) / 6);
       }
       for (let i = 0; i < N / 2; i += 2) {
-        let a = legsLift[i]; for (let k = 0; k < 3; k++) { const w = (2 * TAU * (k + 1)) / period, p = 2 * TAU * (k + 1) * (i / N); a -= (w * w * (x[1 + 2 * k] * Math.cos(p) + x[2 + 2 * k] * Math.sin(p))) / G; }
+        let a = legsLift[i]; for (let k = 0; k < 3; k++) { const w = (2 * TAU * (k + 1)) / period; a -= (w * w * (x[1 + 2 * k] * COS2[k][i] + x[2 + 2 * k] * SIN2[k][i])) / G; }
         r.push((a - bounce * Math.cos(2 * TAU * (i / N - 0.45 * both))) / 0.05);
       }
       x.forEach((a, k) => { if (around[k] !== null && loose[k]) r.push((2 * (a - around[k])) / loose[k]); });
@@ -322,6 +342,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
     };
     const cost = (r) => r.reduce((a, b) => a + b * b, 0);
     function fit(rounds) {
+      refreshWave();
       let r = residuals(x), c = cost(r), damp = 0.01; const n = x.length;
       for (let it = 0; it < rounds; it++) {
         const D = x.map((_, k) => { const y = x.slice(), e = 0.05 * unit[k]; y[k] += e; const t = residuals(y); return t.map((a, i) => ((a - r[i]) / e) * unit[k]); });
@@ -355,7 +376,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
         points.forEach((pt, j) => { _a.copy(pt.at).applyQuaternion(q[pt.bone]).add(at[pt.bone]).toArray(P[i], j * 3); });
         joint.push([at[LEGS[0].thigh].toArray(), at[LEGS[0].calf].toArray(), at[LEGS[0].foot].toArray()]);
       }
-      const W = TAU / period, H = 11, F = []; for (let k = 1; k <= H; k++) F.push([k, Array.from({ length: N }, (_, i) => Math.cos((TAU * k * i) / N)), Array.from({ length: N }, (_, i) => Math.sin((TAU * k * i) / N))]);
+      const W = TAU / period, F = FOURIER_F;
       const sum = Array.from({ length: N }, () => new Float64Array(8));
       points.forEach((pt, j) => {
         for (let c = 0; c < 3; c++) {
@@ -374,12 +395,13 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
     let last = null;
     function balance(real) {
       last = whole(real);
-      for (let i = 0; i < N; i++) { let a = 0; for (let k = 0; k < 3; k++) { const w = (2 * TAU * (k + 1)) / period, p = 2 * TAU * (k + 1) * (i / N); a -= (w * w * (x[1 + 2 * k] * Math.cos(p) + x[2 + 2 * k] * Math.sin(p))) / G; } legsLift[i] = clamp(last.force[i].F[1] / mass.weight / G - 1 - a, -0.4, 0.4); }
+      for (let i = 0; i < N; i++) { let a = 0; for (let k = 0; k < 3; k++) { const w = (2 * TAU * (k + 1)) / period; a -= (w * w * (x[1 + 2 * k] * COS2[k][i] + x[2 + 2 * k] * SIN2[k][i])) / G; } legsLift[i] = clamp(last.force[i].F[1] / mass.weight / G - 1 - a, -0.4, 0.4); }
       const miss = [new Float64Array(N), new Float64Array(N)]; let worst = 0;
       for (let i = 0; i < N; i++) { const [a, b] = [wanted(i / N, 0), wanted(i / N, 1)], w = a[0] + b[0]; for (const c of [0, 1]) { miss[c][i] = last.force[i].zero[c] - (a[0] * a[1 + c] + b[0] * b[1 + c]) / w; worst = Math.max(worst, Math.abs(miss[c][i])); } }
       const W = TAU / period;
       for (const [c, to] of [[0, sway], [1, surge]]) for (let k = 0; k <= 11; k++) {
-        let a = 0, b = 0; for (let i = 0; i < N; i++) { a += miss[c][i] * Math.cos((TAU * k * i) / N); b += miss[c][i] * Math.sin((TAU * k * i) / N); }
+        const ck = COS1[k], sk = SIN1[k];
+        let a = 0, b = 0; for (let i = 0; i < N; i++) { a += miss[c][i] * ck[i]; b += miss[c][i] * sk[i]; }
         const gain = 1 / (1 + ((k * W) ** 2 * last.tall) / G);
         if (!k) { if (c) land = clamp(land + clamp(a / N, -0.03, 0.03), settled ? settled - 0.015 : 0.2 * length, settled ? settled + 0.015 : 0.32 * length); else to[0] -= clamp(a / N, -0.02, 0.02); } else { const most = 0.012 / k, step = Math.min(1, most / (1e-9 + (2 / N) * gain * Math.hypot(a, b))); to[2 * k - 1] -= (2 / N) * a * gain * step; to[2 * k] -= (2 / N) * b * gain * step; }
       }
@@ -433,8 +455,13 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
     const quintic = (u, p0, v0, p1, v1) => { const d = p1 - p0, u3 = u * u * u, u4 = u3 * u, u5 = u4 * u; return p0 + v0 * u + (10 * d - 6 * v0 - 4 * v1) * u3 + (-15 * d + 8 * v0 + 7 * v1) * u4 + (6 * d - 3 * v0 - 3 * v1) * u5; };
 
     let settled = null, tilts = null;
+    let b7 = NaN, b8 = NaN, b9 = NaN, b10 = NaN, b11 = NaN, b12 = NaN;
+    let bt0 = 0, bt0b = 0, bt1 = 0, bt1b = 0;
     const legsLift = new Float64Array(N);
+    const tiltAt = (p) => { const f = wrap(p) * FINE, i = Math.floor(f), u = f - i, g = (k) => tilts[(i + k + FINE) % FINE]; return g(0) + 0.5 * u * (g(1) - g(-1) + u * (2 * g(-1) - 5 * g(0) + 4 * g(1) - g(2) + u * (3 * (g(0) - g(1)) + g(2) - g(-1)))); };
     const bake = (x) => {
+      if (tilts && x[7] === b7 && x[8] === b8 && x[9] === b9 && x[10] === b10 && x[11] === b11 && x[12] === b12) return;
+      b7 = x[7]; b8 = x[8]; b9 = x[9]; b10 = x[10]; b11 = x[11]; b12 = x[12];
       const heel = clamp(x[12], flat + 0.1 * down, 0.56 * down), a = clamp(x[7], -18, 2), t = clamp(x[9], 26, 56);
       tilts = throughPoints([
         [0, a], [flat, Math.max(0, a)], [heel, Math.max(0, a)],
@@ -443,12 +470,13 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
         [down + 0.75 * h, clamp(x[11], -10, 22)], [1 - 0.05 * h, a],
       ], FINE);
       const b = tilts.slice(); for (let i = 0; i < FINE; i++) tilts[i] = 0.25 * b[(i + FINE - 1) % FINE] + 0.5 * b[i] + 0.25 * b[(i + 1) % FINE];
+      const e = 0.004;
+      bt0 = tiltAt(down); bt0b = tiltAt(down - e); bt1 = tiltAt(0); bt1b = tiltAt(e);
     };
-    const tiltAt = (p) => { const f = wrap(p) * FINE, i = Math.floor(f), u = f - i, g = (k) => tilts[(i + k + FINE) % FINE]; return g(0) + 0.5 * u * (g(1) - g(-1) + u * (2 * g(-1) - 5 * g(0) + 4 * g(1) - g(2) + u * (3 * (g(0) - g(1)) + g(2) - g(-1)))); };
     const ankle = (x, p, foot, out) => {
       const tilt = tiltAt(p);
       if (p <= down) { out[0] = foot.along(tilt); out[1] = foot.up(tilt); out[2] = tilt; out[3] = toeBend(tilt, most); return out; }
-      const u = (p - down) / h, e = 0.004, t0 = tiltAt(down), t0b = tiltAt(down - e), t1 = tiltAt(0), t1b = tiltAt(e), slope = (f, a, b) => ((f(b) - f(a)) / e) * h;
+      const u = (p - down) / h, e = 0.004, t0 = bt0, t0b = bt0b, t1 = bt1, t1b = bt1b, slope = (f, a, b) => ((f(b) - f(a)) / e) * h;
       const z = quintic(u, foot.along(t0), slope(foot.along, t0b, t0), length + foot.along(t1), slope(foot.along, t1, t1b)), y = quintic(u, foot.up(t0), slope(foot.up, t0b, t0), foot.up(t1), slope(foot.up, t1, t1b));
       const hill = 16 * u * u * (1 - u) * (1 - u), skew = hill * (2 * u - 1), bend = toeBend(t0, most) * (1 - smoothstep(0, 0.5, u));
       out[0] = z + x[13] * hill + x[14] * skew; out[2] = tilt; out[3] = bend;
@@ -462,6 +490,12 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       for (let k = 0; k < 5; k++) { const [ck, sk] = hipTerm(x, k); y += ck * Math.cos(2 * TAU * (k + 1) * p) + sk * Math.sin(2 * TAU * (k + 1) * p); }
       return y;
     };
+    const hipHeightAt = (x, i) => {
+      let y = x[0];
+      for (let k = 0; k < 3; k++) y += x[1 + 2 * k] * COS2[k][i] + x[2 + 2 * k] * SIN2[k][i];
+      for (let k = 3; k < 5; k++) y += x[17 + 2 * (k - 3)] * COS2[k][i] + x[18 + 2 * (k - 3)] * SIN2[k][i];
+      return y;
+    };
     const base = foot.up(0), A = [0, 0, 0, 0]; let tight = 0.1;
 
     // Tapered spring-mass stance force pulse averaging to exactly 1 body weight over [0, 0.5), strictly 0 in flight [down, 0.5).
@@ -471,12 +505,20 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       return (1 / (2 * down)) * (0.65 * (Math.PI / 2) * s1 + 0.35 * 2 * s1 * s1);
     };
 
+    const swayAt = new Float64Array(N), surgeAt = new Float64Array(N);
+    const refreshWave = () => {
+      for (let i = 0; i < N; i++) {
+        const p = i / N, k = i & 1;
+        swayAt[i] = k ? -wave(sway, wrap(p + 0.5)) : wave(sway, p);
+        surgeAt[i] = wave(surge, wrap(p + k / 2));
+      }
+    };
     const residuals = (x) => {
       bake(x); const r = [];
       for (let i = 0; i < N; i++) {
         const p = i / N, o = pelvis.hip[i], k = i & 1, { upper, lower, reach } = size[k]; ankle(x, p, feet[k], A);
         const swing = p > down ? Math.sin((Math.PI * (p - down)) / h) ** 2 : 0;
-        const dx = -(half + swingOut * swing) - ((k ? -wave(sway, wrap(p + 0.5)) : wave(sway, p)) + o[0]), dy = A[1] - (base + hipHeight(x, p) + o[1]), dz = land + A[0] - length * p - (wave(surge, wrap(p + k / 2)) + o[2]);
+        const dx = -(half + swingOut * swing) - (swayAt[i] + o[0]), dy = A[1] - (base + hipHeightAt(x, i) + o[1]), dz = land + A[0] - length * p - (surgeAt[i] + o[2]);
         const d = Math.hypot(dx, dy, dz), free = freedom(p, down), D = Math.min(within(d, reach, free), reach), over = 0.5 * (d - reach + Math.sqrt((d - reach) ** 2 + 2.5e-7)) * (1 - 0.9 * free);
         const knee = 180 - Math.acos(clamp((upper * upper + lower * lower - D * D) / (2 * upper * lower), -1, 1)) / DEG;
         const atHip = Math.acos(clamp((upper * upper + D * D - lower * lower) / (2 * upper * D), -1, 1)) / DEG, thigh = Math.atan2(dz, -dy) / DEG + atHip;
@@ -486,7 +528,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
       for (let i = 0; i < N / 2; i++) {
         const pHalf = i / N;
         let a = legsLift[i];
-        for (let k = 0; k < 5; k++) { const [ck, sk] = hipTerm(x, k), w = (2 * TAU * (k + 1)) / period, ang = 2 * TAU * (k + 1) * pHalf; a -= (w * w * (ck * Math.cos(ang) + sk * Math.sin(ang))) / G; }
+        for (let k = 0; k < 5; k++) { const [ck, sk] = hipTerm(x, k), w = (2 * TAU * (k + 1)) / period; a -= (w * w * (ck * COS2[k][i] + sk * SIN2[k][i])) / G; }
         r.push((a - (grfAim(pHalf) - 1)) / (pHalf >= down ? 0.035 : 0.095));
       }
       x.forEach((a, k) => { if (around[k] !== null && loose[k]) r.push((2 * (a - around[k])) / loose[k]); });
@@ -494,6 +536,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
     };
     const cost = (r) => r.reduce((a, b) => a + b * b, 0);
     function fit(rounds) {
+      refreshWave();
       let r = residuals(x), c = cost(r), damp = 0.01; const n = x.length;
       for (let it = 0; it < rounds; it++) {
         const D = x.map((_, k) => { const y = x.slice(), e = 0.05 * unit[k]; y[k] += e; const t = residuals(y); return t.map((a, i) => ((a - r[i]) / e) * unit[k]); });
@@ -527,7 +570,7 @@ export function createGait(model, actor, { variation = 1, seed = actor.character
         points.forEach((pt, j) => { _a.copy(pt.at).applyQuaternion(q[pt.bone]).add(at[pt.bone]).toArray(P[i], j * 3); });
         joint.push([at[LEGS[0].thigh].toArray(), at[LEGS[0].calf].toArray(), at[LEGS[0].foot].toArray()]);
       }
-      const W = TAU / period, H = 11, F = []; for (let k = 1; k <= H; k++) F.push([k, Array.from({ length: N }, (_, i) => Math.cos((TAU * k * i) / N)), Array.from({ length: N }, (_, i) => Math.sin((TAU * k * i) / N))]);
+      const W = TAU / period, F = FOURIER_F;
       const sum = Array.from({ length: N }, () => new Float64Array(8));
       points.forEach((pt, j) => {
         for (let c = 0; c < 3; c++) {

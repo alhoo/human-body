@@ -213,32 +213,32 @@ export function buildRig(rig, joints) {
     const spClamped = clamp(spread, -1, 1.5);
     fingers[side].forEach((chain, f) => {
       const c = clamp(Array.isArray(curl) ? curl[f] : curl, -1, 1), L = f ? FINGER_LIMITS.finger : FINGER_LIMITS.thumb;
-      const fistT = Math.max(0, c);
+      const fistT = Math.max(0, c), fistCurve = c >= 0 ? c * (0.62 + 0.38 * c) : c, restW = 1 - c * c;
       chain.forEach(({ bone, flex, spread: away, ortho }, i) => {
         if (!f) {
-          // Thumb: true axial metacarpal pronation (POST-multiplied around ortho) + CMC palmar
-          // opposition wrapping snugly OUTSIDE curled index & middle with zero interpenetration
-          // across left/right hands, slim/heavy proportions & DNA arm-length asymmetries
+          // Thumb: natural resting CMC adduction & pronation settle the scan's wide-splayed thumb softly
+          // beside the radial index border at c = 0, fading to flat at c = -1 and full fist wrap at c = 1.
           const relaxed = L.relaxed[i];
           const fistAngle = THUMB_FIST_FLEX[i];
-          const angle = c >= 0 ? relaxed + (fistAngle - relaxed) * c : relaxed * (1 + c);
+          const angle = c >= 0 ? relaxed + (fistAngle - relaxed) * fistCurve : relaxed * (1 + c);
           bone.quaternion.setFromAxisAngle(flex, clamp(angle, -L.ext[i], L.flex[i]) * DEG);
           if (!i) {
-            const oppDeg = clamp(-4 * fistT + 10 * spClamped * (1 - 0.7 * fistT), -L.spread, L.spread);
-            const pronDeg = -40 * fistT;
+            const oppDeg = clamp(-20 * restW * clamp(1 - Math.max(0, spClamped), 0, 1) - 4 * fistT + 10 * spClamped * (1 - 0.7 * fistT), -L.spread, L.spread);
+            const pronDeg = -22 * restW - 40 * fistT;
             bone.quaternion.premultiply(_t.setFromAxisAngle(away, oppDeg * sSign * DEG));
             bone.quaternion.multiply(_t2.setFromAxisAngle(ortho, pronDeg * sSign * DEG));
           }
         } else {
-          // 4 fingers: progressive ulnar cascade & physiological scaphoid convergence in flexion;
-          // POST-multiplying MCP spread keeps radial/ulnar convergence active even at 80+ deg flexion.
+          // 4 fingers: gentle circular MCP/PIP/DIP resting cascade without PIP clawing, softly grouped at
+          // spread = 0, converging to the scaphoid in a fist (c = 1).
           const relaxed = L.relaxed[i] * (0.75 + 0.2 * (f - 1));
           const cascade = FIST_CASCADE[f];
           const fistAngle = Math.min(L.flex[i], L.fist[i] + (i === 0 ? cascade : i === 1 ? cascade * 0.45 : 0));
-          const angle = c >= 0 ? relaxed + (fistAngle - relaxed) * c : relaxed * (1 + c);
+          const angle = c >= 0 ? relaxed + (fistAngle - relaxed) * fistCurve : relaxed * (1 + c);
           bone.quaternion.setFromAxisAngle(flex, clamp(angle, -L.ext[i], L.flex[i]) * DEG);
           if (!i) {
-            const openSpread = (2.5 - f) * (2 + 8 * spClamped) * (1 - 0.85 * fistT);
+            const spAngle = spClamped >= 0 ? -1.4 * restW * (1 - Math.min(1, spClamped * 1.5)) + 8.5 * spClamped : -1.4 * restW + 2.4 * spClamped;
+            const openSpread = (2.5 - f) * spAngle * (1 - 0.85 * fistT);
             const fistConv = FIST_CONVERGE[f] * fistT;
             const totalSp = clamp(openSpread + fistConv, -L.spread, L.spread);
             bone.quaternion.multiply(_t.setFromAxisAngle(away, totalSp * sSign * DEG));
@@ -259,33 +259,132 @@ export function buildRig(rig, joints) {
 /** Finds the skin nearest to a point among the vertices that follow one of the 22 bones. */
 function skinFinder(rig, positions, cell = 0.02) { // larger cells for cloth that hangs away from the skin
   const all = (positions._grids ??= {}), grids = (all[cell] ??= new Map());
-  const key = (x, y, z) => (Math.floor(x / cell) + 200) * 1048576 + (Math.floor(y / cell) + 200) * 1024 + Math.floor(z / cell) + 200;
   const grid = (b) => {
-    if (!grids.has(b)) {
-      const g = new Map();
-      for (let v = 0; v < rig.vertices; v++) for (let k = 0; k < 4; k++) if (rig.coarseIndex[v * 4 + k] === b && rig.coarseWeight[v * 4 + k] > 0.05) {
-        const c = key(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
-        if (g.has(c)) g.get(c).push(v); else g.set(c, [v]);
+    let info = grids.get(b);
+    if (!info) {
+      let minIx = Infinity, maxIx = -Infinity, minIy = Infinity, maxIy = -Infinity, minIz = Infinity, maxIz = -Infinity;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const verts = [], coords = [];
+      const ci = rig.coarseIndex, cw = rig.coarseWeight;
+      for (let v = 0; v < rig.vertices; v++) {
+        const v4 = v * 4;
+        for (let k = 0; k < 4; k++) {
+          if (ci[v4 + k] === b && cw[v4 + k] > 0.05) {
+            const v3 = v * 3, vx = positions[v3], vy = positions[v3 + 1], vz = positions[v3 + 2];
+            if (vx < minX) minX = vx;
+            if (vx > maxX) maxX = vx;
+            if (vy < minY) minY = vy;
+            if (vy > maxY) maxY = vy;
+            if (vz < minZ) minZ = vz;
+            if (vz > maxZ) maxZ = vz;
+            const ix = Math.floor(vx / cell);
+            const iy = Math.floor(vy / cell);
+            const iz = Math.floor(vz / cell);
+            if (ix < minIx) minIx = ix;
+            if (ix > maxIx) maxIx = ix;
+            if (iy < minIy) minIy = iy;
+            if (iy > maxIy) maxIy = iy;
+            if (iz < minIz) minIz = iz;
+            if (iz > maxIz) maxIz = iz;
+            verts.push(v);
+            coords.push(ix, iy, iz);
+          }
+        }
       }
-      grids.set(b, g);
+      if (!verts.length) {
+        info = { empty: true };
+      } else {
+        const nx = maxIx - minIx + 1, ny = maxIy - minIy + 1, nz = maxIz - minIz + 1, nyz = ny * nz;
+        if (nx * nyz <= 131072) {
+          const cells = new Array(nx * nyz);
+          for (let m = 0; m < verts.length; m++) {
+            const idx = (coords[m * 3] - minIx) * nyz + (coords[m * 3 + 1] - minIy) * nz + (coords[m * 3 + 2] - minIz);
+            if (cells[idx]) cells[idx].push(verts[m]); else cells[idx] = [verts[m]];
+          }
+          info = { empty: false, minX, maxX, minY, maxY, minZ, maxZ, minIx, maxIx, minIy, maxIy, minIz, maxIz, cells, nyz, nz, map: null };
+        } else {
+          const map = new Map();
+          for (let m = 0; m < verts.length; m++) {
+            const key = (coords[m * 3] + 200) * 1048576 + (coords[m * 3 + 1] + 200) * 1024 + coords[m * 3 + 2] + 200;
+            if (map.has(key)) map.get(key).push(verts[m]); else map.set(key, [verts[m]]);
+          }
+          info = { empty: false, minX, maxX, minY, maxY, minZ, maxZ, minIx, maxIx, minIy, maxIy, minIz, maxIz, cells: null, nyz: 0, nz: 0, map };
+        }
+      }
+      grids.set(b, info);
     }
-    return grids.get(b);
+    return info;
   };
-  const far = (v, x, y, z) => (positions[v * 3] - x) ** 2 + (positions[v * 3 + 1] - y) ** 2 + (positions[v * 3 + 2] - z) ** 2;
-  const nearest = (b, x, y, z) => {
-    const g = grid(b); let best = -1, d2 = Infinity;
-    const look = (i, j, k) => { const c = g.get(key(x + i * cell, y + j * cell, z + k * cell)); if (c) for (const v of c) { const d = far(v, x, y, z); if (d < d2) { d2 = d; best = v; } } };
-    for (let r = 0; r < 14; r++) { // shells of cells, outwards
-      if (d2 < Infinity && ((r - 1) * cell) ** 2 > d2) break;
-      for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) {
-        if (Math.max(Math.abs(i), Math.abs(j)) === r) for (let k = -r; k <= r; k++) look(i, j, k);
-        else { look(i, j, -r); look(i, j, r); }
+  const maxReach2 = (14 * cell) ** 2;
+  const far = (v, x, y, z) => {
+    const dx = positions[v * 3] - x, dy = positions[v * 3 + 1] - y, dz = positions[v * 3 + 2] - z;
+    return dx * dx + dy * dy + dz * dz;
+  };
+  const nearest = (b, x, y, z, maxD2 = Infinity) => {
+    const g = grid(b);
+    if (g.empty) return -1;
+    const bx = x < g.minX ? g.minX - x : x > g.maxX ? x - g.maxX : 0;
+    const by = y < g.minY ? g.minY - y : y > g.maxY ? y - g.maxY : 0;
+    const bz = z < g.minZ ? g.minZ - z : z > g.maxZ ? z - g.maxZ : 0;
+    const boxD2 = bx * bx + by * by + bz * bz;
+    if (boxD2 >= maxD2 || boxD2 > maxReach2) return -1;
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    if (cx + 14 < g.minIx || cx - 14 > g.maxIx || cy + 14 < g.minIy || cy - 14 > g.maxIy || cz + 14 < g.minIz || cz - 14 > g.maxIz) {
+      return -1;
+    }
+    let best = -1, d2 = maxD2;
+    const { minIx, maxIx, minIy, maxIy, minIz, maxIz, cells, nyz, nz, map } = g;
+    const look = (i, j, k) => {
+      const ix = Math.floor((x + i * cell) / cell);
+      if (ix < minIx || ix > maxIx) return;
+      const iy = Math.floor((y + j * cell) / cell);
+      if (iy < minIy || iy > maxIy) return;
+      const iz = Math.floor((z + k * cell) / cell);
+      if (iz < minIz || iz > maxIz) return;
+      const c = cells
+        ? cells[(ix - minIx) * nyz + (iy - minIy) * nz + (iz - minIz)]
+        : map.get((ix + 200) * 1048576 + (iy + 200) * 1024 + iz + 200);
+      if (c) {
+        for (let m = 0; m < c.length; m++) {
+          const v = c[m], d = far(v, x, y, z);
+          if (d < d2) { d2 = d; best = v; }
+        }
+      }
+    };
+    const rStart = Math.max(0, minIx - cx - 1, cx - maxIx - 1, minIy - cy - 1, cy - maxIy - 1, minIz - cz - 1, cz - maxIz - 1);
+    for (let r = rStart; r < 14; r++) { // shells of cells, outwards
+      if (d2 < Infinity && r > 0 && ((r - 1) * cell) ** 2 > d2) break;
+      const iLo = Math.max(-r, minIx - cx - 1), iHi = Math.min(r, maxIx - cx + 1);
+      const jLo = Math.max(-r, minIy - cy - 1), jHi = Math.min(r, maxIy - cy + 1);
+      const kLo = Math.max(-r, minIz - cz - 1), kHi = Math.min(r, maxIz - cz + 1);
+      if (iLo > iHi || jLo > jHi || kLo > kHi) continue;
+      for (let i = iLo; i <= iHi; i++) {
+        const ai = i < 0 ? -i : i;
+        for (let j = jLo; j <= jHi; j++) {
+          const aj = j < 0 ? -j : j;
+          if ((ai > aj ? ai : aj) === r) {
+            for (let k = kLo; k <= kHi; k++) look(i, j, k);
+          } else {
+            if (-r >= kLo && -r <= kHi) look(i, j, -r);
+            if (r >= kLo && r <= kHi) look(i, j, r);
+          }
+        }
       }
     }
     return best;
   };
   /** The nearest over several bones, -1 if none is within reach. */
-  const among = (bones, x, y, z) => bones.map((b) => nearest(b, x, y, z)).filter((v) => v >= 0).reduce((a, v) => (a < 0 || far(v, x, y, z) < far(a, x, y, z) ? v : a), -1);
+  const among = (bones, x, y, z) => {
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < bones.length; i++) {
+      const v = nearest(bones[i], x, y, z, bestD);
+      if (v >= 0) {
+        bestD = far(v, x, y, z);
+        best = v;
+      }
+    }
+    return best;
+  };
   return { nearest, among };
 }
 
@@ -324,28 +423,62 @@ export function tuckIn(rig, rest, garment, waist, size) {
 
 /**
  * Move a garment from the 22 bones to the full skeleton: each of its weights is divided the way the nearest skin divides that bone,
- * so cloth and skin twist together.
+ * so cloth and skin twist together. `only`: the points to do, all if left out.
  */
-export function followSkin(rig, positions, garment) {
+export function followSkin(rig, positions, garment, only = null) {
   const SI = garment.getAttribute('skinIndex'), SW = garment.getAttribute('skinWeight'), P = garment.getAttribute('position');
-  const { nearest } = skinFinder(rig, positions), fine = new Set(rig.coarse.filter((c, i) => i >= BONES.length && !rig.names[i].endsWith('_eye'))), split = (b) => fine.has(b);
-  const total = new Map();
-  for (let i = 0; i < P.count; i++) {
-    total.clear();
+  const { nearest } = skinFinder(rig, positions);
+  const isSplit = new Uint8Array(256);
+  for (let i = BONES.length; i < rig.coarse.length; i++) {
+    if (!rig.names[i].endsWith('_eye')) isSplit[rig.coarse[i]] = 1;
+  }
+  const totB = new Int32Array(20), totW = new Float64Array(20);
+  const addWeight = (len, bone, weight) => {
+    for (let m = 0; m < len; m++) {
+      if (totB[m] === bone) { totW[m] += weight; return len; }
+    }
+    totB[len] = bone;
+    totW[len] = weight;
+    return len + 1;
+  };
+  const rSI = rig.skinIndex, rSW = rig.skinWeight, rCoarse = rig.coarse;
+  for (let c = 0, n = only?.length ?? P.count; c < n; c++) {
+    const i = only ? only[c] : c;
+    let len = 0;
+    const px = P.getX(i), py = P.getY(i), pz = P.getZ(i);
     for (let k = 0; k < 4; k++) {
       const w = SW.getComponent(i, k), b = SI.getComponent(i, k);
       if (w <= 0) continue;
-      const v = split(b) ? nearest(b, P.getX(i), P.getY(i), P.getZ(i)) : -1;
-      if (v < 0) { total.set(b, (total.get(b) ?? 0) + w); continue; }
+      const v = isSplit[b] ? nearest(b, px, py, pz) : -1;
+      if (v < 0) { len = addWeight(len, b, w); continue; }
       let sum = 0;
-      for (let q = 0; q < 4; q++) if (rig.coarse[rig.skinIndex[v * 4 + q]] === b) sum += rig.skinWeight[v * 4 + q];
+      const v4 = v * 4;
+      for (let q = 0; q < 4; q++) if (rCoarse[rSI[v4 + q]] === b) sum += rSW[v4 + q];
       for (let q = 0; q < 4; q++) {
-        const f = rig.skinIndex[v * 4 + q], s = rig.skinWeight[v * 4 + q];
-        if (s > 0 && rig.coarse[f] === b) total.set(f, (total.get(f) ?? 0) + (w * s) / sum);
+        const f = rSI[v4 + q], s = rSW[v4 + q];
+        if (s > 0 && rCoarse[f] === b) len = addWeight(len, f, (w * s) / sum);
       }
     }
-    const top = [...total].sort((a, c) => c[1] - a[1]).slice(0, 4), sum = top.reduce((t, [, w]) => t + w, 0) || 1;
-    for (let k = 0; k < 4; k++) { SI.setComponent(i, k, top[k]?.[0] ?? 0); SW.setComponent(i, k, (top[k]?.[1] ?? 0) / sum); }
+    // Stable partial selection sort for top 4 weights
+    const topN = len < 4 ? len : 4;
+    let sum = 0;
+    for (let a = 0; a < topN; a++) {
+      let best = a;
+      for (let m = a + 1; m < len; m++) {
+        if (totW[m] > totW[best]) best = m;
+      }
+      if (best !== a) {
+        const tb = totB[best], tw = totW[best];
+        for (let m = best; m > a; m--) { totB[m] = totB[m - 1]; totW[m] = totW[m - 1]; }
+        totB[a] = tb; totW[a] = tw;
+      }
+      sum += totW[a];
+    }
+    const invSum = 1 / (sum || 1);
+    for (let k = 0; k < 4; k++) {
+      SI.setComponent(i, k, k < topN ? totB[k] : 0);
+      SW.setComponent(i, k, k < topN ? totW[k] * invSum : 0);
+    }
   }
   SI.needsUpdate = SW.needsUpdate = true;
 }

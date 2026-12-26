@@ -15,6 +15,7 @@ import { BONE } from './vendor/bases.js';
 import {
   clamp, computeNormals, noise3, rng, smoothstep, writeSkin,
 } from './vendor/geometry.js';
+import { HAIR_MAP_GLSL } from './hairLook.js';
 import { calmHair } from './vendor/hairline.js';
 import { skinned } from './vendor/meshUtils.js';
 
@@ -89,16 +90,16 @@ export const BEARD_STYLES = {
     cheekLineDefault: -0.2,
     neckLineDrop: -0.002,
     guides: 72,
-    mainCount: 2200,
-    moustacheCount: 520,
-    soulPatchCount: 140,
-    fineCount: 720,
-    flyCount: 140,
-    strayCount: 180,
-    rows: 6,
-    len: { moustache: 0.0095, soulPatch: 0.011, connector: 0.010, chin: 0.016, jaw: 0.013, cheek: 0.0085, sideburn: 0.0075 },
-    width: 0.0028,
-    vol: 0.0032,
+    mainCount: 3600,
+    moustacheCount: 440,
+    soulPatchCount: 190,
+    fineCount: 740,
+    flyCount: 110,
+    strayCount: 85,
+    rows: 5,
+    len: { moustache: 0.0092, soulPatch: 0.0115, connector: 0.011, chin: 0.016, jaw: 0.0145, cheek: 0.0110, sideburn: 0.0085 },
+    width: 0.0030,
+    vol: 0.0034,
     zones: { moustache: true, soulPatch: true, connectors: true, chin: true, cheekJaw: true, sideburn: true },
   },
   moustache: {
@@ -135,7 +136,7 @@ export const BEARD_STYLES = {
     fineCount: 460,
     flyCount: 100,
     strayCount: 55,
-    rows: 7,
+    rows: 6,
     len: { moustache: 0.0105, soulPatch: 0.013, connector: 0.012, chin: 0.022, jaw: 0.014, cheek: 0, sideburn: 0 },
     width: 0.0026,
     vol: 0.0038,
@@ -155,7 +156,7 @@ export const BEARD_STYLES = {
     fineCount: 440,
     flyCount: 90,
     strayCount: 50,
-    rows: 8,
+    rows: 7,
     len: { moustache: 0.0125, soulPatch: 0.014, connector: 0, chin: 0.026, jaw: 0, cheek: 0, sideburn: 0 },
     width: 0.0025,
     vol: 0.0040,
@@ -175,7 +176,7 @@ export const BEARD_STYLES = {
     fineCount: 620,
     flyCount: 130,
     strayCount: 150,
-    rows: 7,
+    rows: 6,
     len: { moustache: 0.010, soulPatch: 0, connector: 0, chin: 0, jaw: 0.022, cheek: 0.016, sideburn: 0.013 },
     width: 0.0030,
     vol: 0.0045,
@@ -189,16 +190,16 @@ export const BEARD_STYLES = {
     cheekLineDefault: 0,
     neckLineDrop: 0.008,
     guides: 88,
-    mainCount: 3000,
-    moustacheCount: 640,
-    soulPatchCount: 180,
-    fineCount: 960,
-    flyCount: 220,
-    strayCount: 200,
-    rows: 9,
-    len: { moustache: 0.0125, soulPatch: 0.016, connector: 0.018, chin: 0.044, jaw: 0.032, cheek: 0.019, sideburn: 0.012 },
-    width: 0.0032,
-    vol: 0.0058,
+    mainCount: 3150,
+    moustacheCount: 600,
+    soulPatchCount: 200,
+    fineCount: 920,
+    flyCount: 170,
+    strayCount: 110,
+    rows: 7,
+    len: { moustache: 0.012, soulPatch: 0.0155, connector: 0.017, chin: 0.029, jaw: 0.025, cheek: 0.017, sideburn: 0.011 },
+    width: 0.0033,
+    vol: 0.0052,
     zones: { moustache: true, soulPatch: true, connectors: true, chin: true, cheekJaw: true, sideburn: true },
   },
   long: {
@@ -215,7 +216,7 @@ export const BEARD_STYLES = {
     fineCount: 1100,
     flyCount: 260,
     strayCount: 210,
-    rows: 13,
+    rows: 10,
     len: { moustache: 0.018, soulPatch: 0.024, connector: 0.028, chin: 0.112, jaw: 0.082, cheek: 0.038, sideburn: 0.017 },
     width: 0.0036,
     vol: 0.0082,
@@ -720,14 +721,15 @@ export function beardClumpTexture() {
   const shade = new Float32Array(W * H).fill(0.56);
 
   const cols = [
-    { n: 58, lo: 0.70, hi: 0.985, w: 2.05, pull: 0.42, rootFade: 0.035, start: 0.005, kink: 1.2 },
-    { n: 22, lo: 0.56, hi: 0.980, w: 1.50, pull: 0.55, rootFade: 0.14, start: 0.025, kink: 1.6 },
-    { n: 9, lo: 0.48, hi: 0.955, w: 1.30, pull: 0.34, rootFade: 0.16, start: 0.030, kink: 1.8 },
-    { n: 6, lo: 0.60, hi: 0.975, w: 1.85, pull: 0.12, rootFade: 0.10, start: 0.015, kink: 1.3 },
+    { n: 64, lo: 0.72, hi: 0.985, w: 2.20, pull: 0.34, rootFade: 0.035, start: 0.005, kink: 1.35, locks: 5, tone: 0.30 },
+    { n: 38, lo: 0.62, hi: 0.980, w: 1.95, pull: 0.42, rootFade: 0.12, start: 0.022, kink: 1.75, locks: 4, tone: 0.30 },
+    { n: 18, lo: 0.54, hi: 0.955, w: 1.70, pull: 0.36, rootFade: 0.14, start: 0.026, kink: 1.90, locks: 3, tone: 0.24 },
+    { n: 6, lo: 0.60, hi: 0.975, w: 1.85, pull: 0.12, rootFade: 0.10, start: 0.015, kink: 1.3, locks: 3, tone: 0.12 },
   ];
 
   cols.forEach((cfg, col) => {
-    const subClusters = [0.30, 0.50, 0.70].map((u) => CW * (u + (r() - 0.5) * 0.06));
+    // Fibres gather in the lock next to them; locks differ in tone and length, which survives when the card is a few pixels wide
+    const locks = Array.from({ length: cfg.locks }, (_, j) => ({ x: 16 + ((j + 0.5 + (r() - 0.5) * 0.4) / cfg.locks) * (CW - 32), tone: 1 - cfg.tone * r(), long: 0.74 + 0.26 * r() }));
     for (let s = 0; s < cfg.n; s++) {
       const u0 = col === 3
         ? 0.16 + 0.68 * (s / Math.max(1, cfg.n - 1)) + (r() - 0.5) * 0.04
@@ -736,11 +738,11 @@ export function beardClumpTexture() {
       const sideArch = 1 - Math.abs(u0 - 0.5) * 1.4;
       const x0 = 14 + clamp(u0, 0.02, 0.98) * (CW - 28);
       const start = clamp(cfg.start * (0.4 + 1.4 * r()) + Math.max(0, (col === 0 ? 0.02 : 0.08) * (1 - sideArch)), 0.004, 0.22);
-      const end = cfg.lo + (cfg.hi - cfg.lo) * (r() ** 0.72) * (0.86 + 0.14 * clamp(sideArch, 0, 1));
+      const lock = locks.reduce((a, b) => (Math.abs(b.x - x0) < Math.abs(a.x - x0) ? b : a));
+      const end = (cfg.lo + (cfg.hi - cfg.lo) * (r() ** 0.72) * (0.86 + 0.14 * clamp(sideArch, 0, 1))) * lock.long;
       const wid = cfg.w * (0.72 + 0.52 * r());
-      const tone = 0.60 + 0.38 * r();
-      const targetX = subClusters[s % subClusters.length];
-      const tipX = mix(x0, targetX, cfg.pull * (0.55 + 0.45 * r())) + (r() - 0.5) * 10;
+      const tone = (0.72 + 0.26 * r()) * lock.tone;
+      const tipX = mix(x0, lock.x, cfg.pull * (0.70 + 0.30 * r())) + (r() - 0.5) * 6;
       const splayEnd = (r() - 0.5) * 6;
       const ph = r() * Math.PI * 2;
       const ph2 = r() * Math.PI * 2;
@@ -756,9 +758,9 @@ export function beardClumpTexture() {
         const kink = cfg.kink * (0.65 * Math.sin(t * freq1 + ph) + 0.35 * Math.sin(t * freq2 + ph2)) * (0.25 + 0.75 * u);
         const xc = mix(x0, tipX, u ** 1.28) + splayEnd * Math.max(0, u - 0.68) ** 1.6 + kink;
         const rootEnv = smoothstep(0, cfg.rootFade, t - start + 0.001);
-        const tipEnv = 1 - smoothstep(0.44, 1.0, u) * 0.90;
-        const hw = Math.max(0.32, wid * tipEnv * (0.45 + 0.55 * rootEnv));
-        const op = rootEnv * (1 - smoothstep(0.68, 1.0, u));
+        const tipEnv = 1 - smoothstep(0.60, 1.0, u) * 0.78;
+        const hw = Math.max(0.35, wid * tipEnv * (0.48 + 0.52 * rootEnv));
+        const op = rootEnv * (1 - smoothstep(0.74, 1.0, u));
         if (op <= 0.01) continue;
 
         const xLo = Math.max(2, Math.floor(xc - hw - 1));
@@ -849,17 +851,14 @@ export function beardClumpTexture() {
     const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1);
     const na = new Float32Array(nw * nh), ns = new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) {
+      const y0 = Math.min(h - 1, y * 2) * w, y1 = Math.min(h - 1, y * 2 + 1) * w;
       for (let x = 0; x < nw; x++) {
-        let sa = 0, ss = 0, sw = 0;
-        for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-          const o = Math.min(h - 1, y * 2 + dy) * w + Math.min(w - 1, x * 2 + dx);
-          const wt = a[o] + 0.02;
-          sa += a[o];
-          ss += s[o] * wt;
-          sw += wt;
-        }
-        na[y * nw + x] = sa * 0.25;
-        ns[y * nw + x] = ss / sw;
+        const x0 = Math.min(w - 1, x * 2), x1 = Math.min(w - 1, x * 2 + 1);
+        const o00 = y0 + x0, o10 = y0 + x1, o01 = y1 + x0, o11 = y1 + x1;
+        const a00 = a[o00], a10 = a[o10], a01 = a[o01], a11 = a[o11];
+        const w00 = a00 + 0.02, w10 = a10 + 0.02, w01 = a01 + 0.02, w11 = a11 + 0.02;
+        na[y * nw + x] = (a00 + a10 + a01 + a11) * 0.25;
+        ns[y * nw + x] = (s[o00] * w00 + s[o10] * w10 + s[o01] * w01 + s[o11] * w11) / (w00 + w10 + w01 + w11);
       }
     }
     a = na; s = ns; w = nw; h = nh;
@@ -895,7 +894,7 @@ void RE_Direct_Beard( const in IncidentLight directLight, const in vec3 geometry
   // Melanin-wrapped diffuse lighting tailored for dense coarse facial hair
   float rawNdl = dot( N, L );
   float wrapDiff = clamp( ( rawNdl + 0.32 ) / 1.32, 0.0, 1.0 );
-  reflectedLight.directDiffuse += wrapDiff * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 0.48 + 0.52 * vBeardLayer );
+  reflectedLight.directDiffuse += wrapDiff * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 0.68 + 0.32 * vBeardLayer );
 
   // Dual-shifted Marschner / Kajiya-Kay lobes along coarse elliptical beard keratin fibers
   vec3 H = normalize( L + V );
@@ -908,20 +907,21 @@ void RE_Direct_Beard( const in IncidentLight directLight, const in vec3 geometry
   float sinTH1 = sqrt( max( 0.0, 1.0 - th1 * th1 ) );
   float sinTH2 = sqrt( max( 0.0, 1.0 - th2 * th2 ) );
 
-  float dirAtten = smoothstep( -0.06, 0.42, rawNdl );
-  float outerMask = smoothstep( 0.22, 0.94, vBeardLayer );
-  float primarySpec = pow( sinTH1, 44.0 ) * dirAtten * ( 0.26 + 0.74 * outerMask );
-  float secondarySpec = pow( sinTH2, 20.0 ) * dirAtten * ( 0.22 + 0.78 * outerMask );
+  float dirAtten = smoothstep( 0.02, 0.48, rawNdl );
+  float outerMask = smoothstep( 0.26, 0.94, vBeardLayer );
+  float primarySpec = pow( sinTH1, 52.0 ) * dirAtten * ( 0.20 + 0.80 * outerMask );
+  float secondarySpec = pow( sinTH2, 24.0 ) * dirAtten * ( 0.18 + 0.82 * outerMask );
 
-  vec3 coolCuticle = vec3( 0.026, 0.025, 0.024 );
-  vec3 warmInternal = material.diffuseColor * 1.65 + vec3( 0.022, 0.011, 0.0055 );
+  float bLuma = clamp( dot( material.diffuseColor, vec3( 0.3333 ) ), 0.005, 1.0 );
+  vec3 coolCuticle = vec3( 0.013, 0.0125, 0.012 ) * ( 0.68 + 0.32 * sqrt( bLuma ) );
+  vec3 warmInternal = material.diffuseColor * ( 0.34 + 0.18 * ( 1.0 - bLuma ) ) + vec3( 0.003, 0.0018, 0.0010 ) * sqrt( bLuma );
 
   // Grazing backlit rim scatter on outer beard silhouette and loose flyaways
-  float backLight = pow( saturate( dot( -V, L ) * 0.55 + 0.45 ), 2.4 );
-  float fresnelRim = pow( 1.0 - abs( dot( N, V ) ), 3.2 );
+  float backLight = pow( saturate( dot( -V, L ) * 0.55 + 0.45 ), 2.6 );
+  float fresnelRim = pow( 1.0 - abs( dot( N, V ) ), 3.4 );
   float sinTL = sqrt( max( 0.0, 1.0 - dot( T, L ) * dot( T, L ) ) );
-  float rimOuter = smoothstep( 0.42, 1.0, vBeardLayer );
-  vec3 rimScatter = ( coolCuticle * 0.85 + warmInternal * 1.10 ) * backLight * fresnelRim * sinTL * rimOuter * 1.35;
+  float rimOuter = smoothstep( 0.46, 1.0, vBeardLayer );
+  vec3 rimScatter = ( coolCuticle * 0.72 + warmInternal * 0.70 ) * backLight * fresnelRim * sinTL * rimOuter * 0.48;
 
   reflectedLight.directSpecular += directLight.color * ( coolCuticle * primarySpec + warmInternal * secondarySpec + rimScatter );
 }
@@ -938,11 +938,11 @@ export function createBeardStrandMaterial({ alphaTest = 0.25, kind = 'main' } = 
     alphaTest,
     alphaToCoverage: true,
     side: THREE.DoubleSide,
-    roughness: 0.58,
+    roughness: 0.64,
     metalness: 0,
     ior: 1.54,
-    specularIntensity: 0.26,
-    envMapIntensity: 0.16,
+    specularIntensity: 0.18,
+    envMapIntensity: 0.09,
   });
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -966,6 +966,7 @@ export function createBeardStrandMaterial({ alphaTest = 0.25, kind = 'main' } = 
         vBeardUv = uv;`,
       );
     shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', HAIR_MAP_GLSL)
       .replace(
         '#include <lights_physical_pars_fragment>',
         `#include <lights_physical_pars_fragment>\n${BEARD_ANISO_GLSL}`,
@@ -1011,6 +1012,12 @@ function maxTriZAtXY(tris, x, y) {
  * skin triangles spanning both head and upper-neck (across `landmarks.rimY`).
  */
 export function measureBeardContext(people, character) {
+  const seedKey = character.params?.seed ?? 55;
+  const baldKey = (character.params?.hair?.style ?? '') === 'bald';
+  const cachedCtx = character._beardCtx;
+  if (cachedCtx && cachedCtx.P === character.rest.positions && cachedCtx._seedKey === seedKey && cachedCtx.scalpIsBald === baldKey) {
+    return cachedCtx;
+  }
   const { rig, faces, paint } = people;
   const P = character.rest.positions;
   const N = character.rest.normals ?? computeNormals(P, faces);
@@ -1121,6 +1128,7 @@ export function measureBeardContext(people, character) {
   const mouthBoxX = mouthHalfW + 0.018 * k;
   const mouthBoxY = 0.030 * k;
   const perioralTris = [];
+  let pxMin = Infinity, pxMax = -Infinity, pyMin = Infinity, pyMax = -Infinity;
   for (let t = 0; t < faces.length; t += 3) {
     const a = faces[t], b = faces[t + 1], c = faces[t + 2];
     if (paint[a * 3 + 2] > 0 || paint[b * 3 + 2] > 0 || paint[c * 3 + 2] > 0) continue;
@@ -1132,7 +1140,30 @@ export function measureBeardContext(people, character) {
     const yLo = Math.min(ay, by, cy), yHi = Math.max(ay, by, cy);
     if (xHi < mouthMidX - mouthBoxX || xLo > mouthMidX + mouthBoxX) continue;
     if (yHi < mouthY - mouthBoxY || yLo > mouthY + mouthBoxY) continue;
-    perioralTris.push([ax, ay, az, bx, by, bz, cx, cy, cz, xLo - 1e-5, xHi + 1e-5, yLo - 1e-5, yHi + 1e-5]);
+    const lx = xLo - 1e-5, hx = xHi + 1e-5, ly = yLo - 1e-5, hy = yHi + 1e-5;
+    if (lx < pxMin) pxMin = lx; if (hx > pxMax) pxMax = hx;
+    if (ly < pyMin) pyMin = ly; if (hy > pyMax) pyMax = hy;
+    perioralTris.push([ax, ay, az, bx, by, bz, cx, cy, cz, lx, hx, ly, hy]);
+  }
+  const pInv = 1 / 0.0025;
+  const pGw = perioralTris.length ? Math.max(1, Math.floor((pxMax - pxMin) * pInv) + 1) : 0;
+  const pGh = perioralTris.length ? Math.max(1, Math.floor((pyMax - pyMin) * pInv) + 1) : 0;
+  const pGrid = pGw ? new Array(pGw * pGh) : null;
+  if (pGrid) {
+    for (let i = 0; i < perioralTris.length; i++) {
+      const tr = perioralTris[i];
+      const gx0 = Math.max(0, Math.floor((tr[9] - pxMin) * pInv));
+      const gx1 = Math.min(pGw - 1, Math.floor((tr[10] - pxMin) * pInv));
+      const gy0 = Math.max(0, Math.floor((tr[11] - pyMin) * pInv));
+      const gy1 = Math.min(pGh - 1, Math.floor((tr[12] - pyMin) * pInv));
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const row = gy * pGw;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const idx = row + gx;
+          if (pGrid[idx]) pGrid[idx].push(tr); else pGrid[idx] = [tr];
+        }
+      }
+    }
   }
   for (let v = 0; v < nv; v++) {
     if (isExcluded[v]) continue;
@@ -1140,7 +1171,14 @@ export function measureBeardContext(people, character) {
     const amx = Math.abs(x - mouthMidX), amy = Math.abs(y - mouthY);
     if (amx < mouthHalfW + 0.016 * k && amy < 0.028 * k && z > earZ + 0.020 * k) {
       if (N[v * 3 + 2] < -0.15 && amx < mouthHalfW) { isExcluded[v] = 1; continue; }
-      const zOuter = maxTriZAtXY(perioralTris, x, y);
+      let zOuter = -9;
+      if (pGrid) {
+        const gx = Math.floor((x - pxMin) * pInv), gy = Math.floor((y - pyMin) * pInv);
+        if (gx >= 0 && gx < pGw && gy >= 0 && gy < pGh) {
+          const bucket = pGrid[gy * pGw + gx];
+          if (bucket) zOuter = maxTriZAtXY(bucket, x, y);
+        }
+      }
       if (zOuter > -1 && zOuter - z > 0.0022 * k) { isExcluded[v] = 1; continue; }
     }
     // Also exclude deep inside nostrils / upper socket interior
@@ -1168,7 +1206,8 @@ export function measureBeardContext(people, character) {
   const hasScalpSideburn = !scalpIsBald;
   const neckY = character.host.joints?.[BONE.Bip01_Neck]?.[1] ?? (chinY - 0.055 * k);
 
-  return {
+  const builtCtx = {
+    _seedKey: seed,
     L,
     k,
     P,
@@ -1199,6 +1238,8 @@ export function measureBeardContext(people, character) {
     isExcluded,
     extTris: Int32Array.from(extTris),
   };
+  character._beardCtx = builtCtx;
+  return builtCtx;
 }
 
 /**
@@ -1567,7 +1608,7 @@ export function paintBeardSkin(people, character, beardSpec = null, moustacheSpe
   const tintFor = (c) => {
     const hCol = calmHair(new THREE.Color(c.color).toArray());
     const hLum = 0.2126 * hCol[0] + 0.7152 * hCol[1] + 0.0722 * hCol[2];
-    const silverBlend = clamp(c.grey * 0.65 + smoothstep(0.28, 0.65, hLum) * 0.85, 0, 0.9);
+    const silverBlend = clamp(c.grey * 0.85 + smoothstep(0.14, 0.44, hLum) * 0.92, 0, 0.94);
     return [
       mix(darkTint[0], greyTint[0], silverBlend),
       mix(darkTint[1], greyTint[1], silverBlend),
@@ -1594,8 +1635,10 @@ export function paintBeardSkin(people, character, beardSpec = null, moustacheSpe
     const fineStip = noise3(x * 780 + 7.1, y * 780, z * 780);
     const cov = clamp(zVal.total * gain * (0.72 + 0.28 * stipple + 0.14 * (fineStip - 0.5)), 0, 0.92);
 
-    // Stronger root bed on denser core styles, softer subtle blue-taupe shadow on 5-o'clock
-    const darkenAmt = clamp(cov * (hasCards ? 0.62 : 0.46), 0, 0.72);
+    // Stronger root bed on denser core styles, softer subtle blue-taupe shadow on 5-o'clock and feathered cheek edges
+    const edgeFeather = useMoustache ? smoothstep(0.08, 0.65, zVal.edge) : smoothstep(0.16, 0.85, zVal.edge);
+    const coreDarken = hasCards ? mix(0.30, 0.74, edgeFeather) : 0.46;
+    const darkenAmt = clamp(cov * coreDarken, 0, 0.76);
     colArr[vi * 3] *= mix(1.0, tint[0], darkenAmt);
     colArr[vi * 3 + 1] *= mix(1.0, tint[1], darkenAmt);
     colArr[vi * 3 + 2] *= mix(1.0, tint[2], darkenAmt);
@@ -1651,6 +1694,11 @@ export function paintBeardSkin(people, character, beardSpec = null, moustacheSpe
 // ---------------------------------------------------------------------------
 
 function buildFaceNeckCollider(people, character, ctx) {
+  const garmentsRef = character.garments ?? null;
+  const cachedCol = character._faceNeckCollider;
+  if (cachedCol && cachedCol._ctx === ctx && cachedCol._garments === garmentsRef) {
+    return cachedCol;
+  }
   const { k, xMid, eyeY, earZ, earL, chinY, chinZ, mouthY, P } = ctx;
   const cx = xMid;
   const cz = earZ + 0.015 * k;
@@ -1673,19 +1721,51 @@ function buildFaceNeckCollider(people, character, ctx) {
     if (r < 0.02 * k) continue;
     headPts.push(dx / r, dy / r, dz / r, r);
   }
+  const HP = Float32Array.from(headPts);
+  const nHP = HP.length;
+  const HG = 8, HG2 = HG * HG;
+  const hBins = new Array(HG * HG2);
+  const hBinIdx = (v) => Math.max(0, Math.min(HG - 1, ((v + 1) * (HG * 0.5)) | 0));
+  for (let o = 0; o < nHP; o += 4) {
+    const idx = hBinIdx(HP[o]) * HG2 + hBinIdx(HP[o + 1]) * HG + hBinIdx(HP[o + 2]);
+    if (hBins[idx]) hBins[idx].push(o); else hBins[idx] = [o];
+  }
   const HW = 72, HV = 44;
   const HR = new Float32Array((HW + 1) * (HV + 1));
+  const hInvSig = 1 / 0.0032;
+  const hRad0 = 0.284; // sqrt(2 * (1 - 0.960)) = 0.28284
   for (let j = 0; j <= HV; j++) {
     const ph = (j / HV) * Math.PI, cy = Math.cos(ph), sp = Math.sin(ph);
+    const y0b = hBinIdx(cy - hRad0), y1b = hBinIdx(cy + hRad0);
     for (let i = 0; i <= HW; i++) {
       const th = (i / HW) * Math.PI * 2, sx = sp * Math.sin(th), sz = sp * Math.cos(th);
       let s = 0, w = 1e-12;
-      for (let near = 0.960; w <= 1e-6 && near > -1.5; near -= 0.45) {
-        for (let o = 0; o < headPts.length; o += 4) {
-          const d = sx * headPts[o] + cy * headPts[o + 1] + sz * headPts[o + 2];
+      const x0b = hBinIdx(sx - hRad0), x1b = hBinIdx(sx + hRad0);
+      const z0b = hBinIdx(sz - hRad0), z1b = hBinIdx(sz + hRad0);
+      for (let bx = x0b; bx <= x1b; bx++) {
+        const rx = bx * HG2;
+        for (let by = y0b; by <= y1b; by++) {
+          const ry = rx + by * HG;
+          for (let bz = z0b; bz <= z1b; bz++) {
+            const list = hBins[ry + bz];
+            if (!list) continue;
+            for (let m = 0; m < list.length; m++) {
+              const o = list[m];
+              const d = sx * HP[o] + cy * HP[o + 1] + sz * HP[o + 2];
+              if (d < 0.960) continue;
+              const g = Math.exp((d - 1) * hInvSig);
+              s += g * HP[o + 3];
+              w += g;
+            }
+          }
+        }
+      }
+      for (let near = 0.960 - 0.45; w <= 1e-6 && near > -1.5; near -= 0.45) {
+        for (let o = 0; o < nHP; o += 4) {
+          const d = sx * HP[o] + cy * HP[o + 1] + sz * HP[o + 2];
           if (d < near) continue;
-          const g = Math.exp((d - 1) / 0.0032);
-          s += g * headPts[o + 3];
+          const g = Math.exp((d - 1) * hInvSig);
+          s += g * HP[o + 3];
           w += g;
         }
       }
@@ -1816,7 +1896,9 @@ function buildFaceNeckCollider(people, character, ctx) {
     return mix(mix(v00, v10, ax), mix(v01, v11, ax), ay);
   };
 
-  return { cHead, cx, cz, y0, y1, headRadius, neckRadiusAt, frontZAt };
+  const colObj = { _ctx: ctx, _garments: garmentsRef, cHead, cx, cz, y0, y1, headRadius, neckRadiusAt, frontZAt };
+  character._faceNeckCollider = colObj;
+  return colObj;
 }
 
 // ---------------------------------------------------------------------------
@@ -1876,6 +1958,9 @@ function sampleExteriorFollicles(ctx, count, densityFn, r, edgeAccept = 0.25) {
   }
   return out;
 }
+
+/** Tufts of a beard are soft and cohesive: `SLIM` times the width of a style's lock, and `MANY` times as many. */
+const SLIM = 0.82, MANY = 1.9;
 
 function dominantZone(z) {
   let name = 'cheek', best = z.cheekJaw;
@@ -2176,7 +2261,8 @@ class BeardBuilder {
     this.C = [];
     this.BT = []; // vec4(tx, ty, tz, layer)
     this.I = [];
-    this.SK = [];
+    this.SI = [];
+    this.SW = [];
     // Per-ribbon binding metadata for live FACS expression sync
     this.tri = [];
     this.bary = [];
@@ -2235,7 +2321,7 @@ class BeardBuilder {
       }
 
       const fan = smoothstep(0, Math.min(0.32 * total, 0.006 * k), arc[i]);
-      const hw = 0.5 * width * (0.36 + 0.64 * fan) * (1 - taper * (t ** 1.55));
+      const hw = 0.5 * width * (0.62 + 0.38 * fan) * (1 - taper * (t ** 1.55));
       const m = unit(add(n, outBase, 1.4));
       const nl = unit(add(m, side, -0.18));
       const nr = unit(add(m, side, 0.18));
@@ -2258,10 +2344,20 @@ class BeardBuilder {
 
       // Head-anchored above neckY + 0.025; smooth drape to Neck/Spine2 below for long beards
       const wh = length > 0.035 * k ? smoothstep(this.neckY - 0.035, this.neckY + 0.025, p[1]) : 1.0;
-      const skin = wh >= 0.999
-        ? [[BONE.Bip01_Head, 1]]
-        : [[BONE.Bip01_Head, wh], [BONE.Bip01_Neck, (1 - wh) * 0.38], [BONE.Bip01_Spine2, (1 - wh) * 0.62]];
-      this.SK.push(skin, skin);
+      const bHead = BONE.Bip01_Head, bNeck = BONE.Bip01_Neck, bSpine = BONE.Bip01_Spine2;
+      if (wh >= 0.999) {
+        this.SI.push(bHead, 0, 0, 0, bHead, 0, 0, 0);
+        this.SW.push(1, 0, 0, 0, 1, 0, 0, 0);
+      } else {
+        const wn = (1 - wh) * 0.38, ws = (1 - wh) * 0.62, s = (wh + wn + ws) || 1;
+        let i0, w0, i1, w1, i2, w2;
+        if (wh >= ws) { i0 = bHead; w0 = wh / s; i1 = bSpine; w1 = ws / s; i2 = bNeck; w2 = wn / s; }
+        else if (wh >= wn) { i0 = bSpine; w0 = ws / s; i1 = bHead; w1 = wh / s; i2 = bNeck; w2 = wn / s; }
+        else if (wh > 0) { i0 = bSpine; w0 = ws / s; i1 = bNeck; w1 = wn / s; i2 = bHead; w2 = wh / s; }
+        else { i0 = bSpine; w0 = ws / s; i1 = bNeck; w1 = wn / s; i2 = 0; w2 = 0; }
+        this.SI.push(i0, i1, i2, 0, i0, i1, i2, 0);
+        this.SW.push(w0, w1, w2, 0, w0, w1, w2, 0);
+      }
 
       if (i > 0) {
         const v0 = base + (i - 1) * 2;
@@ -2279,10 +2375,8 @@ class BeardBuilder {
 
   buildMesh(name, skeleton, { alphaTest, kind, renderOrder = 0, mStyle = '' }) {
     if (!this.I.length) return null;
-    const n = this.P.length / 3;
-    const si = new Uint16Array(n * 4);
-    const sw = new Float32Array(n * 4);
-    this.SK.forEach((pairs, i) => writeSkin(si, sw, i, pairs));
+    const si = new Uint16Array(this.SI);
+    const sw = new Float32Array(this.SW);
 
     const posArr = new Float32Array(this.P);
     const normArr = new Float32Array(this.N);
@@ -2398,10 +2492,16 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
   const r = rng((((character.params?.seed || 1) * 7919) + 1237) >>> 0 || 41);
   const collider = buildFaceNeckCollider(people, character, ctx);
 
-  const bBaseLin = calmHair(new THREE.Color(cfg.color).toArray()).map((v) => v * 1.12);
-  const bHiLin = cfg.highlights ? calmHair(new THREE.Color(cfg.highlights).toArray()).map((v) => v * 1.12) : null;
-  const mBaseLin = calmHair(new THREE.Color(mCfg.color).toArray()).map((v) => v * 1.12);
-  const mHiLin = mCfg.highlights ? calmHair(new THREE.Color(mCfg.highlights).toArray()).map((v) => v * 1.12) : null;
+  const toneLin = (hex) => {
+    const c = calmHair(new THREE.Color(hex).toArray());
+    const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const scale = mix(1.10, 0.88, smoothstep(0.14, 0.36, lum)); // keep silver/white beards shaded instead of blowing out
+    return c.map((v) => v * scale);
+  };
+  const bBaseLin = toneLin(cfg.color);
+  const bHiLin = cfg.highlights ? toneLin(cfg.highlights) : null;
+  const mBaseLin = toneLin(mCfg.color);
+  const mHiLin = mCfg.highlights ? toneLin(mCfg.highlights) : null;
 
   const charDensity = character.hairDensity ?? 1;
   const bDensity = clamp(cfg.density * charDensity, 0.2, 2.2);
@@ -2493,8 +2593,8 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
       };
 
       const bodyFollicles = [
-        ...(spec.mainCount > 0 ? sampleExteriorFollicles(ctx, Math.round(spec.mainCount * bDensity), bodyNoSoulFn, r, 0.34) : []),
-        ...((spec.soulPatchCount ?? 0) > 0 && cfg.soulPatch > 0.01 ? sampleExteriorFollicles(ctx, Math.round(spec.soulPatchCount * bDensity * cfg.soulPatch), soulPatchFn, r, 0.42) : []),
+        ...(spec.mainCount > 0 ? sampleExteriorFollicles(ctx, Math.round(MANY * spec.mainCount * bDensity), bodyNoSoulFn, r, 0.16) : []),
+        ...((spec.soulPatchCount ?? 0) > 0 && cfg.soulPatch > 0.01 ? sampleExteriorFollicles(ctx, Math.round(MANY * spec.soulPatchCount * bDensity * cfg.soulPatch), soulPatchFn, r, 0.42) : []),
       ];
       for (const fol of bodyFollicles) {
         const zName = fol.zoneName;
@@ -2515,10 +2615,10 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
 
         const gd = nearestGuide(fol.root);
         if (gd && gd.pts.length === pts.length) {
-          const pullStr = (0.28 + 0.30 * r()) * Math.exp(-len3(add(fol.root, gd.root, -1)) / ((cfg.style === 'long' ? 0.013 : 0.018) * k));
+          const pullStr = (0.08 + 0.12 * r()) * Math.exp(-len3(add(fol.root, gd.root, -1)) / ((cfg.style === 'long' ? 0.015 : 0.020) * k));
           for (let i = 1; i < pts.length; i++) {
             const t = i / (pts.length - 1);
-            const env = Math.sin(Math.PI * Math.min(1, t * 1.15)) * (1 - 0.62 * smoothstep(0.62, 1.0, t));
+            const env = Math.sin(Math.PI * Math.min(1, t * 1.10)) * (1 - 0.72 * smoothstep(0.55, 1.0, t));
             const w = pullStr * env;
             pts[i][0] = mix(pts[i][0], gd.pts[i][0], w);
             pts[i][1] = mix(pts[i][1], gd.pts[i][1], w * 0.65);
@@ -2526,20 +2626,22 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
           }
         }
 
-        const isCoreUnder = isUnder && fol.zone.edge > 0.56 && zName !== 'soulPatch';
-        const col = isCoreUnder ? 0 : (fol.zone.edge < 0.45 ? 2 : 1);
-        const widthScale = isCoreUnder ? 1.55 : 0.94;
+        const isCoreUnder = isUnder && fol.zone.edge > 0.50 && zName !== 'soulPatch';
+        const col = isCoreUnder ? 0 : (fol.zone.edge < 0.42 ? 2 : 1);
+        // short hair reads softly without ant-dot speckles; longer hair blends into rounded fuller tufts (zero needle icicles)
+        const widthScale = (isCoreUnder ? 1.80 : 1.15) * mix(0.76, 1.0, smoothstep(0.005 * k, 0.020 * k, len));
         const { rootColor, tipColor } = sampleStrandColor(fol, zName, bBaseLin, bHiLin, cfg, ctx, r);
-        const curlAmp = cfg.curl > 0.02 && len > 0.009 * k ? Math.min(0.0022, 0.0003 + cfg.curl * 0.0016) * Math.min(1.2, len / (0.022 * k)) : 0;
-        const curlTurns = cfg.curl > 0.02 ? (0.4 + cfg.curl * 1.2) * clamp(len / (0.028 * k), 0.35, 1.6) : 0;
+        const effCurl = Math.max(cfg.curl, len > 0.015 * k ? 0.46 : 0.28);
+        const curlAmp = len > 0.007 * k ? Math.min(0.0032, 0.0005 + effCurl * 0.0024) * Math.min(1.25, len / (0.022 * k)) : 0;
+        const curlTurns = len > 0.007 * k ? (0.6 + effCurl * 1.55) * clamp(len / (0.026 * k), 0.35, 1.8) : 0;
 
         mainBuilder.addRibbon(pts, fol, {
-          width: spec.width * widthScale * k * (0.76 + 0.44 * r()),
+          width: spec.width * SLIM * widthScale * k * (0.78 + 0.44 * r()),
           col,
           layer,
-          roll: (r() - 0.5) * (isUnder ? 0.08 : 0.14),
-          twist: (r() - 0.5) * (0.14 + 0.35 * cfg.curl),
-          taper: isUnder ? 0.70 : 0.84,
+          roll: (r() - 0.5) * (isUnder ? 0.14 : 0.28),
+          twist: (r() - 0.5) * (0.24 + 0.48 * effCurl),
+          taper: isUnder ? 0.28 : 0.38,
           rootColor,
           tipColor,
           rootAO: isUnder ? 0.62 : 0.74,
@@ -2577,7 +2679,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
           const { rootColor, tipColor } = sampleStrandColor(fol, zName, bBaseLin, bHiLin, cfg, ctx, r);
           const curlAmp = cfg.curl > 0.02 && len > 0.009 * k ? (0.00025 + cfg.curl * 0.0014) * Math.min(1.1, len / (0.022 * k)) : 0;
           fineBuilder.addRibbon(pts, fol, {
-            width: spec.width * 0.65 * k * (0.68 + 0.48 * r()),
+            width: spec.width * SLIM * 0.65 * k * (0.68 + 0.48 * r()),
             col: isEdge ? 2 : (r() < 0.72 ? 2 : 3),
             layer: isEdge ? 0.55 + 0.25 * r() : 0.80 + 0.18 * r(),
             roll: (r() - 0.5) * 0.20,
@@ -2655,7 +2757,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
           const { rootColor, tipColor } = sampleStrandColor(fol, zName, bBaseLin, bHiLin, cfg, ctx, r);
           const curlAmp = (0.0003 + cfg.curl * 0.0018) * Math.min(1.2, len / (0.022 * k));
           fineBuilder.addRibbon(pts, fol, {
-            width: (0.00085 + 0.00065 * r()) * k,
+            width: (0.00045 + 0.00035 * r()) * k,
             col: 3,
             layer: 0.95,
             roll: (r() - 0.5) * 0.45,
@@ -2727,7 +2829,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
     } else {
       const wingGuide = buildWaxedWingGuides(ctx, collider, mCfg, mSpec);
       const isWinged = Boolean(wingGuide);
-      const mCount = Math.round((mSpec.count ?? 960) * mDensity);
+      const mCount = Math.round(1.6 * (mSpec.count ?? 960) * mDensity);
       const mFollicles = sampleExteriorFollicles(ctx, mCount, moustacheFn, r, 0.42);
       for (const fol of mFollicles) {
         const isPipe = Boolean(mSpec.pipes && fol.root[1] < ctx.mouthY - 0.002 * k);
@@ -2758,7 +2860,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
         const curlTurns = curlAmp > 0 ? (0.3 + mCfg.curl * 0.9) * clamp(len / (0.025 * k), 0.3, 1.3) : 0;
 
         mainBuilder.addRibbon(pts, fol, {
-          width: (mSpec.width ?? 0.0021) * widthScale * k * (0.78 + 0.42 * r()),
+          width: (mSpec.width ?? 0.0021) * 0.55 * widthScale * k * (0.78 + 0.42 * r()),
           col,
           layer,
           roll: (r() - 0.5) * (col === 0 ? 0.08 : 0.14),
@@ -2797,7 +2899,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
           });
           const { rootColor, tipColor } = sampleStrandColor(fol, 'moustache', mBaseLin, mHiLin, mCfg, ctx, r);
           fineBuilder.addRibbon(pts, fol, {
-            width: (mSpec.width ?? 0.0021) * 0.68 * k * (0.68 + 0.46 * r()),
+            width: (mSpec.width ?? 0.0021) * 0.42 * k * (0.68 + 0.46 * r()),
             col: isEdge ? 2 : (r() < 0.72 ? 2 : 3),
             layer: isEdge ? 0.58 + 0.24 * r() : 0.82 + 0.16 * r(),
             roll: (r() - 0.5) * 0.18,
@@ -2833,7 +2935,7 @@ export function buildRealisticBeard(people, character, beardSpec = null, moustac
           });
           const { rootColor, tipColor } = sampleStrandColor(fol, 'moustache', mBaseLin, mHiLin, mCfg, ctx, r);
           fineBuilder.addRibbon(pts, fol, {
-            width: (0.00078 + 0.00058 * r()) * k,
+            width: (0.00042 + 0.00032 * r()) * k,
             col: 3,
             layer: 0.95,
             roll: (r() - 0.5) * 0.40,

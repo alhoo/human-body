@@ -11,39 +11,93 @@ export function createSet(renderer, scene) {
   const shade = (o) => { o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true; }); return o; };
   const mesh = (g, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); return o; };
 
-  // ---- reflections: softboxes in a dim room
+  // ---- reflections: directional key softbox, gentle shadow-side return and negative fill
   {
     const room = new THREE.Scene();
-    room.add(new THREE.Mesh(new THREE.SphereGeometry(22, 32, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.17, 0.18), side: THREE.BackSide })));
-    for (const [x, y, z, w, h, c] of [[-4.6, 4.2, 5.6, 4.6, 5.4, [17, 16, 14.6]], [6.6, 2.8, 3.2, 2.2, 6.6, [4.2, 4.7, 5.4]], [-3.2, 5.8, -6.8, 5.4, 2.6, [6.5, 7, 8]], [5.2, 4.2, -5.6, 2.2, 5, [7, 5.8, 4.4]], [0, -4, 3, 9, 6, [0.9, 0.8, 0.7]]]) {
+    room.add(new THREE.Mesh(new THREE.SphereGeometry(22, 32, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.095, 0.10, 0.11), side: THREE.BackSide })));
+    for (const [x, y, z, w, h, c] of [
+      [-4.8, 3.9, 4.9, 4.4, 5.2, [17.5, 16.2, 14.5]], // main key softbox (gives crisp catchlights)
+      [6.4, 2.6, 2.8, 2.4, 6.2, [1.9, 2.1, 2.5]],     // subdued cool shadow-side return (keeps real form)
+      [-3.4, 5.6, -6.6, 4.8, 2.4, [3.2, 3.5, 4.0]],   // gentle overhead hair separation
+      [4.9, 4.0, -5.6, 2.4, 5.2, [6.2, 5.7, 5.2]],    // shadow-side rim card
+      [0, -4, 3, 10, 7, [0.75, 0.70, 0.65]],          // subtle warm floor bounce
+    ]) {
       const card = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(...c), side: THREE.DoubleSide })); card.position.set(x, y, z); card.lookAt(0, 1.2, 0); room.add(card);
     }
     scene.environment = new THREE.PMREMGenerator(renderer).fromScene(room, 0.02).texture;
   }
 
-  // ---- the sweep of paper
+  // ---- the sweep of seamless studio paper (with fine tactile paper tooth and subtle floor sheen variation)
   const profile = []; const R = 2.6, BACK = -4.6;
   profile.push([18, 0]); for (let z = 14; z > BACK + R; z -= 1.2) profile.push([z, 0]);
   for (let i = 0; i <= 24; i++) { const a = (i / 24) * Math.PI / 2; profile.push([BACK + R - R * Math.sin(a), R - R * Math.cos(a)]); } profile.push([BACK, 12]);
-  const paper = new THREE.BufferGeometry(); { const P = [], I = [], half = 90; profile.forEach(([z, y]) => P.push(-half, y, z, half, y, z)); for (let i = 0; i < profile.length - 1; i++) { const a = i * 2; I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } paper.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); paper.setIndex(I); paper.computeVertexNormals(); }
-  const paperMat = new THREE.MeshStandardMaterial({ color: 0x86b3a2, roughness: 0.96, envMapIntensity: 0.35, side: THREE.DoubleSide });
+  const paper = new THREE.BufferGeometry(); {
+    const P = [], UV = [], I = [], half = 90; let arc = 0;
+    profile.forEach(([z, y], idx) => {
+      if (idx > 0) arc += Math.hypot(z - profile[idx - 1][0], y - profile[idx - 1][1]);
+      P.push(-half, y, z, half, y, z);
+      UV.push(-half / 3.6, arc / 3.6, half / 3.6, arc / 3.6);
+    });
+    for (let i = 0; i < profile.length - 1; i++) { const a = i * 2; I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    paper.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    paper.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+    paper.setIndex(I); paper.computeVertexNormals();
+  }
+  const tileTex = (draw, linear = false) => {
+    const t = canvasMap(512, 512, draw);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (linear) t.colorSpace = THREE.NoColorSpace;
+    return t;
+  };
+  let pr = 1337; const prng = () => { pr = (pr * 16807) % 2147483647; return (pr - 1) / 2147483646; };
+  const paperAlbedo = tileTex((c, W, H) => {
+    c.fillStyle = '#fafafa'; c.fillRect(0, 0, W, H);
+    // Soft broad paper tone clouds (seamless via wrapped stamps)
+    for (let i = 0; i < 64; i++) {
+      const x = prng() * W, y = prng() * H, r = 36 + prng() * 88, v = prng() > 0.5 ? 255 : 232, a = 0.045 + prng() * 0.04;
+      for (const ox of [-W, 0, W]) for (const oy of [-H, 0, H]) {
+        const g = c.createRadialGradient(x + ox, y + oy, 2, x + ox, y + oy, r);
+        g.addColorStop(0, `rgba(${v},${v},${v},${a})`); g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+        c.fillStyle = g; c.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+      }
+    }
+    // Fine matte seamless paper grain & subtle fiber streaks
+    const img = c.getImageData(0, 0, W, H), d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const n = (prng() - 0.5) * 10;
+      d[i] = Math.min(255, Math.max(0, d[i] + n)); d[i + 1] = Math.min(255, Math.max(0, d[i + 1] + n)); d[i + 2] = Math.min(255, Math.max(0, d[i + 2] + n));
+    }
+    c.putImageData(img, 0, 0);
+  });
+  const paperRough = tileTex((c, W, H) => {
+    c.fillStyle = 'rgb(236,236,236)'; c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 70; i++) {
+      const x = prng() * W, y = prng() * H, r = 28 + prng() * 82, v = 212 + Math.round(prng() * 34);
+      for (const ox of [-W, 0, W]) for (const oy of [-H, 0, H]) {
+        const g = c.createRadialGradient(x + ox, y + oy, 2, x + ox, y + oy, r);
+        g.addColorStop(0, `rgba(${v},${v},${v},0.22)`); g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+        c.fillStyle = g; c.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+      }
+    }
+  }, true);
+  const paperMat = new THREE.MeshStandardMaterial({ color: 0x769e8e, map: paperAlbedo, roughnessMap: paperRough, bumpMap: paperAlbedo, bumpScale: 0.0022, roughness: 0.94, envMapIntensity: 0.30, side: THREE.DoubleSide });
   const sweep = new THREE.Mesh(paper, paperMat); sweep.receiveShadow = true; scene.add(sweep);
 
-  // ---- light
-  const key = new THREE.DirectionalLight(0xfff1e0, 3), sky = new THREE.DirectionalLight(0xe9f1ff, 1.5), hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0.25);
-  const rimL = new THREE.DirectionalLight(0xdfeaff, 1.6), rimR = new THREE.DirectionalLight(0xffe3c4, 1.1), glow = new THREE.SpotLight(0xffffff, 60, 0, 1.2, 1, 1.15);
-  for (const [l, res] of [[key, 2048], [sky, 1024]]) { l.castShadow = true; l.shadow.mapSize.set(res, res); scene.add(l, l.target); }
-  key.shadow.radius = 1.4; sky.shadow.radius = 3; scene.add(hemi, rimL, rimL.target, rimR, rimR.target, glow, glow.target);
-  const at = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), U = new THREE.Vector3(), V = new THREE.Vector3(); let reach = 3, soft = 0.09, keyDir = new THREE.Vector3(-0.62, 0.72, 0.62);
+  // ---- light: directional studio key, crisp multi-sample sky AO, and a single motivated shadow-side rim
+  const key = new THREE.DirectionalLight(0xfff3e4, 4.6), sky = new THREE.DirectionalLight(0xdce7f7, 0.55), hemi = new THREE.HemisphereLight(0xf6f8fc, 0x86b3a2, 0.06);
+  const rimL = new THREE.DirectionalLight(0xdce8ff, 0.35), rimR = new THREE.DirectionalLight(0xffe7cf, 1.0), glow = new THREE.SpotLight(0xffffff, 60, 0, 1.2, 1, 1.15);
+  for (const [l, res] of [[key, 2048], [sky, 2048]]) { l.castShadow = true; l.shadow.mapSize.set(res, res); scene.add(l, l.target); }
+  key.shadow.radius = 1.05; sky.shadow.radius = 2.0; scene.add(hemi, rimL, rimL.target, rimR, rimR.target, glow, glow.target);
+  const at = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), U = new THREE.Vector3(), V = new THREE.Vector3(); let reach = 3, soft = 0.062, keyDir = new THREE.Vector3(-0.84, 0.60, 0.50);
   /** Light for a scene about `at` (m), as wide as `reach`. */
-  function look({ paper: p = '#86b3a2', keyI = 4.3, skyI = 0.95, hemiI = 0.1, env = 0.34, rim = 1.0, rimWarm = 0.9, glowI = 30, glowColor = null, keyColor = '#fff1e0', skyColor = '#eaf1ff', from = [-0.8, 0.66, 0.56], softness = 0.075 } = {}) {
-    paperMat.color.set(p); hemi.color.set('#ffffff'); hemi.groundColor.set(p); hemi.intensity = hemiI; key.intensity = keyI; key.color.set(keyColor); sky.intensity = skyI; sky.color.set(skyColor); scene.environmentIntensity = env;
-    rimL.intensity = rim; rimR.intensity = rimWarm; glow.intensity = glowI; glow.color.set(glowColor ?? p).lerp(new THREE.Color('#ffffff'), 0.45); soft = softness; keyDir.set(...from).normalize(); scene.background = paperMat.color;
+  function look({ paper: p = '#6c9686', keyI = 4.6, skyI = 0.54, hemiI = 0.06, env = 0.25, rim = 0.32, rimWarm = 0.95, glowI = 24, glowColor = null, keyColor = '#fff3e4', skyColor = '#dce7f7', from = [-0.84, 0.60, 0.50], softness = 0.062 } = {}) {
+    paperMat.color.set(p); hemi.color.set('#f4f7fc'); hemi.groundColor.set(p).lerp(new THREE.Color('#2a2824'), 0.28); hemi.intensity = hemiI; key.intensity = keyI; key.color.set(keyColor); sky.intensity = skyI; sky.color.set(skyColor); scene.environmentIntensity = env;
+    rimL.intensity = rim; rimR.intensity = rimWarm; glow.intensity = glowI; glow.color.set(glowColor ?? p).lerp(new THREE.Color('#ffffff'), 0.38); soft = softness; keyDir.set(...from).normalize(); scene.background = paperMat.color;
   }
   function aim(center, radius = 3) {
     at.copy(center); reach = radius; const D = Math.max(6, radius * 2.5);
-    for (const l of [key, sky]) { const c = l.shadow.camera; c.left = c.bottom = -radius; c.right = c.top = radius; c.near = 0.1; c.far = D * 2; c.updateProjectionMatrix(); l.shadow.bias = -0.0001 * Math.max(0.25, radius / 3); l.shadow.normalBias = (l === key ? 1.6 : 2.4) * (2 * radius) / l.shadow.mapSize.x; l.target.position.copy(at); }
-    rimL.position.copy(at).add(dir.set(-2.2, 2.3, -3.2)); rimR.position.copy(at).add(dir.set(2.8, 1.7, -2.7)); rimL.target.position.copy(at); rimR.target.position.copy(at);
+    for (const l of [key, sky]) { const c = l.shadow.camera; c.left = c.bottom = -radius; c.right = c.top = radius; c.near = 0.1; c.far = D * 2; c.updateProjectionMatrix(); l.shadow.bias = (l === key ? -0.00014 : -0.00018) * Math.max(0.25, radius / 3); l.shadow.normalBias = (l === key ? 1.15 : 1.35) * (2 * radius) / l.shadow.mapSize.x; l.target.position.copy(at); }
+    rimL.position.copy(at).add(dir.set(-2.3, 2.5, -3.1)); rimR.position.copy(at).add(dir.set(2.9, 2.0, -2.6)); rimL.target.position.copy(at); rimR.target.position.copy(at);
     glow.position.set(at.x, 1.4, -1.4); glow.target.position.set(at.x, 2.1, BACK);
   }
   /** Sample `i` of `n`: the key somewhere on its softbox, the sky from somewhere else. */
@@ -88,20 +142,124 @@ export function createSet(renderer, scene) {
     const pts = [[0.112, 0], [0.108, 0.02], [0.026, 0.42], [0.018, 0.428], [0, 0.428]].map((q) => new THREE.Vector2(...q)); const band = (a, b) => new THREE.CylinderGeometry(0.11 - 0.2 * b + 0.0022, 0.11 - 0.2 * a + 0.0022, b - a, 40, 1, true); cone.add(mesh(base, orange, 0, 0.014, 0), mesh(new THREE.LatheGeometry(pts, 40), orange, 0, 0.026, 0), mesh(band(0.14, 0.22), white, 0, 0.206, 0), mesh(band(0.28, 0.33), white, 0, 0.331, 0)); prop('cone', cone);
   }
 
-  // ---- clothes rail
+  // ---- clothes rail: studio rolling garment rack with wooden hangers, collars, sleeves and woven fabrics
   {
-    const g = new THREE.Group(), brass = std('#d9ac5a', 0.24, 1), w = 1.7, h = 1.68; for (const x of [-w / 2, w / 2]) g.add(mesh(new THREE.CylinderGeometry(0.014, 0.014, h, 20), brass, x, h / 2, 0), mesh(new THREE.BoxGeometry(0.03, 0.03, 0.52), brass, x, 0.03, 0)); const rail = mesh(new THREE.CylinderGeometry(0.014, 0.014, w + 0.1, 20), brass, 0, h, 0); rail.rotation.z = Math.PI / 2; g.add(rail);
-    // a garment on its hanger: a flat tube from the shoulders to the hem, with folds that deepen on the way down
-    const cloth = (color, len, wide, x, turn) => {
-      const q = new THREE.PlaneGeometry(1, 1, 96, 48), P = q.attributes.position;
-      for (let k = 0; k < P.count; k++) {
-        const a = (P.getX(k) + 0.5) * Math.PI * 2, v = 0.5 - P.getY(k), y = v * len, s = Math.min(1, y / 0.1), half = 0.03 + 0.18 * s ** 0.55 + (wide - 0.01) * Math.max(0, (y - 0.1) / (len - 0.1)), fold = v * Math.sin(a * 7 + x * 9) + 0.5 * v * Math.sin(a * 12 + x * 23);
-        P.setXYZ(k, half * Math.cos(a) * (1 + 0.03 * fold), -y + 0.006 * v * Math.sin(a * 3 + x * 5), (0.02 + 0.022 * v) * Math.sin(a) + 0.011 * fold);
+    const g = new THREE.Group(), brass = std('#c29c56', 0.28, 0.92), iron = std('#26282a', 0.42, 0.7), wood = std('#7c5636', 0.58, 0), w = 1.80, h = 1.68;
+    // Frame: vertical posts, curved top bar, lower crossbars, and 4 studio caster wheels flush on y = 0
+    for (const x of [-w / 2, w / 2]) {
+      g.add(
+        mesh(new THREE.CylinderGeometry(0.013, 0.013, h - 0.06, 20), brass, x, (h + 0.06) / 2, 0),
+        mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.03, 18), brass, x, h - 0.015, 0),
+        mesh(new THREE.BoxGeometry(0.026, 0.024, 0.50), brass, x, 0.056, 0),
+      );
+      for (const z of [-0.22, 0.22]) {
+        const wheel = mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.014, 18), iron, x, 0.022, z); wheel.rotation.z = Math.PI / 2;
+        const fork = mesh(new THREE.CylinderGeometry(0.006, 0.008, 0.024, 10), brass, x, 0.042, z);
+        g.add(wheel, fork);
       }
-      q.computeVertexNormals(); { const n = q.attributes.normal; for (let r = 0; r <= 48; r++) { const i0 = r * 97, i1 = i0 + 96, m = new THREE.Vector3(n.getX(i0) + n.getX(i1), n.getY(i0) + n.getY(i1), n.getZ(i0) + n.getZ(i1)).normalize(); n.setXYZ(i0, m.x, m.y, m.z); n.setXYZ(i1, m.x, m.y, m.z); } }
-      const m = mesh(q, std(color, 0.9, 0, { sheen: 0.4, side: THREE.DoubleSide }), x, h - 0.07, 0); m.rotation.y = Math.PI / 2 + turn; const hook = mesh(new THREE.TorusGeometry(0.024, 0.0035, 8, 20, Math.PI * 1.3), brass, x, h - 0.012, 0); hook.rotation.y = Math.PI / 2; g.add(m, hook);
+    }
+    const bar = (rad, len, y, z = 0) => { const m = mesh(new THREE.CylinderGeometry(rad, rad, len, 20), brass, 0, y, z); m.rotation.z = Math.PI / 2; return m; };
+    g.add(bar(0.013, w + 0.14, h), bar(0.009, w, 0.064, -0.09), bar(0.009, w, 0.064, 0.09));
+    for (const x of [-w / 2 - 0.07, w / 2 + 0.07]) g.add(mesh(new THREE.SphereGeometry(0.016, 16, 12), brass, x, h, 0));
+
+    // Procedural cloth texture for hanging wardrobe pieces (weave + optional plaid/stripes/denim/floral)
+    const fabricTex = (base, accent = null, pat = 'weave') => canvasMap(256, 256, (c, W, H) => {
+      c.fillStyle = base; c.fillRect(0, 0, W, H);
+      if (pat === 'plaid' && accent) {
+        c.fillStyle = accent; c.globalAlpha = 0.42;
+        for (let k = 0; k < W; k += 42) { c.fillRect(k, 0, 12, H); c.fillRect(0, k, W, 12); }
+        c.fillStyle = '#e6decb'; c.globalAlpha = 0.26;
+        for (let k = 18; k < W; k += 42) { c.fillRect(k, 0, 3, H); c.fillRect(0, k, W, 3); }
+      } else if (pat === 'stripe' && accent) {
+        c.fillStyle = accent; c.globalAlpha = 0.48;
+        for (let k = 0; k < H; k += 14) c.fillRect(0, k, W, 5);
+      } else if (pat === 'denim') {
+        c.fillStyle = '#a8bed4'; c.globalAlpha = 0.12;
+        for (let k = 0; k < W; k += 3) c.fillRect(k, 0, 1, H);
+      }
+      c.globalAlpha = 0.09; c.fillStyle = '#000000';
+      for (let y = 0; y < H; y += 3) c.fillRect(0, y, W, 1);
+      c.globalAlpha = 0.06; c.fillStyle = '#ffffff';
+      for (let x = 0; x < W; x += 4) c.fillRect(x, 0, 1, H);
+      c.globalAlpha = 1;
+    });
+
+    // Shared wooden hanger geometry (hook wraps cleanly over the rail bar; arched wood shoulder arms along local X)
+    const hookCurve = new THREE.CatmullRomCurve3([[-0.015, 0.004, 0], [-0.012, 0.018, 0], [0.009, 0.018, 0], [0.016, 0.002, 0], [0.004, -0.022, 0], [0, -0.056, 0]].map((v) => new THREE.Vector3(...v)));
+    const hookGeo = new THREE.TubeGeometry(hookCurve, 22, 0.0026, 8, false);
+    const armCurve = new THREE.CatmullRomCurve3([[-0.205, -0.106, 0], [-0.12, -0.072, 0], [0, -0.055, 0], [0.12, -0.072, 0], [0.205, -0.106, 0]].map((v) => new THREE.Vector3(...v)));
+    const armGeo = new THREE.TubeGeometry(armCurve, 24, 0.0085, 10, false);
+
+    // A recognizable hanging garment: wooden hanger + collar + sculpted torso with shoulder curve, soft gravity pleats, and draped sleeves
+    const cloth = ({ color, accent = null, pat = 'weave', len, wide, sleeves = 0.56, flare = 0.04, open = false, collar = false, x, turn }) => {
+      const piece = new THREE.Group(); piece.position.set(x, h, 0); piece.rotation.y = Math.PI / 2 + turn;
+      piece.add(new THREE.Mesh(hookGeo, brass), new THREE.Mesh(armGeo, wood));
+      const tex = fabricTex(color, accent, pat); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2.2, len * 2.8);
+      const mat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: pat === 'denim' ? 0.88 : 0.92, metalness: 0, sheen: 0.35, sheenRoughness: 0.72, side: THREE.DoubleSide });
+      // Sculpted draped torso tube fitted to the curved wooden shoulders down to a softly pleated curved hem
+      const q = new THREE.PlaneGeometry(1, 1, 64, 40), P = q.attributes.position;
+      for (let k = 0; k < P.count; k++) {
+        const u = P.getX(k) + 0.5, a = u * Math.PI * 2, v = 0.5 - P.getY(k);
+        const ca = Math.cos(a), sa = Math.sin(a), absC = Math.abs(ca);
+        const neckCut = Math.exp(-((absC / 0.35) ** 2)) * (sa > 0 ? 0.050 : 0.016);
+        const shSlope = 0.046 * (absC ** 1.35);
+        const y0 = -0.060 - shSlope - neckCut * (1 - Math.min(1, v * 4.2));
+        const hemCurve = 0.022 * (1 - absC * absC) * (v ** 2);
+        const y = y0 - v * len - hemCurve;
+        const waistIn = 0.014 * Math.sin(v * Math.PI) * (flare > 0.045 ? 1 : 0.35);
+        const halfX = (0.192 + wide) * (0.94 + 0.06 * Math.min(1, v * 3)) - waistIn + flare * (v ** 1.25);
+        const shoulderFull = 0.032 * (1 - 0.5 * absC * absC) * (1 - Math.min(1, v * 1.4));
+        const depth = (0.032 + shoulderFull + 0.032 * v + 0.014 * Math.sin(v * Math.PI)) * (open ? 1.12 : 1);
+        const fold = (v ** 1.15) * (0.020 * Math.sin(a * 5 + x * 11) + 0.010 * Math.sin(a * 9 + x * 19));
+        const frontGap = open && sa > 0.70 ? 0.018 * (sa - 0.70) * (0.45 + v) : 0;
+        P.setXYZ(k, halfX * ca + (ca >= 0 ? frontGap : -frontGap), y + 0.008 * v * Math.sin(a * 4 + x * 7), depth * sa + fold);
+      }
+      q.computeVertexNormals();
+      { const n = q.attributes.normal; for (let r = 0; r <= 40; r++) { const i0 = r * 65, i1 = i0 + 64, m = new THREE.Vector3(n.getX(i0) + n.getX(i1), n.getY(i0) + n.getY(i1), n.getZ(i0) + n.getZ(i1)).normalize(); n.setXYZ(i0, m.x, m.y, m.z); n.setXYZ(i1, m.x, m.y, m.z); } }
+      piece.add(new THREE.Mesh(q, mat));
+      // Folded tailored collar wrap at the neckline for jackets and collared shirts
+      if (collar) {
+        const cq = new THREE.PlaneGeometry(1, 1, 36, 8), CP = cq.attributes.position;
+        for (let k = 0; k < CP.count; k++) {
+          const u = CP.getX(k) + 0.5, a = (u - 0.5) * Math.PI * 1.65 + Math.PI, v = 0.5 - CP.getY(k);
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const rx = 0.068 + 0.022 * v, rz = 0.044 + 0.016 * v;
+          const cy = -0.048 - 0.042 * v - 0.012 * Math.max(0, sa);
+          CP.setXYZ(k, rx * Math.sin(a), cy, rz * ca);
+        }
+        cq.computeVertexNormals();
+        piece.add(new THREE.Mesh(cq, mat));
+      }
+      // Soft tapered hanging sleeves draping naturally off the shoulders
+      if (sleeves > 0.05) {
+        for (const s of [-1, 1]) {
+          const sq = new THREE.PlaneGeometry(1, 1, 24, 24), SP = sq.attributes.position;
+          for (let k = 0; k < SP.count; k++) {
+            const a = (SP.getX(k) + 0.5) * Math.PI * 2, v = 0.5 - SP.getY(k);
+            const rx = 0.046 * (1 - 0.30 * v), rz = 0.032 * (1 - 0.22 * v);
+            const sx = s * (0.188 + wide + 0.016 * (1 - v) + 0.012 * Math.sin(v * Math.PI * 0.8));
+            const sy = -0.104 - v * sleeves;
+            const sz = 0.018 * Math.sin(v * 2.1 + s * 0.7) + 0.014 * v;
+            SP.setXYZ(k, sx + rx * Math.cos(a), sy, sz + rz * Math.sin(a) + 0.005 * v * Math.sin(a * 3 + x * 9));
+          }
+          sq.computeVertexNormals();
+          piece.add(new THREE.Mesh(sq, mat));
+        }
+      }
+      g.add(piece);
     };
-    [['#c8412f', 0.72, 0.02], ['#f3ead8', 0.95, 0.05], ['#2f6fb0', 0.66, 0], ['#1f4d42', 1.05, 0.08], ['#ef9f27', 0.7, 0.02], ['#e8b9a4', 0.98, 0.1], ['#22303c', 0.8, 0.02], ['#7fae9c', 0.7, 0.04]].forEach(([c, l, d], i) => cloth(c, l, d, -0.66 + i * 0.185, 0.16 * Math.sin(i * 2.3))); g.position.set(1.35, 0, -0.9); g.rotation.y = -0.3; prop('rail', g);
+    [
+      { color: '#8f392c', accent: '#23272c', pat: 'plaid', len: 0.68, wide: 0.014, sleeves: 0.54, flare: 0.02, collar: true, x: -0.74, turn: 0.42 },
+      { color: '#e4dccb', len: 0.90, wide: 0.006, sleeves: 0, flare: 0.055, x: -0.56, turn: 0.34 },
+      { color: '#335378', pat: 'denim', len: 0.64, wide: 0.016, sleeves: 0.52, flare: 0.015, open: true, collar: true, x: -0.37, turn: 0.46 },
+      { color: '#2b4a42', len: 0.96, wide: 0.008, sleeves: 0.24, flare: 0.06, x: -0.19, turn: 0.36 },
+      { color: '#b58d58', len: 0.92, wide: 0.018, sleeves: 0.55, flare: 0.04, open: true, collar: true, x: 0.00, turn: 0.44 },
+      { color: '#d8cfc0', accent: '#2c3d4c', pat: 'stripe', len: 0.62, wide: 0.008, sleeves: 0.24, flare: 0.01, x: 0.19, turn: 0.34 },
+      { color: '#585242', len: 0.72, wide: 0.016, sleeves: 0.54, flare: 0.02, open: true, collar: true, x: 0.37, turn: 0.46 },
+      { color: '#3b424a', len: 0.78, wide: 0.016, sleeves: 0.55, flare: 0.02, open: true, collar: true, x: 0.56, turn: 0.40 },
+      { color: '#9c5646', len: 0.86, wide: 0.008, sleeves: 0.22, flare: 0.045, x: 0.74, turn: 0.36 },
+    ].forEach(cloth);
+    g.position.set(1.35, 0, -0.9); g.rotation.y = -0.3; prop('rail', g);
   }
 
   // ---- surgeon's scissors: ground blades, bowed shanks, finger rings; the cut happens at the origin, blades along +x

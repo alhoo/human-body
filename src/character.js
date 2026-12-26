@@ -21,7 +21,9 @@ import { decodePerson, sampleDNA } from './dna.js';
 import { createArmClearance } from './armClearance.js';
 import { createFooting } from './footing.js';
 import { hipFlexionLimit, kneeForHip, personLimits } from './limits.js';
+import { faceFromDNA, shapeFace } from './faceShape.js';
 import { buildRig, followSkin, hangSkirt, parseRig, restBody, tuckIn } from './rig.js';
+import { evenBones } from './tailor/wear.js';
 import { muscleToneOcclusion, sculptMuscleTone, withBuild } from './muscleTone.js';
 import {
   bellyButtonOcclusion,
@@ -191,7 +193,18 @@ function part(people, whole, keep) {
     if (!keep(faces[t], faces[t + 1], faces[t + 2])) continue;
     for (let k = 0; k < 3; k++) { const v = faces[t + k]; if (map[v] < 0) { map[v] = source.length; source.push(v); } indices.push(map[v]); }
   }
-  const take = (a, size, Type = a.constructor) => { const out = new Type(source.length * size); source.forEach((v, i) => { for (let k = 0; k < size; k++) out[i * size + k] = a[v * size + k]; }); return out; };
+  const n = source.length;
+  const take = (a, size, Type = a.constructor) => {
+    const out = new Type(n * size);
+    if (size === 3) {
+      for (let i = 0; i < n; i++) { const v3 = source[i] * 3, i3 = i * 3; out[i3] = a[v3]; out[i3 + 1] = a[v3 + 1]; out[i3 + 2] = a[v3 + 2]; }
+    } else if (size === 4) {
+      for (let i = 0; i < n; i++) { const v4 = source[i] * 4, i4 = i * 4; out[i4] = a[v4]; out[i4 + 1] = a[v4 + 1]; out[i4 + 2] = a[v4 + 2]; out[i4 + 3] = a[v4 + 3]; }
+    } else {
+      for (let i = 0; i < n; i++) { const vs = source[i] * size, is = i * size; for (let k = 0; k < size; k++) out[is + k] = a[vs + k]; }
+    }
+    return out;
+  };
   return { source, indices: new Uint32Array(indices), positions: take(whole.positions, 3), normals: take(whole.normals, 3), take,
     fine: { skinIndex: take(rig.skinIndex, 4), skinWeight: take(rig.skinWeight, 4) }, coarse: { skinIndex: take(rig.coarseIndex, 4), skinWeight: take(rig.coarseWeight, 4) } };
 }
@@ -229,7 +242,7 @@ export function buildHuman(people, options = {}) {
   const axillaOverride = axillaHair !== undefined ? axillaHair : (style?.axillaHair ?? null);
   const person = decodePerson(people.model, dna, { kind, sex, age, height, bmi, fatPads, muscleTone, bodyFat, navel: navelOverride, axillaHair: axillaOverride });
   if (!person.shape) throw new RangeError('Only adults have this body');
-  const params = { ...randomParams(person.kind, seed, person.sex), kind: person.kind, sex: person.sex, age: person.age, height: person.height, bmi: person.bmi, skin: SKIN_TONES[person.tone], seed, ...style };
+  const params = { ...randomParams(person.kind, seed, person.sex), kind: person.kind, sex: person.sex, age: person.age, height: person.height, bmi: person.bmi, skin: SKIN_TONES[person.tone], seed, face: faceFromDNA(dna), ...style };
   const beardSpec = normalizeBeard(beard !== undefined ? beard : (style.beard ?? params.beard), params);
   const rawMoustacheOpt = moustache !== undefined
     ? moustache
@@ -249,6 +262,7 @@ export function buildHuman(people, options = {}) {
   if (fatPads?.bellyCc > 0 || navelOverride) sculptBellyButton(rest.positions, person, navelOverride);
   sculptBreastCleft(rest.positions, person);
   sculptRealisticFace(rest.positions, rig, rest.joints, people.paint, params);
+  shapeFace(rest.positions, rig, people.paint, params);
   sculptRealisticHands(rest.positions, people.faces, rig, rest.joints, params);
   const whole = { positions: rest.positions, normals: computeNormals(rest.positions, people.faces) };
   const handData = measureHands(rest.positions, people.faces, rig, rest.joints);
@@ -283,7 +297,6 @@ export function buildHuman(people, options = {}) {
   group.name = 'character'; group.add(stand); stand.add(built.root);
   const skinColor = skinAlbedo(params.skin), meshes = {}, handBones = rig.names.map((_, i) => i).filter((i) => HANDS.includes(rig.coarse[i]));
   const ageT = smoothstep(45, 78, params.age);
-  let grainData = null;
   for (const [name, p] of [['body', trunk], ['head', face]]) {
     const g = geometry(p), m = createRealisticSkinMaterial(skinColor, {
       age: ageT,
@@ -293,9 +306,7 @@ export function buildHuman(people, options = {}) {
       beard: params.beard,
       freckles: params.freckles,
     });
-    const tex = paintBody(g, params, handBones, grainData);
-    grainData = tex.image.data;
-    tex.dispose();
+    paintBody(g, params, handBones, false);
     // Body skin uses 3D rest-space physical micro-relief in createRealisticSkinMaterial;
     // avoid stretched planar legacy bumpMap sparkles on arms, wrists, and hands.
     if (name === 'body') m.bumpScale = 0;
@@ -511,11 +522,15 @@ export function wear(people, character, outfit) {
   const useCustomHair = (!outfit.hat || !outfit.hat.type || outfit.hat.type === 'none') && !outfit.top?.hoodUp;
   const prevCards = character.hairCards;
   const savedBeard = character.params.beard;
-  if (useCustomHair) character.hairCards = false;
+  if (useCustomHair) {
+    character.hairCards = false;
+    character.skipDressHair = true;
+  }
   character.params.beard = 'none';
   dress(character, outfit);
   character.params.beard = savedBeard;
   character.hairCards = prevCards;
+  character.skipDressHair = false;
 
   let scalpMeshes = character.hairMeshes || [];
   if (useCustomHair) {
@@ -535,9 +550,9 @@ export function wear(people, character, outfit) {
   for (const m of realisticBeard) character.rig.add(m);
   character.hairMeshes = [...scalpMeshes, ...realisticBeard];
   const find = (name) => character.garments.find((m) => m.name === name), skirted = TOPS[outfit.top?.type]?.skirt, hips = c.yT(0.12), { rig } = people;
-  for (const m of character.garments) if (m.name === 'skirt' || m.name === 'apron' || (m.name === 'top' && skirted)) hangSkirt(rig, character.rest.positions, m.geometry, hips);
+  for (const m of character.garments) if (!m.userData.tailored && (m.name === 'skirt' || m.name === 'apron' || (m.name === 'top' && skirted))) hangSkirt(rig, character.rest.positions, m.geometry, hips);
   if (BOTTOMS[outfit.bottom?.type]?.radial && find('top') && !skirted && TUCKED.includes(outfit.top.type)) tuckIn(rig, character.garmentRest ?? character.rest, find('top').geometry, c.yT(BOTTOMS[outfit.bottom.type].waist), c.s);
-  for (const m of character.garments) followSkin(rig, character.rest.positions, m.geometry);
+  for (const m of character.garments) { followSkin(rig, character.rest.positions, m.geometry, m.geometry.userData.knots?.first); if (m.userData.tailored) evenBones(m.geometry); } // of tailored cloth only its knots: evenBones takes the rest along
   character.axillaHair?.updateClothing?.(outfit);
   if (outfit && ('adornments' in outfit || 'jewellery' in outfit || 'jewelry' in outfit || 'watch' in outfit || 'piercings' in outfit)) {
     const oSpec = outfit.adornments;

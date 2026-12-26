@@ -10,6 +10,8 @@ export const onDisc = (i, n, turn = 0) => {
   const r = Math.sqrt((i + 0.5) / n), a = i * GOLDEN + turn;
   return [r * Math.cos(a), r * Math.sin(a)];
 };
+/** A step through `n` points that visits all of them: `want`, or the next number that shares no divisor with `n`. */
+export const stride = (want, n) => { const gcd = (a, b) => (b ? gcd(b, a % b) : a); while (gcd(want, n) > 1) want++; return want; };
 const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
 
 export function createFilmRenderer(canvas, { width = 1920, height = 1080 } = {}) {
@@ -76,7 +78,7 @@ export function createFilmRenderer(canvas, { width = 1920, height = 1080 } = {})
    * `lens` (radius of the aperture in m), so fast pans smear instead of doubling. `light(i, n)` moves the lights.
    */
   function render(scene, { moments = 1, each = 16, pose, shot, light, grade = {}, frame = 0 }) {
-    const n = moments * each;
+    const n = moments * each, lensStep = stride(11, n), lightStep = stride(7, n); // 28 samples in steps of 7 would be only 4 places of the light
     renderer.setRenderTarget(sum); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.autoClear = true;
     for (let k = 0; k < moments; k++) {
@@ -85,7 +87,7 @@ export function createFilmRenderer(canvas, { width = 1920, height = 1080 } = {})
         const { camera, focus, lens } = shot((k + (j + 0.5) / each) / moments);
         camera.updateMatrixWorld(true); X.setFromMatrixColumn(camera.matrixWorld, 0); Y.setFromMatrixColumn(camera.matrixWorld, 1);
         const i = k + j * moments; // neighbours in time are far apart on the lens
-        const [lx, ly] = onDisc((i * 11) % n, n), dx = lx * lens, dy = ly * lens;
+        const [lx, ly] = onDisc((i * lensStep) % n, n), dx = lx * lens, dy = ly * lens;
         const jx = ((i * 0.7548776662) % 1) - 0.5, jy = ((i * 0.5698402910) % 1) - 0.5;
         eye.copy(camera, false); eye.matrixAutoUpdate = true;
         eye.position.copy(camera.position).addScaledVector(X, dx).addScaledVector(Y, dy); eye.quaternion.copy(camera.quaternion); eye.scale.set(1, 1, 1);
@@ -93,7 +95,7 @@ export function createFilmRenderer(canvas, { width = 1920, height = 1080 } = {})
         const e = eye.projectionMatrix.copy(camera.projectionMatrix).elements;
         e[8] -= (e[0] * dx) / focus + (2 * jx) / W; e[9] -= (e[5] * dy) / focus + (2 * jy) / H;
         eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
-        light?.((i * 7 + 3) % n, n);
+        light?.((i * lightStep + 3) % n, n);
         renderer.autoClear = true; renderer.setRenderTarget(one); renderer.render(scene, eye);
         renderer.autoClear = false; add.uniforms.tex.value = one.texture; add.uniforms.share.value = 1 / n; pass(add, sum);
         // a few samples at a time, and wait for them: macOS takes the graphics chip away from work that lasts too long, such as 32 samples of skin close up
@@ -105,7 +107,7 @@ export function createFilmRenderer(canvas, { width = 1920, height = 1080 } = {})
     smear(b1, b2);
     blur.uniforms.tex.value = b1.texture; blur.uniforms.step_.value.set(2 / b1.width, 0); pass(blur, c1); smear(c1, c2);
     const u = develop.uniforms; u.tex.value = sum.texture; u.near_.value = b1.texture; u.wide.value = c1.texture; u.size.value.set(W, H); u.seed.value = (frame % 97) + 1;
-    const { exposure = 1, bloom = 0.16, vignette = 0.42, grain = 0.012, punch = 1.36, saturation = 1.3, fade = 1, tint = [1, 1, 1] } = grade;
+    const { exposure = 1, bloom = 0.12, vignette = 0.30, grain = 0.011, punch = 1.18, saturation = 1.08, fade = 1, tint = [1, 1, 1] } = grade;
     Object.entries({ exposure, bloom, vignette, grain, punch, saturation, fade }).forEach(([k, v]) => { u[k].value = v; }); u.tint.value.set(...tint);
     pass(develop, null); renderer.autoClear = true;
   }

@@ -1144,28 +1144,6 @@ function pose(t, expressive = true) {
   if (tissue) spread(B.skinCell, B.skinShare, off, skinAt, true);
   flesh?.add(M, first, skinAt);
   if (cloth) blend(cloth.x, clothN * 3, fps, t, clothAt); else clothAt.set(B.clothRest);
-
-  // 4. Natural asymmetrical shoulder poise: relax her left clavicle/shoulder ~10.2 mm lower
-  //    in exact lockstep across skinAt & clothAt, tapering out cleanly before the upper arm (rx < 0.25)
-  //    so wrists, fingers, and fingerNails stay 100% aligned with the skeleton!
-  const shY = c.rest.joints[rig.joints.indexOf('left_arm')][1];
-  const shLo = shY - 0.255, shMid = shY - 0.095, shHi0 = shY + 0.035, shHi1 = shY + 0.105;
-  for (let v = 0; v < P0.length / 3; v++) {
-    const rx = P0[v * 3], ry = P0[v * 3 + 1];
-    if (rx > 0.025 && rx < 0.26 && ry > shLo && ry < shHi1) {
-      const shMask = smooth(0.025, 0.115, rx) * (1 - smooth(0.180, 0.255, rx))
-        * smooth(shLo, shMid, ry) * (1 - smooth(shHi0, shHi1, ry));
-      skinAt[v * 3 + 1] -= 0.0102 * shMask;
-    }
-  }
-  for (let v = 0; v < clothN; v++) {
-    const rx = B.clothRest[v * 3], ry = B.clothRest[v * 3 + 1];
-    if (rx > 0.025 && rx < 0.26 && ry > shLo && ry < shHi1) {
-      const shMask = smooth(0.025, 0.115, rx) * (1 - smooth(0.180, 0.255, rx))
-        * smooth(shLo, shMid, ry) * (1 - smooth(shHi0, shHi1, ry));
-      clothAt[v * 3 + 1] -= 0.0102 * shMask;
-    }
-  }
   normals(skinAt, faces, skinN);
 
   bones.forEach((b, i) => {

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { people } from './node.mjs';
 import { createGait } from '../src/gait.js';
 import { ANGLES } from '../src/gaitAngles.js';
-import { BARE, balance, gaitModel, measure, person } from './gaitCheck.mjs';
+import { BARE, balance, gaitModel, measure, person, soles } from './gaitCheck.mjs';
 
 const SPEEDS = [0.8, 1.2, 1.6];
 const DRESSED = { top: { type: 'longsleeve' }, bottom: { type: 'jeans' }, shoes: { type: 'sneakers' } };
@@ -33,11 +33,12 @@ for (let n = from; n < to; n++) {
   test(`walk: ${name}`, () => {
     const shod = n % 3 === 2;
     const actor = person(people, who, shod ? DRESSED : BARE);
+    const pts = soles(actor);
     const own = createGait(gaitModel, actor);
     const even = createGait(gaitModel, actor, { variation: 0 });
     for (const speed of SPEEDS) {
-      const m = measure(actor, own.at(speed), speed, { strides: 3 });
-      const b = balance(actor, even, even.at(speed));
+      const m = measure(actor, own.at(speed), speed, { strides: 3, points: pts });
+      const b = balance(actor, even, even.at(speed), { points: pts });
       const share = m.inside.reduce((p, q) => p + q, 0) / ANGLES.length;
       shares.push(share);
       assert.ok(m.slip <= 5, `${name} @ ${speed}: slip ${m.slip.toFixed(2)} mm > 5 mm`);

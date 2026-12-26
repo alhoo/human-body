@@ -1,6 +1,7 @@
 // The part of correctives.js that goes over every point of the skin. Built by correctives.build.sh into model/correctives.wasm
 //   carry: blended turns, and the learned shift on top.   settle: skin out of skin, and every joint the flesh it had at rest.   back: as a body at rest.
 #include <stdint.h>
+#include <wasm_simd128.h>
 #define OUT(name) __attribute__((export_name(name)))
 #define FOR(i, n) for (int i = 0; i < (n); i++)
 typedef struct { float x, y, z; } V;
@@ -22,19 +23,34 @@ static inline V cross(V a, V b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a
 static inline float len(V a) { return root(dot(a, a)); }
 static float angle(float c) { float x = c < 0 ? -c : c, r; x = low(x, 1); r = root(1 - x) * (1.5707288f + x * (-0.2121144f + x * (0.0742610f - 0.0187293f * x))); return c < 0 ? 3.14159265f - r : r; }
 
-static int nv, nF, n, patches; // all points, triangles; points in use, patches of them
-static int *face, *used, *slot, *patchOf, *start, *item, *ringFrom, *ringTo; static signed char *limbFace; static float *freeAt, *area; static V *S, *N, *fn, *D, *E_; static float *window_, *w1, *w2, *pushes; static unsigned char *touch, *mark;
+static int nv, nF, n, patches, areas; // all points, triangles; points in use, patches of them, areas of patches
+static int *face, *used, *slot, *patchOf, *ringFrom, *ringTo; static signed char *limbFace; static float *freeAt, *area; static V *S, *N, *fn, *D, *E_; static float *window_, *w1, *w2, *pushes; static unsigned char *touch, *mark;
 static float *area0, *bow, *tight; static V *way;
-static V *mid, *mean; static float *size, *cone; static int *rayStart, *rayItem;
-#define BUCKETS 32768
-#define ITEMS 2600000
-#define RAYS 700000
-OUT("init") void init(int nv_, int nF_, int n_, int patches_, int *face_, int *used_, int *patch_, signed char *limb_, V *rest, float *free_, float *win) {
-  nv = nv_; nF = nF_; n = n_; patches = patches_; face = face_; used = used_; patchOf = patch_; limbFace = limb_; S = rest; freeAt = free_; window_ = win; slot = alloc(nv * 4); FOR(v, nv) slot[v] = -1; FOR(u, n) slot[used[u]] = u;
-  N = alloc(nv * 12); area = alloc(nv * 4); fn = alloc(nF * 12); D = alloc(nv * 12); E_ = alloc(nv * 12); w1 = alloc(nv * 4); w2 = alloc(nv * 4); pushes = alloc(nv * 4); touch = alloc(nv); mark = alloc(patches + nv); mid = alloc(patches * 12); mean = alloc(patches * 12); size = alloc(patches * 4); cone = alloc(patches * 4);
+// Triangles with a point in use: only they change while the skin settles. moving: their corners. still: what all other triangles add.
+static int movingFaces, movingPoints, *movingFace, *movingPoint; static V *stillN; static double stillVolume[5];
+static V *unsettled, *kept; static unsigned char *pressed; // see resume
+// Patches of skin, about 15 mm across, in areas of about 45 mm. Points and triangles in use lie patch by patch and patches area by area, each number in an array of its
+// own, so that four can be looked at together.
+static int *patchFrom, *pointsFrom, *trisFrom, *pointAt, *triAt; static float *px, *py, *pz, *nx, *ny, *nz, *nearest, *ax, *ay, *az, *mx, *my, *mz, *wide; // a point and its normal, and the nearest skin so far; a corner of a triangle, its normal and its longest edge there
+typedef struct { float *x, *y, *z, *mx, *my, *mz, *points, *tris, *pointCone, *triCone, *cosPoint, *sinPoint, *cosTri, *sinTri; } Balls; static Balls P, A; // middle, mean normal, how far points and triangles go from the middle, how far their normals turn away from the mean, cosine and sine of FACING less the cone of the points, and of the cone of the triangles
+static int *nearTri, *asks, *askNext, *askWinding; static float *nearAt; static V *nearWay, *askAt;
+#define ROWS 1024
+static int askRow[ROWS];
+static void balls(Balls *b, int count) { float **all[] = {&b->x, &b->y, &b->z, &b->mx, &b->my, &b->mz, &b->points, &b->tris, &b->pointCone, &b->triCone, &b->cosPoint, &b->sinPoint, &b->cosTri, &b->sinTri}; FOR(i, 14) *all[i] = alloc(count * 4 + 16); }
+/** patch: of every point in use; patches are numbered area by area. area: first patch of every area, and the number of patches. */
+OUT("init") void init(int nv_, int nF_, int n_, int patches_, int areas_, int *face_, int *used_, int *patch_, int *area_, signed char *limb_, V *rest, float *free_, float *win) {
+  nv = nv_; nF = nF_; n = n_; patches = patches_; areas = areas_; patchFrom = area_; face = face_; used = used_; patchOf = patch_; limbFace = limb_; S = rest; freeAt = free_; window_ = win; slot = alloc(nv * 4); FOR(v, nv) slot[v] = -1; FOR(u, n) slot[used[u]] = u;
+  N = alloc(nv * 12); area = alloc(nv * 4); fn = alloc(nF * 12); D = alloc(nv * 12); E_ = alloc(nv * 12); w1 = alloc(nv * 4); w2 = alloc(nv * 4); pushes = alloc(nv * 4); touch = alloc(nv); mark = alloc(nv); stillN = alloc(nv * 12); unsettled = alloc(n * 12); kept = alloc(n * 12); pressed = alloc(n);
   area0 = alloc(nv * 4); bow = alloc(n * 4); tight = alloc(nv * 4); way = alloc(nv * 12);
-  start = alloc((BUCKETS + 1) * 4); item = alloc(ITEMS * 4); rayItem = alloc(RAYS * 4); rayStart = alloc(400000 * 4);
-  ringFrom = alloc((nv + 2) * 4); zero(ringFrom, (nv + 2) * 4); FOR(i, nF * 3) ringFrom[face[i] + 1] += 2; FOR(v, nv) ringFrom[v + 1] += ringFrom[v]; ringTo = alloc(ringFrom[nv] * 4); int *at = alloc(nv * 4); copy(at, ringFrom, nv * 4); FOR(f, nF) FOR(k, 3) { int a = face[f * 3 + k]; ringTo[at[a]++] = face[f * 3 + (k + 1) % 3]; ringTo[at[a]++] = face[f * 3 + (k + 2) % 3]; } // inside a closed skin every neighbour comes twice, which changes no mean
+  movingFace = alloc(nF * 4); movingPoint = alloc(nv * 4); zero(mark, nv); FOR(f, nF) { int *c = face + f * 3; if (slot[c[0]] < 0 && slot[c[1]] < 0 && slot[c[2]] < 0) continue; movingFace[movingFaces++] = f; FOR(k, 3) mark[c[k]] = 1; } FOR(v, nv) if (mark[v]) movingPoint[movingPoints++] = v;
+  int tris = 0; FOR(i, movingFaces) { int *c = face + movingFace[i] * 3; tris += slot[c[0]] >= 0 && slot[c[1]] >= 0 && slot[c[2]] >= 0; } float **points[] = {&px, &py, &pz, &nx, &ny, &nz, &nearest}, **corners[] = {&ax, &ay, &az, &mx, &my, &mz, &wide}; FOR(i, 7) { *points[i] = alloc(n * 4 + 16); *corners[i] = alloc(tris * 4 + 16); } balls(&P, patches); balls(&A, areas);
+  pointsFrom = alloc((patches + 1) * 4); trisFrom = alloc((patches + 1) * 4); pointAt = alloc(n * 4); triAt = alloc(tris * 4); zero(pointsFrom, (patches + 1) * 4); zero(trisFrom, (patches + 1) * 4);
+  FOR(u, n) pointsFrom[patchOf[u]]++; FOR(p, patches) pointsFrom[p + 1] += pointsFrom[p]; for (int u = n - 1; u >= 0; u--) { int i = --pointsFrom[patchOf[u]]; pointAt[i] = u; }
+  FOR(pass, 2) { for (int i = movingFaces - 1; i >= 0; i--) { int *c = face + movingFace[i] * 3; if (slot[c[0]] < 0 || slot[c[1]] < 0 || slot[c[2]] < 0) continue; int p = patchOf[slot[c[0]]]; if (!pass) trisFrom[p]++; else triAt[--trisFrom[p]] = movingFace[i]; } if (!pass) FOR(p, patches) trisFrom[p + 1] += trisFrom[p]; }
+  nearTri = alloc(n * 4); nearAt = alloc(n * 16); nearWay = alloc(n * 12); asks = alloc(n * 4); askNext = alloc(n * 4); askWinding = alloc(n * 4); askAt = alloc(n * 12);
+  // neighbours of every point
+  ringFrom = alloc((nv + 2) * 4); int *all = alloc((nv + 2) * 4), *to = alloc(nF * 24), *at = alloc(nv * 4), out = 0; zero(all, (nv + 2) * 4); FOR(i, nF * 3) all[face[i] + 1] += 2; FOR(v, nv) all[v + 1] += all[v]; copy(at, all, nv * 4); FOR(f, nF) FOR(k, 3) { int a = face[f * 3 + k]; to[at[a]++] = face[f * 3 + (k + 1) % 3]; to[at[a]++] = face[f * 3 + (k + 2) % 3]; } ringTo = to;
+  FOR(v, nv) { int first = out; for (int i = all[v]; i < all[v + 1]; i++) { int w = to[i], known = 0; for (int j = first; j < out; j++) known |= to[j] == w; if (!known) to[out++] = w; } ringFrom[v] = first; } ringFrom[nv] = out;
 }
 
 // ---------------------------------------------------------------- carry
@@ -50,64 +66,118 @@ OUT("carry") void carry(const float *M, const float *Q, const uint16_t *bone, co
     X[v] = add(add(add(madd(y, t, a[0]), cross(r, t)), move), mul(l, 1 - f)); float *o = blend + u * 12; copy(o, b, 48); o[3] = l.x; o[7] = l.y; o[11] = l.z;
   }
 }
+/** What the blended matrix b of a point takes to d. */
+static inline V undo(const float *b, V d) { V c0 = v3(b[0], b[4], b[8]), c1 = v3(b[1], b[5], b[9]), c2 = v3(b[2], b[6], b[10]); float g0 = dot(c0, d), g1 = dot(c1, d), g2 = dot(c2, d), h = 1e-3f, xx = dot(c0, c0) + h, yy = dot(c1, c1) + h, zz = dot(c2, c2) + h, xy = dot(c0, c1), xz = dot(c0, c2), yz = dot(c1, c2), A = yy * zz - yz * yz, B = xz * yz - xy * zz, C = xy * yz - xz * yy, i = 1 / (xx * A + xy * B + xz * C);
+  return mul(v3(A * g0 + B * g1 + C * g2, B * g0 + (xx * zz - xz * xz) * g1 + (xy * xz - xx * yz) * g2, C * g0 + (xy * xz - xx * yz) * g1 + (xx * yy - xy * xy) * g2), i); }
 /** The body at rest that plain skinning would take to X. */
-OUT("back") void back(const V *X, const float *blend, V *before) {
-  FOR(u, n) { int v = used[u]; const float *b = blend + u * 12; V c0 = v3(b[0], b[4], b[8]), c1 = v3(b[1], b[5], b[9]), c2 = v3(b[2], b[6], b[10]), d = sub(X[v], v3(b[3], b[7], b[11])); float g0 = dot(c0, d), g1 = dot(c1, d), g2 = dot(c2, d), h = 1e-3f, xx = dot(c0, c0) + h, yy = dot(c1, c1) + h, zz = dot(c2, c2) + h, xy = dot(c0, c1), xz = dot(c0, c2), yz = dot(c1, c2), A = yy * zz - yz * yz, B = xz * yz - xy * zz, C = xy * yz - xz * yy, i = 1 / (xx * A + xy * B + xz * C);
-    before[v] = add(S[v], mul(v3(A * g0 + B * g1 + C * g2, B * g0 + (xx * zz - xz * xz) * g1 + (xy * xz - xx * yz) * g2, C * g0 + (xy * xz - xx * yz) * g1 + (xx * yy - xy * xy) * g2), i)); }
+OUT("back") void back(const V *X, const float *blend, V *before) { FOR(u, n) { int v = used[u]; const float *b = blend + u * 12; before[v] = add(S[v], undo(b, sub(X[v], v3(b[3], b[7], b[11])))); } }
+// What `settle` did to a picture is where the next one starts. It is kept as a shift of the body at rest, so it goes along with the limbs, and where skin
+// no longer touches skin it fades.
+static void resume(V *X, const float *blend, int fresh, float fade, float held) {
+  FOR(u, n) { int v = used[u]; const float *b = blend + u * 12; unsettled[u] = X[v]; if (fresh) continue; V k = mul(kept[u], pressed[u] ? held : fade); X[v] = add(X[v], v3(b[0] * k.x + b[1] * k.y + b[2] * k.z, b[4] * k.x + b[5] * k.y + b[6] * k.z, b[8] * k.x + b[9] * k.y + b[10] * k.z)); }
 }
+OUT("keep") void keep(const V *X, const float *blend) { FOR(u, n) { kept[u] = undo(blend + u * 12, sub(X[used[u]], unsettled[u])); pressed[u] = touch[used[u]]; } }
 OUT("normals") void normals(const V *X, V *out) { zero(out, nv * 12); FOR(f, nF) { int a = face[f * 3], b = face[f * 3 + 1], c = face[f * 3 + 2]; V m = cross(sub(X[b], X[a]), sub(X[c], X[a])); out[a] = add(out[a], m); out[b] = add(out[b], m); out[c] = add(out[c], m); } FOR(v, nv) out[v] = mul(out[v], 1 / (len(out[v]) + 1e-20f)); }
 
 // ---------------------------------------------------------------- settle
 /** Normals, areas, and the five volumes: elbows and knees as seen from the joint, and the rest. centre: 5 points. */
-OUT("measure") void measure(const V *X, const V *centre, float *volume) {
-  double s[5] = {0}; zero(N, nv * 12); FOR(f, nF) { int a = face[f * 3], b = face[f * 3 + 1], c = face[f * 3 + 2]; V m = cross(sub(X[b], X[a]), sub(X[c], X[a])); fn[f] = m; N[a] = add(N[a], m); N[b] = add(N[b], m); N[c] = add(N[c], m); s[4] += dot(m, sub(X[a], centre[4])); int k = limbFace[f]; if (k >= 0) s[k] += dot(m, sub(X[a], centre[k])); }
-  FOR(v, nv) { float l = len(N[v]) + 1e-20f; N[v] = mul(N[v], 1 / l); area[v] = l / 6; } FOR(k, 5) volume[k] = s[k] / 6; volume[4] -= volume[0] + volume[1] + volume[2] + volume[3];
+static inline void addFace(const V *X, const V *centre, int f, V *to, double *s) { int a = face[f * 3], b = face[f * 3 + 1], c = face[f * 3 + 2]; V m = cross(sub(X[b], X[a]), sub(X[c], X[a])); fn[f] = m; to[a] = add(to[a], m); to[b] = add(to[b], m); to[c] = add(to[c], m); s[4] += dot(m, sub(X[a], centre[4])); int k = limbFace[f]; if (k >= 0) s[k] += dot(m, sub(X[a], centre[k])); }
+/** Before `remeasure` in a new pose. */
+static void measureStill(const V *X, const V *centre) { zero(stillN, nv * 12); FOR(k, 5) stillVolume[k] = 0; int i = 0; FOR(f, nF) { if (i < movingFaces && movingFace[i] == f) i++; else addFace(X, centre, f, stillN, stillVolume); } }
+static void remeasure(const V *X, const V *centre, float *volume) {
+  double s[5]; FOR(k, 5) s[k] = stillVolume[k]; FOR(i, movingPoints) { int v = movingPoint[i]; N[v] = stillN[v]; } FOR(i, movingFaces) addFace(X, centre, movingFace[i], N, s);
+  FOR(i, movingPoints) { int v = movingPoint[i]; float l = len(N[v]) + 1e-20f; N[v] = mul(N[v], 1 / l); area[v] = l / 6; } FOR(k, 5) volume[k] = s[k] / 6; volume[4] -= volume[0] + volume[1] + volume[2] + volume[3];
 }
-static inline uint32_t bucket(int x, int y, int z) { return ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u) & (BUCKETS - 1); }
-static inline int down(float x) { int i = (int)x; return i > x ? i - 1 : i; }
+OUT("measure") void measure(const V *X, const V *centre, float *volume) { measureStill(X, centre); remeasure(X, centre, volume); }
+static inline int within(int x, int a, int b) { return x < a ? a : x > b ? b : x; }
 static V nearestOn(V p, V a, V b, V c, float *w) {
   V ab = sub(b, a), ac = sub(c, a), ap = sub(p, a); float d1 = dot(ab, ap), d2 = dot(ac, ap); if (d1 <= 0 && d2 <= 0) { w[0] = 1; w[1] = w[2] = 0; return a; } V bp = sub(p, b); float d3 = dot(ab, bp), d4 = dot(ac, bp); if (d3 >= 0 && d4 <= d3) { w[1] = 1; w[0] = w[2] = 0; return b; }
   float vc = d1 * d4 - d3 * d2; if (vc <= 0 && d1 >= 0 && d3 <= 0) { float t = d1 / (d1 - d3); w[0] = 1 - t; w[1] = t; w[2] = 0; return madd(a, ab, t); } V cp = sub(p, c); float d5 = dot(ab, cp), d6 = dot(ac, cp); if (d6 >= 0 && d5 <= d6) { w[2] = 1; w[0] = w[1] = 0; return c; }
   float vb = d5 * d2 - d1 * d6; if (vb <= 0 && d2 >= 0 && d6 <= 0) { float t = d2 / (d2 - d6); w[0] = 1 - t; w[1] = 0; w[2] = t; return madd(a, ac, t); } float va = d3 * d6 - d5 * d4; if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { float t = (d4 - d3) / (d4 - d3 + d5 - d6); w[0] = 0; w[1] = 1 - t; w[2] = t; return madd(b, sub(c, b), t); }
   float i = 1 / (va + vb + vc), t = vb * i, s = vc * i; w[0] = 1 - t - s; w[1] = t; w[2] = s; return madd(madd(a, ab, t), ac, s);
 }
-static float rayY, rayZ; static int rayNy, rayNz;
-#define RAY 0.008f
-static void sideGrid(const V *p) { // triangles by where they lie seen from the side, for counting how often the skin goes round a point
-  float ly = 9, hy = -9, lz = 9, hz = -9; FOR(i, nv) { ly = low(ly, p[i].y); hy = high(hy, p[i].y); lz = low(lz, p[i].z); hz = high(hz, p[i].z); } rayY = ly - RAY; rayZ = lz - RAY; rayNy = (hy - ly) / RAY + 3; rayNz = (hz - lz) / RAY + 3; int cells = rayNy * rayNz; if (cells > 399998) { rayNy = 0; return; } zero(rayStart, (cells + 1) * 4);
-  FOR(pass, 2) { FOR(i, nF) { V a = p[face[i * 3]], b = p[face[i * 3 + 1]], c = p[face[i * 3 + 2]]; int y0 = (low(a.y, low(b.y, c.y)) - rayY) / RAY, y1 = (high(a.y, high(b.y, c.y)) - rayY) / RAY, z0 = (low(a.z, low(b.z, c.z)) - rayZ) / RAY, z1 = (high(a.z, high(b.z, c.z)) - rayZ) / RAY; for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) { int h = y * rayNz + z; if (!pass) rayStart[h]++; else rayItem[--rayStart[h]] = i; } }
-    if (!pass) { int s = 0; FOR(h, cells + 1) { s += rayStart[h]; rayStart[h] = s; } if (s > RAYS) { rayNy = 0; return; } } }
-}
-static int inside(const V *p, V x) {
-  if (!rayNy || x.y < rayY || x.z < rayZ) return 0; int y = (x.y - rayY) / RAY, z = (x.z - rayZ) / RAY, w = 0; if (y >= rayNy || z >= rayNz) return 0; int h = y * rayNz + z;
-  for (int i = rayStart[h]; i < rayStart[h + 1]; i++) { const int *f = face + rayItem[i] * 3; V a = p[f[0]], b = p[f[1]], c = p[f[2]]; double e0 = (double)(b.y - a.y) * (x.z - a.z) - (double)(b.z - a.z) * (x.y - a.y), e1 = (double)(c.y - b.y) * (x.z - b.z) - (double)(c.z - b.z) * (x.y - b.y), e2 = (double)(a.y - c.y) * (x.z - c.z) - (double)(a.z - c.z) * (x.y - c.y); if (!((e0 > 0 && e1 > 0 && e2 > 0) || (e0 < 0 && e1 < 0 && e2 < 0))) continue; double s = e0 + e1 + e2; if ((e1 * a.x + e2 * b.x + e0 * c.x) / s > x.x) w += s > 0 ? 1 : -1; }
-  return w;
+#define ROW 0.008f
+/** How often the skin goes round each of the `count` points of `askAt`, counted along x. The points wait in rows by height, and the triangles go past them. */
+static void windings(const V *p, int count) {
+  float ly = 9, hy = -9; FOR(i, count) { ly = low(ly, askAt[i].y); hy = high(hy, askAt[i].y); } FOR(r, ROWS) askRow[r] = -1; FOR(i, count) { int r = within((askAt[i].y - ly) / ROW, 0, ROWS - 1); askNext[i] = askRow[r]; askRow[r] = i; askWinding[i] = 0; }
+  FOR(t, nF) {
+    const int *f = face + t * 3; V a = p[f[0]], b = p[f[1]], c = p[f[2]]; float y0 = low(a.y, low(b.y, c.y)), y1 = high(a.y, high(b.y, c.y)); if (y1 < ly || y0 > hy) continue; float z0 = low(a.z, low(b.z, c.z)), z1 = high(a.z, high(b.z, c.z)); int r1 = within((y1 - ly) / ROW, 0, ROWS - 1);
+    for (int r = within((y0 - ly) / ROW, 0, ROWS - 1); r <= r1; r++) for (int i = askRow[r]; i >= 0; i = askNext[i]) {
+      V x = askAt[i]; if (x.z < z0 || x.z > z1 || x.y < y0 || x.y > y1) continue;
+      double e0 = (double)(b.y - a.y) * (x.z - a.z) - (double)(b.z - a.z) * (x.y - a.y), e1 = (double)(c.y - b.y) * (x.z - b.z) - (double)(c.z - b.z) * (x.y - b.y), e2 = (double)(a.y - c.y) * (x.z - c.z) - (double)(a.z - c.z) * (x.y - c.y); if (!((e0 > 0 && e1 > 0 && e2 > 0) || (e0 < 0 && e1 < 0 && e2 < 0))) continue; double s = e0 + e1 + e2; if ((e1 * a.x + e2 * b.x + e0 * c.x) / s > x.x) askWinding[i] += s > 0 ? 1 : -1;
+    }
+  }
 }
 #define DEEP 0.036f
+#define FACING 1.7214f
+#define ALL(x) wasm_f32x4_splat(x)
+#define L(a, i) wasm_v128_load((a) + (i))
+#define DOT3(ax, ay, az, bx, by, bz) wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_mul(ax, bx), wasm_f32x4_mul(ay, by)), wasm_f32x4_mul(az, bz))
+/** Which of the next four hold, as bits, when only `left` are left. */
+#define FIRST(m, left) (wasm_i32x4_bitmask(m) & ((left) < 4 ? (1 << (left)) - 1 : 15))
+/** Runs for every i in [from, to) for which `test`, which looks at four from i4 on, holds; LANE(i4) is i. */
+#define FOR4(i4, from, to, test) for (int i4 = (from), i4##end = (to); i4 < i4##end; i4 += 4) for (int i4##bits = FIRST(test, i4##end - i4); i4##bits; i4##bits &= i4##bits - 1)
+#define LANE(i4) (i4 + __builtin_ctz(i4##bits))
+static void circle(float x, float *c, float *s) { float y = x * x; *c = 1 - y * (0.5f - y * (1 / 24.0f - y * (1 / 720.0f - y * (1 / 40320.0f - y / 3628800)))); *s = x * (1 - y * (1 / 6.0f - y * (1 / 120.0f - y * (1 / 5040.0f - y / 362880)))); }
+static void ball(Balls *b, int i, V c, V m, float points, float tris, float pointCone, float triCone) {
+  b->x[i] = c.x; b->y[i] = c.y; b->z[i] = c.z; b->mx[i] = m.x; b->my[i] = m.y; b->mz[i] = m.z; b->points[i] = points + 1e-5f; b->tris[i] = tris + 1e-5f; b->pointCone[i] = pointCone + 0.01f; b->triCone[i] = triCone + 0.01f;
+  circle(FACING - b->pointCone[i], b->cosPoint + i, b->sinPoint + i); circle(low(b->triCone[i], 3.1416f), b->cosTri + i, b->sinTri + i);
+}
+/** Can triangles of ball p be near points of the balls q4 to q4 + 3 and face them? */
+static inline v128_t meet(const Balls *b, int p, int q4, float most) {
+  v128_t dx = wasm_f32x4_sub(L(b->x, q4), ALL(b->x[p])), dy = wasm_f32x4_sub(L(b->y, q4), ALL(b->y[p])), dz = wasm_f32x4_sub(L(b->z, q4), ALL(b->z[p])), r = wasm_f32x4_add(L(b->points, q4), ALL(b->tris[p] + most)), near = wasm_f32x4_le(DOT3(dx, dy, dz, dx, dy, dz), wasm_f32x4_mul(r, r)); if (!wasm_v128_any_true(near)) return near;
+  v128_t left = wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_mul(L(b->cosPoint, q4), ALL(b->cosTri[p])), wasm_f32x4_mul(L(b->sinPoint, q4), ALL(b->sinTri[p]))), ALL(0.01f)) /* cosine of what is left of FACING after both cones */, turn = DOT3(L(b->mx, q4), L(b->my, q4), L(b->mz, q4), ALL(b->mx[p]), ALL(b->my[p]), ALL(b->mz[p]));
+  return wasm_v128_and(near, wasm_v128_or(wasm_f32x4_le(turn, left), wasm_f32x4_ge(wasm_f32x4_add(L(b->pointCone, q4), ALL(b->triCone[p])), ALL(FACING))));
+}
+/** Can the triangles t4 to t4 + 3 be near points in a ball about (bx, by, bz) and face them? */
+static inline v128_t reaches(int t4, v128_t bx, v128_t by, v128_t bz, v128_t ox, v128_t oy, v128_t oz, v128_t away, v128_t top, v128_t bottom, v128_t round) {
+  v128_t ux = L(mx, t4), uy = L(my, t4), uz = L(mz, t4), ex = wasm_f32x4_sub(bx, L(ax, t4)), ey = wasm_f32x4_sub(by, L(ay, t4)), ez = wasm_f32x4_sub(bz, L(az, t4)), off = DOT3(ex, ey, ez, ux, uy, uz), rr = wasm_f32x4_add(L(wide, t4), round);
+  return wasm_v128_and(wasm_v128_and(wasm_f32x4_le(DOT3(ox, oy, oz, ux, uy, uz), away), wasm_f32x4_le(DOT3(ex, ey, ez, ex, ey, ez), wasm_f32x4_mul(rr, rr))), wasm_v128_and(wasm_f32x4_le(off, top), wasm_f32x4_ge(off, bottom)));
+}
 /** Finds skin inside other skin; puts how far each point has to go into D. Returns the number of points more than 0.5 mm in; *deepest in metres. */
 static int contacts(const V *X, float reach, float *deepest) {
-  FOR(p, patches) { mid[p] = mean[p] = v3(0, 0, 0); size[p] = 0; cone[p] = 1; mark[p] = 0; w2[p] = 0; } FOR(u, n) { int p = patchOf[u], v = used[u]; mid[p] = add(mid[p], X[v]); mean[p] = add(mean[p], N[v]); w2[p]++; } FOR(p, patches) { mid[p] = mul(mid[p], 1 / w2[p]); mean[p] = mul(mean[p], 1 / (len(mean[p]) + 1e-9f)); }
-  FOR(u, n) { int p = patchOf[u], v = used[u]; V d = sub(X[v], mid[p]); size[p] = high(size[p], dot(d, d)); cone[p] = low(cone[p], dot(N[v], mean[p])); } FOR(p, patches) { size[p] = root(size[p]) + 0.006f; cone[p] = angle(cone[p]) + 0.15f; }
-  int any = 0; FOR(p, patches) for (int q = p; q < patches; q++) { V d = sub(mid[p], mid[q]); float r = size[p] + size[q] + reach; if (dot(d, d) > r * r || (p == q ? 2 * cone[p] : angle(dot(mean[p], mean[q])) + cone[p] + cone[q]) < 1.72f) continue; mark[p] = mark[q] = 1; any = 1; }
-  zero(D, nv * 12); zero(w1, nv * 4); zero(pushes, nv * 4); zero(touch, nv); *deepest = 0; if (!any) return 0; float k = 1 / (reach + 0.004f); zero(start, (BUCKETS + 1) * 4);
-  FOR(pass, 2) { FOR(i, nF) { const int *f = face + i * 3; int s0 = slot[f[0]], s1 = slot[f[1]], s2 = slot[f[2]]; if (s0 < 0 || s1 < 0 || s2 < 0 || !(mark[patchOf[s0]] | mark[patchOf[s1]] | mark[patchOf[s2]])) continue; V a = X[f[0]], b = X[f[1]], c = X[f[2]]; int x0 = down((low(a.x, low(b.x, c.x)) - reach) * k), x1 = down((high(a.x, high(b.x, c.x)) + reach) * k), y0 = down((low(a.y, low(b.y, c.y)) - reach) * k), y1 = down((high(a.y, high(b.y, c.y)) + reach) * k), z0 = down((low(a.z, low(b.z, c.z)) - reach) * k), z1 = down((high(a.z, high(b.z, c.z)) + reach) * k);
-      if (!pass) fn[i] = mul(fn[i], 1 / (len(fn[i]) + 1e-20f)); for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) { uint32_t h = bucket(x, y, z); if (!pass) start[h]++; else item[--start[h]] = i; } }
-    if (!pass) { int s = 0; FOR(h, BUCKETS + 1) { s += start[h]; start[h] = s; } if (s > ITEMS) return -1; } }
-  int bad = 0, side = 0;
+  zero(D, nv * 12); zero(w1, nv * 4); zero(pushes, nv * 4); zero(touch, nv); *deepest = 0; const float most = reach + 0.008f;
+  FOR(i, n) { int u = pointAt[i], v = used[u]; V x = X[v], m = N[v]; px[i] = x.x; py[i] = x.y; pz[i] = x.z; nx[i] = m.x; ny[i] = m.y; nz[i] = m.z; nearest[i] = most; nearTri[u] = -1; }
+  FOR(p, patches) {
+    int i0 = pointsFrom[p], i1 = pointsFrom[p + 1], t0 = trisFrom[p], t1 = trisFrom[p + 1]; V c = {0, 0, 0}, m = {0, 0, 0}; for (int i = i0; i < i1; i++) { c = add(c, v3(px[i], py[i], pz[i])); m = add(m, v3(nx[i], ny[i], nz[i])); } c = mul(c, 1.0f / (i1 - i0)); m = mul(m, 1 / (len(m) + 1e-9f));
+    float far = 0, least = 1; for (int i = i0; i < i1; i++) { V d = sub(v3(px[i], py[i], pz[i]), c); far = high(far, dot(d, d)); least = low(least, m.x * nx[i] + m.y * ny[i] + m.z * nz[i]); } float cone = angle(least), wideFar = 0, wideLeast = 1;
+    for (int i = t0; i < t1; i++) { int t = triAt[i]; const int *f = face + t * 3; V a = X[f[0]], ab = sub(X[f[1]], a), ac = sub(X[f[2]], a), w = fn[t] = mul(fn[t], 1 / (len(fn[t]) + 1e-20f)); float e = root(high(dot(ab, ab), dot(ac, ac))); ax[i] = a.x; ay[i] = a.y; az[i] = a.z; mx[i] = w.x; my[i] = w.y; mz[i] = w.z; wide[i] = e; wideFar = high(wideFar, len(sub(a, c)) + e); wideLeast = low(wideLeast, dot(w, m)); }
+    ball(&P, p, c, m, root(far), wideFar, cone, angle(wideLeast));
+  }
+  FOR(g, areas) {
+    int p0 = patchFrom[g], p1 = patchFrom[g + 1]; V c = {0, 0, 0}, m = {0, 0, 0}; for (int p = p0; p < p1; p++) { c = add(c, v3(P.x[p], P.y[p], P.z[p])); m = add(m, v3(P.mx[p], P.my[p], P.mz[p])); } c = mul(c, 1.0f / (p1 - p0)); m = mul(m, 1 / (len(m) + 1e-9f));
+    float far = 0, wideFar = 0, cone = 0, triCone = 0; for (int p = p0; p < p1; p++) { float d = len(sub(v3(P.x[p], P.y[p], P.z[p]), c)), e = angle(m.x * P.mx[p] + m.y * P.my[p] + m.z * P.mz[p]); far = high(far, d + P.points[p]); wideFar = high(wideFar, d + P.tris[p]); cone = high(cone, e + P.pointCone[p]); triCone = high(triCone, e + P.triCone[p]); } ball(&A, g, c, m, far, wideFar, cone, triCone);
+  }
+  // Triangles against points: first areas as balls with a cone of normals, then patches, then triangle by triangle, then point by point.
+  const v128_t facing = wasm_f32x4_splat(-0.15f), above = wasm_f32x4_splat(0.005f + 1e-6f), eps = wasm_f32x4_splat(1e-6f);
+  FOR(g, areas) FOR4(g4, 0, areas, meet(&A, g, g4, most)) {
+    int h = LANE(g4); for (int p = patchFrom[g]; p < patchFrom[g + 1]; p++) { int t0 = trisFrom[p], t1 = trisFrom[p + 1]; if (t0 == t1) continue; FOR4(q4, patchFrom[h], patchFrom[h + 1], meet(&P, p, q4, most)) {
+      int q = LANE(q4), i0 = pointsFrom[q], i1 = pointsFrom[q + 1]; float size = P.points[q]; const v128_t bx = ALL(P.x[q]), by = ALL(P.y[q]), bz = ALL(P.z[q]), ox = ALL(P.mx[q]), oy = ALL(P.my[q]), oz = ALL(P.mz[q]), away = ALL(P.pointCone[q] >= FACING ? 2 : P.cosPoint[q] + 1e-3f), top = ALL(size + 0.005f), bottom = ALL(-size - most), round = ALL(size + most);
+      FOR4(t4, t0, t1, reaches(t4, bx, by, bz, ox, oy, oz, away, top, bottom, round)) {
+        int t = triAt[LANE(t4)]; const int *f = face + t * 3; V a = X[f[0]], b = X[f[1]], c = X[f[2]], m = fn[t]; const v128_t wx = ALL(m.x), wy = ALL(m.y), wz = ALL(m.z), at = ALL(dot(a, m));
+        for (int i = i0; i < i1; i += 4) {
+          v128_t h = wasm_f32x4_sub(DOT3(wx, wy, wz, L(px, i), L(py, i), L(pz, i)), at);
+          for (int hits = FIRST(wasm_v128_and(wasm_v128_and(wasm_f32x4_le(DOT3(wx, wy, wz, L(nx, i), L(ny, i), L(nz, i)), facing), wasm_f32x4_le(h, above)), wasm_f32x4_le(wasm_f32x4_abs(h), wasm_f32x4_add(L(nearest, i), eps))), i1 - i); hits; hits &= hits - 1) {
+            int j = i + __builtin_ctz(hits), u = pointAt[j], v = used[u]; if (f[0] == v || f[1] == v || f[2] == v) continue; V x = X[v]; float s = dot(sub(x, a), m); if (s > 0.005f || s < -DEEP) continue; float w[3]; V d = sub(x, nearestOn(x, a, b, c, w)); float l = len(d); if (l > nearest[j] || (l == nearest[j] && t < nearTri[u])) continue; s = dot(d, m); if (s > 0.0015f) continue;
+            nearest[j] = l; nearTri[u] = t; float *k = nearAt + u * 4; copy(k, w, 12); k[3] = s < 0 ? -l : l; nearWay[u] = l > 2e-4f ? mul(d, 1 / k[3]) : m;
+          }
+        }
+      }
+    } }
+  }
+  int bad = 0, ask = 0; FOR(u, n) if (nearTri[u] >= 0) { asks[u] = -1; if (nearAt[u * 4 + 3] < -5e-5f) { asks[u] = ask; askAt[ask++] = madd(X[used[u]], N[used[u]], 1e-4f); } } if (ask) windings(X, ask);
   FOR(u, n) {
-    if (!mark[patchOf[u]]) continue; int v = used[u], tri = -1; V x = X[v], way = {0, 0, 0}; float best = 1, w[3], gap = 9; uint32_t h = bucket(down(x.x * k), down(x.y * k), down(x.z * k));
-    for (int i = start[h]; i < start[h + 1]; i++) { int t = item[i]; const int *f = face + t * 3; V m = fn[t]; if (dot(m, N[v]) > -0.15f || f[0] == v || f[1] == v || f[2] == v) continue; float s = dot(sub(x, X[f[0]]), m); if (s > 0.005f || s < -DEEP) continue; float c[3]; V d = sub(x, nearestOn(x, X[f[0]], X[f[1]], X[f[2]], c)); float l = len(d); if (l >= best || l > DEEP) continue; s = dot(d, m); if (s > 0.0015f) continue; best = l; tri = t; copy(w, c, 12); gap = s < 0 ? -l : l; way = l > 2e-4f ? mul(d, 1 / gap) : m; }
-    if (tri < 0) continue; const int *f = face + tri * 3; if (gap < -5e-5f) { if (!side) { sideGrid(X); side = 1; } if (!inside(X, madd(x, N[v], 1e-4f))) continue; } touch[v] = 1; FOR(c, 3) touch[f[c]] = 1; if (gap >= -2e-4f) continue; if (gap < -5e-4f) bad++; if (-gap > *deepest) *deepest = -gap;
+    if (nearTri[u] < 0 || (asks[u] >= 0 && !askWinding[asks[u]])) continue; int v = used[u]; const int *f = face + nearTri[u] * 3; const float *w = nearAt + u * 4; float gap = w[3]; V way = nearWay[u]; touch[v] = 1; FOR(c, 3) touch[f[c]] = 1; if (gap >= -2e-4f) continue; if (gap < -5e-4f) bad++; if (-gap > *deepest) *deepest = -gap;
     float s = low(-gap, 0.012f) * 0.5f; D[v] = madd(D[v], way, s); pushes[v] += 1; w1[v] = 1; FOR(c, 3) { D[f[c]] = madd(D[f[c]], way, -s * w[c]); pushes[f[c]] += w[c]; if (w[c] > 0.1f) w1[f[c]] = 1; }
   }
   FOR(v, nv) if (pushes[v] > 1) D[v] = mul(D[v], 1 / pushes[v]); // pushed by many: their mean, not their sum
   return bad;
 }
 /** Skin crumpled at the bottom of a fold: a face that looks the other way from its own corner. Marked for evening out. */
-static int crumpled(void) { int c = 0; FOR(f, nF) { FOR(k, 3) { int v = face[f * 3 + k], u = slot[v]; if (u < 0 || !freeAt[u]) continue; V m = fn[f]; float d = dot(m, N[v]); if (d < 0.08f * len(m)) { if (w1[v] != 1) c++; w1[v] = 1; } } } return c; }
+static int crumpled(void) { int c = 0; FOR(i, movingFaces) { int f = movingFace[i]; FOR(k, 3) { int v = face[f * 3 + k], u = slot[v]; if (u < 0 || !freeAt[u]) continue; V m = fn[f]; float d = dot(m, N[v]); if (d < 0.08f * len(m)) { if (w1[v] != 1) c++; w1[v] = 1; } } } return c; }
 /** How far the skin round a point lies out from it along `along`: above 0 it sits in a hollow. */
 static inline float bowOf(const V *X, int v, V along) { int a = ringFrom[v], b = ringFrom[v + 1]; V m = {0, 0, 0}; for (int i = a; i < b; i++) m = add(m, sub(X[ringTo[i]], X[v])); return dot(m, along); }
-static void smoothWays(void) { copy(way, N, nv * 12); FOR(t, 3) { copy(E_, way, nv * 12); FOR(u, n) { int v = used[u]; V m = E_[v]; for (int i = ringFrom[v]; i < ringFrom[v + 1]; i++) m = add(m, E_[ringTo[i]]); way[v] = mul(m, 1 / (len(m) + 1e-9f)); } } }
+static void smoothWays(void) { copy(way, N, nv * 12); FOR(t, 3) { copy(E_, way, nv * 12); FOR(u, n) { int v = used[u]; V m = mul(E_[v], 0.5f); for (int i = ringFrom[v]; i < ringFrom[v + 1]; i++) m = add(m, E_[ringTo[i]]); way[v] = mul(m, 1 / (len(m) + 1e-9f)); } } }
 /** Call after `measure` of the body at rest. */
 OUT("atRest") void atRest(void) { copy(area0, area, nv * 4); smoothWays(); FOR(u, n) bow[u] = bowOf(S, used[u], way[used[u]]); }
 /** Skin drawn over the outside of a bend is taut: it cannot sink in between the bones, so its hollows are drawn flat. */
@@ -118,13 +188,14 @@ static void taut(V *X, int times) {
 }
 static float report[4];
 /** centre, goal: as in measure. act: for elbows and knees the share they take of what the trunk is out by, for the five places of the trunk how far they are bent,
- *  and last how much of it the trunk sees to itself. Returns contacts left, deepest (m), rounds. */
-OUT("settle") float *settle(V *X, const V *centre, const float *goal, const float *act, int rounds) {
-  float V_[5], give[9], room[9]; int bad = 0, r = 0, flat = 0; report[1] = 0; zero(touch, nv); measure(X, centre, V_); taut(X, 80);
+ *  and last how much of it the trunk sees to itself. on: X goes on from the picture before, see `resume`. Returns contacts left, deepest (m), rounds. */
+OUT("settle") float *settle(V *X, const V *centre, const float *goal, const float *act, int rounds, int live, const float *blend, float fade, float held) {
+  float V_[5], give[9], room[9]; int bad = 0, r = 0, flat = 0, on = live == 2; if (!on) report[1] = 0; zero(touch, nv); measureStill(X, centre); remeasure(X, centre, V_); taut(X, 80);
+  if (live) { resume(X, blend, !on, fade, held); if (on) { remeasure(X, centre, V_); taut(X, 6); } }
   for (; r < rounds; r++) {
     // the volume that comes back must not bring the hollows along; it does so early, and later on this would only disturb the contacts
-    measure(X, centre, V_); if (r && r < 8) { taut(X, 6); measure(X, centre, V_); }
-    float deepest; bad = contacts(X, r < 2 || report[1] > 0.007f ? 0.028f : 0.012f, &deepest); report[1] = deepest; flat = crumpled(); float off = 0; FOR(k, 5) { float e = goal[k] - V_[k] + (k < 4 ? act[k] * (goal[4] - V_[4]) : 0); if (k == 4) e *= act[9]; off = high(off, e < 0 ? -e : e); } if (bad <= 0 && !flat && off < 1e-5f && r) break;
+    remeasure(X, centre, V_); if (r && r < 8) { taut(X, 6); remeasure(X, centre, V_); }
+    float deepest; bad = contacts(X, (r < 2 && !on) || report[1] > 0.007f ? 0.028f : 0.012f, &deepest); report[1] = deepest; flat = crumpled(); float off = 0; FOR(k, 5) { float e = goal[k] - V_[k] + (k < 4 ? act[k] * (goal[4] - V_[4]) : 0); if (k == 4) e *= act[9]; off = high(off, e < 0 ? -e : e); } if (bad <= 0 && !flat && off < 1e-5f && r) break;
     // flesh that is pressed goes elsewhere in the same joint
     zero(room, 36); FOR(k, 9) { const float *w = window_ + k * n; FOR(u, n) if (!touch[used[u]]) room[k] += w[u] * area[used[u]]; } float whole = 0; for (int k = 4; k < 9; k++) whole += act[k] * room[k]; FOR(k, 9) give[k] = hold(k < 4 ? (goal[k] - V_[k] + act[k] * (goal[4] - V_[4])) / (room[k] + 1e-6f) : whole > 1e-5f ? act[9] * act[k] * (goal[4] - V_[4]) / whole : 0, -0.006f, 0.006f);
     // the skin beside a dent gives way with it

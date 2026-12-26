@@ -224,18 +224,49 @@ function skullMap(host, ears) {
     pts.push([d[0] / r, d[1] / r, d[2] / r, r, ears ? Math.exp((r - 0.09 * k) / (0.007 * k)) : 1]);
   }
   const F = Float64Array.from(pts.flat());
+  const G = 8, G2 = G * G;
+  const bins = new Array(G * G2);
+  const binIdx = (v) => Math.max(0, Math.min(G - 1, ((v + 1) * (G * 0.5)) | 0));
+  for (let o = 0; o < F.length; o += 5) {
+    const idx = binIdx(F[o]) * G2 + binIdx(F[o + 1]) * G + binIdx(F[o + 2]);
+    if (bins[idx]) bins[idx].push(o); else bins[idx] = [o];
+  }
   const W = 72, V = 40, R = new Float32Array((W + 1) * (V + 1));
-  for (let j = 0; j <= V; j++) for (let i = 0; i <= W; i++) {
-    const th = (i / W) * 2 * Math.PI, ph = (j / V) * Math.PI, y = Math.cos(ph), q = Math.sin(ph), x = q * Math.sin(th), z = q * Math.cos(th);
-    // Points more than 17 degrees away weigh next to nothing, unless there are no others (the neck).
-    let s = 0, w = 1e-12;
-    for (let near = 0.956; w <= 1e-6 && near > -2; near -= 1.5) for (let o = 0; o < F.length; o += 5) {
-      const d = x * F[o] + y * F[o + 1] + z * F[o + 2];
-      if (d < near) continue;
-      const g = Math.exp((d - 1) / 0.0035) * F[o + 4];
-      s += g * F[o + 3]; w += g;
+  const rad0 = 0.298; // sqrt(2 * (1 - 0.956)) = 0.29665
+  for (let j = 0; j <= V; j++) {
+    const ph = (j / V) * Math.PI, y = Math.cos(ph), q = Math.sin(ph);
+    const y0 = binIdx(y - rad0), y1 = binIdx(y + rad0);
+    for (let i = 0; i <= W; i++) {
+      const th = (i / W) * 2 * Math.PI, x = q * Math.sin(th), z = q * Math.cos(th);
+      // Points more than 17 degrees away weigh next to nothing, unless there are no others (the neck).
+      let s = 0, w = 1e-12;
+      const x0 = binIdx(x - rad0), x1 = binIdx(x + rad0);
+      const z0 = binIdx(z - rad0), z1 = binIdx(z + rad0);
+      for (let bx = x0; bx <= x1; bx++) {
+        const rx = bx * G2;
+        for (let by = y0; by <= y1; by++) {
+          const ry = rx + by * G;
+          for (let bz = z0; bz <= z1; bz++) {
+            const list = bins[ry + bz];
+            if (!list) continue;
+            for (let m = 0; m < list.length; m++) {
+              const o = list[m];
+              const d = x * F[o] + y * F[o + 1] + z * F[o + 2];
+              if (d < 0.956) continue;
+              const g = Math.exp((d - 1) / 0.0035) * F[o + 4];
+              s += g * F[o + 3]; w += g;
+            }
+          }
+        }
+      }
+      for (let near = 0.956 - 1.5; w <= 1e-6 && near > -2; near -= 1.5) for (let o = 0; o < F.length; o += 5) {
+        const d = x * F[o] + y * F[o + 1] + z * F[o + 2];
+        if (d < near) continue;
+        const g = Math.exp((d - 1) / 0.0035) * F[o + 4];
+        s += g * F[o + 3]; w += g;
+      }
+      R[j * (W + 1) + i] = s / w;
     }
-    R[j * (W + 1) + i] = s / w;
   }
   const radius = (u) => {
     let a = Math.atan2(u[0], u[2]); if (a < 0) a += 2 * Math.PI;

@@ -106,10 +106,14 @@ function bakeBoneWeightedGrid(globalHash, boneSampleWeights, lo, hi, voxel) {
           for (let dyI = -1; dyI <= 1; dyI++) {
             for (let dxI = -1; dxI <= 1; dxI++) {
               const hk = hKey(cx + dxI, cy + dyI, cz + dzI);
-              for (let slot = starts[hk], end = starts[hk + 1]; slot < end; slot++) {
+              const s0 = starts[hk], end = starts[hk + 1];
+              if (s0 === end) continue;
+              for (let slot = s0; slot < end; slot++) {
                 const a = slot * 7;
-                const ex = x - sorted[a], ey = y - sorted[a + 1], ez = z - sorted[a + 2];
-                const d2 = ex * ex + ey * ey + ez * ez;
+                const ex = x - sorted[a], ex2 = ex * ex;
+                if (ex2 >= best + 4e-4) continue;
+                const ey = y - sorted[a + 1], ez = z - sorted[a + 2];
+                const d2 = ex2 + ey * ey + ez * ez;
                 if (d2 < best) best = d2;
                 if (d2 < best + 4e-4 && nFound < 256) {
                   foundSlot[nFound] = slot;
@@ -278,15 +282,34 @@ export class BodySdfCollider {
     {
       const headV = use.filter((v) => rest[v * 3 + 1] > neckJointY - 0.03);
       const hidden = new Set();
-      for (const v of headV) {
-        const vx = rest[v * 3], vy = rest[v * 3 + 1], vz = rest[v * 3 + 2];
-        const nx = normal[v * 3], ny = normal[v * 3 + 1], nz = normal[v * 3 + 2];
-        for (const w of headV) {
-          const dx = rest[w * 3] - vx, dy = rest[w * 3 + 1] - vy, dz = rest[w * 3 + 2] - vz;
-          const l = Math.hypot(dx, dy, dz);
-          if (l > 0.004 && l < 0.035 && dx * nx + dy * ny + dz * nz > 0.93 * l) {
-            hidden.add(v);
-            break;
+      const invHc = 1 / 0.035, hGrid = new Map();
+      for (let i = 0; i < headV.length; i++) {
+        const w = headV[i], w3 = w * 3;
+        const hk = (Math.floor(rest[w3] * invHc) + 512) * 1048576 + (Math.floor(rest[w3 + 1] * invHc) + 512) * 1024 + (Math.floor(rest[w3 + 2] * invHc) + 512);
+        const list = hGrid.get(hk);
+        if (list) list.push(w); else hGrid.set(hk, [w]);
+      }
+      for (let i = 0; i < headV.length; i++) {
+        const v = headV[i], v3 = v * 3, vx = rest[v3], vy = rest[v3 + 1], vz = rest[v3 + 2];
+        const nx = normal[v3], ny = normal[v3 + 1], nz = normal[v3 + 2];
+        const cx = Math.floor(vx * invHc) + 512, cy = Math.floor(vy * invHc) + 512, cz = Math.floor(vz * invHc) + 512;
+        let isHid = false;
+        for (let dx = -1; dx <= 1 && !isHid; dx++) {
+          const kx = (cx + dx) * 1048576;
+          for (let dy = -1; dy <= 1 && !isHid; dy++) {
+            const kxy = kx + (cy + dy) * 1024;
+            for (let dz = -1; dz <= 1; dz++) {
+              const list = hGrid.get(kxy + cz + dz);
+              if (!list) continue;
+              for (let m = 0; m < list.length; m++) {
+                const w3 = list[m] * 3, ex = rest[w3] - vx, ey = rest[w3 + 1] - vy, ez = rest[w3 + 2] - vz;
+                const l2 = ex * ex + ey * ey + ez * ez;
+                if (l2 <= 1.6e-5 || l2 >= 0.001225) continue;
+                const dp = ex * nx + ey * ny + ez * nz;
+                if (dp > 0 && dp * dp > 0.8649 * l2) { hidden.add(v); isHid = true; break; }
+              }
+              if (isHid) break;
+            }
           }
         }
       }

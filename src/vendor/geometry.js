@@ -80,23 +80,39 @@ export function weld(positions, indices, quant = 1e5) {
   return { positions: new Float32Array(out), indices: idx.slice(0, m), map };
 }
 
-// Compressed vertex adjacency.
+// Compressed vertex adjacency (zero Set allocations, identical insertion order).
 export function adjacency(nV, indices) {
-  const sets = Array.from({ length: nV }, () => new Set());
+  const rawOff = new Int32Array(nV + 1);
+  for (let t = 0; t < indices.length; t += 3) {
+    rawOff[indices[t] + 1] += 2;
+    rawOff[indices[t + 1] + 1] += 2;
+    rawOff[indices[t + 2] + 1] += 2;
+  }
+  for (let i = 0; i < nV; i++) rawOff[i + 1] += rawOff[i];
+  const fill = rawOff.slice();
+  const rawList = new Int32Array(rawOff[nV]);
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t], b = indices[t + 1], c = indices[t + 2];
-    sets[a].add(b); sets[a].add(c);
-    sets[b].add(a); sets[b].add(c);
-    sets[c].add(a); sets[c].add(b);
+    let ka = fill[a]; rawList[ka] = b; rawList[ka + 1] = c; fill[a] = ka + 2;
+    let kb = fill[b]; rawList[kb] = a; rawList[kb + 1] = c; fill[b] = kb + 2;
+    let kc = fill[c]; rawList[kc] = a; rawList[kc + 1] = b; fill[c] = kc + 2;
   }
+  const stamp = new Int32Array(nV);
   const offsets = new Int32Array(nV + 1);
-  for (let i = 0; i < nV; i++) offsets[i + 1] = offsets[i] + sets[i].size;
-  const list = new Int32Array(offsets[nV]);
+  let write = 0;
   for (let i = 0; i < nV; i++) {
-    let k = offsets[i];
-    for (const j of sets[i]) list[k++] = j;
+    offsets[i] = write;
+    const mark = i + 1, end = rawOff[i + 1];
+    for (let k = rawOff[i]; k < end; k++) {
+      const j = rawList[k];
+      if (stamp[j] !== mark) {
+        stamp[j] = mark;
+        rawList[write++] = j;
+      }
+    }
   }
-  return { offsets, list };
+  offsets[nV] = write;
+  return { offsets, list: rawList.subarray(0, write) };
 }
 
 export function computeNormals(positions, indices, out = null) {
@@ -104,14 +120,18 @@ export function computeNormals(positions, indices, out = null) {
   n.fill(0);
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t] * 3, b = indices[t + 1] * 3, c = indices[t + 2] * 3;
-    const e1x = positions[b] - positions[a], e1y = positions[b + 1] - positions[a + 1], e1z = positions[b + 2] - positions[a + 2];
-    const e2x = positions[c] - positions[a], e2y = positions[c + 1] - positions[a + 1], e2z = positions[c + 2] - positions[a + 2];
+    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
+    const e1x = positions[b] - ax, e1y = positions[b + 1] - ay, e1z = positions[b + 2] - az;
+    const e2x = positions[c] - ax, e2y = positions[c + 1] - ay, e2z = positions[c + 2] - az;
     const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    for (const v of [a, b, c]) { n[v] += nx; n[v + 1] += ny; n[v + 2] += nz; }
+    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
+    n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
+    n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
   }
   for (let i = 0; i < n.length; i += 3) {
-    const l = Math.hypot(n[i], n[i + 1], n[i + 2]) || 1;
-    n[i] /= l; n[i + 1] /= l; n[i + 2] /= l;
+    const x = n[i], y = n[i + 1], z = n[i + 2];
+    const l = Math.sqrt(x * x + y * y + z * z) || 1;
+    n[i] = x / l; n[i + 1] = y / l; n[i + 2] = z / l;
   }
   return n;
 }

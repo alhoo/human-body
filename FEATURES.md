@@ -3,7 +3,7 @@
 Complete feature list derived from all **JS/MJS files** in `src/`, `src/vendor/`, `demo/`, `demo/bend/`, `demo/dance/`, and `tools/`, scored against:
 
 - **Website (`Web`):** [site/index.html](site/index.html), which is built around the film. The scores refer to its earlier version with 9 studio stills; these are still in `site/media/` (`still-shape.jpg`, `still-gait.jpg`, `still-ragdoll.jpg`, `still-anatomy.jpg`, `still-face.jpg`, `still-dermatology.jpg`, `still-wardrobe.jpg`, `still-adornments.jpg`, `still-softtissue.jpg`).
-- **Video (`Video`):** `site/media/showcase-av1.mp4`, `showcase-hevc.mp4` (73.0 s, 1920×1080, 30 fps) and `showcase.mp4` (H.264, 1280×720); captions in `site/media/showcase.en.vtt`. Seven acts cut to the sung words of `site/media/soundtrack.mp3`, directed by [demo/showcase.js](demo/showcase.js) with one file per act in [demo/film/acts](demo/film/acts). Recorded by [tools/record-showcase.mjs](tools/record-showcase.mjs), with sound effects by [tools/film-sound.mjs](tools/film-sound.mjs) and captions by [tools/film-captions.mjs](tools/film-captions.mjs).
+- **Video (`Video`):** `site/media/showcase-av1.mp4`, `showcase-hevc.mp4` (73.0 s, 1920×1080, 60 fps) and `showcase.mp4` (H.264, 1280×720); captions in `site/media/showcase.en.vtt`. Seven acts cut to the sung words of `site/media/soundtrack.mp3`, directed by [demo/showcase.js](demo/showcase.js) with one file per act in [demo/film/acts](demo/film/acts). Recorded by [tools/record-showcase.mjs](tools/record-showcase.mjs), with sound effects by [tools/film-sound.mjs](tools/film-sound.mjs) and captions by [tools/film-captions.mjs](tools/film-captions.mjs).
 
 ## Scoring Rubric (0–5)
 
@@ -66,6 +66,7 @@ Complete feature list derived from all **JS/MJS files** in `src/`, `src/vendor/`
 | Anatomy skeletal rigging (ulna/radius pronation, patella tracking, 2:1 scapulohumeral rhythm) | [src/anatomyRig.js](src/anatomyRig.js) | 4 | 5 | A skeleton with organs dances a shuffle at `1:05–1:06` and joins the last pose with raised arms (`1:07–1:11`). |
 | Multi-layer anatomy view & colour-coded tissues (toggleable `fat`, `muscles`, `bones`, `organs`, `filling`) | [src/anatomyView.js](src/anatomyView.js) | 4 | 5 | The dancing figure changes on each beat at `1:05–1:06`: bones, + organs, + muscles. |
 | Live cross-section plane slicing (`section`, sagittal & coronal posed cuts) | [src/section.js](src/section.js) | 5 | 5 | A coronal cut travels through a standing man (`0:56–0:57`) and one follows the dancer live (`0:54–0:56`); `still-anatomy.jpg`. |
+| Muscles at work: joint loads, about 50 muscle forces per side, glowing muscles, fading skin, force panel (walk, squat, lunge, dumbbell curl, push-up) | [src/jointLoads.js](src/jointLoads.js), [src/muscleForce.js](src/muscleForce.js), [src/squat.js](src/squat.js), [src/lunge.js](src/lunge.js), [src/curl.js](src/curl.js), [src/pushUp.js](src/pushUp.js), [src/poser.js](src/poser.js), [src/dumbbells.js](src/dumbbells.js), [src/skinVeil.js](src/skinVeil.js) | 0 | 0 | Newer than the film and the website; see `demo/anatomy.html?work=walk`, `squat`, `lunge`, `curl` or `pushup`. |
 | Surface non-fold / anti-overlap unfolder (`links`, `unfold`) | [src/unfold.js](src/unfold.js) | 0 | 0 | Internal geometry solver utility. |
 
 ## 4. Face, Eyes, Hands, Hair & Hair Motion (`src/`)
@@ -86,6 +87,7 @@ Complete feature list derived from all **JS/MJS files** in `src/`, `src/vendor/`
 
 | Feature | Primary JS File(s) | Web | Video | Evidence & Notes |
 | --- | --- | :---: | :---: | --- |
+| Tailored clothes: cut from patterns, sewn, draped by a cloth solver, with hems, seams, stitches, pockets and woven fabric (11 tops, 9 bottoms, knitted beanie; hood, collars, layers) | [src/tailor/](src/tailor/index.js) | 5 | 0 | [demo/wardrobe.html](demo/wardrobe.html). Everything worn in the film is sewn this way, except the dancer's bikini and satin dress in act 6. |
 | Procedural garments fitted to body (24 tops, 13 bottoms, 7 hats, 6 gloves, 16 fabrics, 7 patterns) | [src/vendor/wardrobe.js](src/vendor/wardrobe.js) | 5 | 5 | Act 4 (`0:38–0:44`): raincoat, hoodie, leather and pleats, plaid flannel, trench coat, floral dress; bobble hat, hard hat and fedora; work and boxing gloves. `still-wardrobe.jpg`, `still-shape.jpg`. |
 | Parametric 3D court/athletic sneakers & 5 other shoe types (`boots`, `wellies`, `dress`) | [src/vendor/sneakers.js](src/vendor/sneakers.js), [src/vendor/wardrobe.js](src/vendor/wardrobe.js) | 5 | 5 | Slow-motion close-up of the sneakers at `0:18–0:20`; dress shoes at `0:00–0:02`; wellies and boots in Act 4. |
 

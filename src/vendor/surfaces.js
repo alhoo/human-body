@@ -19,29 +19,36 @@ export function skinRelief(seed, age = 35, size = 512, pixels = skinPixels(seed,
 
 export function paintBody(geometry, params, wristIndices, pixels) {
   const { position, normal, skinIndex, skinWeight } = geometry.attributes;
-  const uv = new Float32Array(position.count * 2),
-    tint = new Float32Array(position.count * 3);
-  for (let i = 0; i < position.count; i++) {
-    const x = position.getX(i),
-      y = position.getY(i),
-      z = position.getZ(i);
+  const count = position.count;
+  const posArr = position.array, normArr = normal.array, siArr = skinIndex.array, swArr = skinWeight.array;
+  const isWrist = new Uint8Array(256);
+  for (let w = 0; w < wristIndices.length; w++) isWrist[wristIndices[w]] = 1;
+  const uv = new Float32Array(count * 2),
+    tint = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const i3 = 3 * i, i4 = 4 * i;
+    const x = posArr[i3],
+      y = posArr[i3 + 1],
+      z = posArr[i3 + 2];
     uv[2 * i] = 14 * (x + 0.42 * z);
     uv[2 * i + 1] = 14 * (y - 0.65 * z);
     let hand = 0;
     for (let k = 0; k < 4; k++)
-      if (wristIndices.includes(skinIndex.array[4 * i + k])) hand += skinWeight.array[4 * i + k];
+      if (isWrist[siArr[i4 + k]]) hand += swArr[i4 + k];
     // Warm distal skin, soften pigmentation on the palm-facing surface, and add subtle
     // knuckle/dorsal vascular contrast so close-up hands read organically.
-    const nx = normal.getX(i);
-    const palm = Math.max(0, -Math.sign(x || 1) * nx) * hand;
-    const dorsal = Math.max(0, Math.sign(x || 1) * nx) * hand;
+    const nx = normArr[i3];
+    const sx = Math.sign(x || 1);
+    const palm = Math.max(0, -sx * nx) * hand;
+    const dorsal = Math.max(0, sx * nx) * hand;
     const knuckle = dorsal * Math.max(0, 1 - Math.abs(Math.sin(z * 115 + y * 24)) * 2.5);
-    tint[3 * i] = 1 + 0.068 * hand + 0.095 * palm - 0.03 * knuckle;
-    tint[3 * i + 1] = 1 - 0.052 * hand + 0.155 * palm - 0.06 * knuckle;
-    tint[3 * i + 2] = 1 - 0.032 * hand + 0.135 * palm - 0.055 * knuckle;
+    tint[i3] = 1 + 0.068 * hand + 0.095 * palm - 0.03 * knuckle;
+    tint[i3 + 1] = 1 - 0.052 * hand + 0.155 * palm - 0.06 * knuckle;
+    tint[i3 + 2] = 1 - 0.032 * hand + 0.135 * palm - 0.055 * knuckle;
   }
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geometry.setAttribute('color', new THREE.BufferAttribute(tint, 3));
+  if (pixels === false) return null;
   return skinRelief(params.seed, params.age, 512, pixels);
 }
 

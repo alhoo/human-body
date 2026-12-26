@@ -5,7 +5,8 @@ Plain skinning blends the matrices of the bones. A folded elbow loses flesh and 
 ```js
 const learned = await loadCorrectives(read);              // read(file) -> ArrayBuffer of model/<file>
 const bend = bendCharacter(people, learned, character);   // skin and clothes of buildHuman
-bend.update({ rounds: 2 });                               // after posing; 16 for stills, 40 for the gate and for films
+bend.update({ live: true });                              // after posing, in every frame of a moving body: goes on from the frame before
+bend.update();                                            // a still: 16 rounds from scratch; { rounds: 40 } for the gate and for films
 ```
 
 ## How it works

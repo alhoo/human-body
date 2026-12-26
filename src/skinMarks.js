@@ -891,24 +891,31 @@ export function generateSkinMarks(source, person = {}, positions, options = {}) 
   const strength = clamp(opts.strength ?? 1.0, 0, 2.5);
   const moleDensity = Math.max(0, opts.moleDensity ?? 1.0);
 
-  // Build weighted triangle sampling CDF for this person's sex and hair coverage
-  const regWeights = REGIONAL_MOLE_DENSITY[sex];
-  const activeTris = [];
-  const activeCdf = [];
-  let totalWeight = 0;
-  for (let t = 0; t < atlas.nTris; t++) {
-    const rId = atlas.triRegion[t];
-    if (rId < 0) continue;
-    const rName = SKIN_MARK_REGIONS[rId];
-    if (rName === 'scalp' && !bald) continue;
-    const rw = regWeights[rName] ?? 1.0;
-    const sunBoost = 0.76 + 0.48 * atlas.triSun[t];
-    const w = atlas.triArea[t] * rw * sunBoost;
-    if (w <= 0) continue;
-    totalWeight += w;
-    activeTris.push(t);
-    activeCdf.push(totalWeight);
+  // Build (or reuse cached) weighted triangle sampling CDF for this person's sex and hair coverage
+  const cdfKey = `${sex}:${bald ? 1 : 0}`;
+  const moleCdfs = (atlas._moleCdfs ??= {});
+  let molePool = moleCdfs[cdfKey];
+  if (!molePool) {
+    const regWeights = REGIONAL_MOLE_DENSITY[sex];
+    const trisList = [], cdfList = [];
+    let wSum = 0;
+    for (let t = 0; t < atlas.nTris; t++) {
+      const rId = atlas.triRegion[t];
+      if (rId < 0) continue;
+      const rName = SKIN_MARK_REGIONS[rId];
+      if (rName === 'scalp' && !bald) continue;
+      const rw = regWeights[rName] ?? 1.0;
+      const sunBoost = 0.76 + 0.48 * atlas.triSun[t];
+      const w = atlas.triArea[t] * rw * sunBoost;
+      if (w <= 0) continue;
+      wSum += w;
+      trisList.push(t);
+      cdfList.push(wSum);
+    }
+    molePool = { activeTris: Int32Array.from(trisList), activeCdf: Float64Array.from(cdfList), totalWeight: wSum };
+    moleCdfs[cdfKey] = molePool;
   }
+  const { activeTris, activeCdf, totalWeight } = molePool;
 
   // Epidemiological adult nevus count: higher on fair/medium Fitzpatrick I-IV, lower on deep V-VI,
   // peaking in mid-adulthood with log-normal inter-individual genetic variance
@@ -1153,20 +1160,25 @@ export function generateSkinMarks(source, person = {}, positions, options = {}) 
   const birthmarks = [];
   const bmOpt = opts.birthmarks ?? 'auto';
 
-  // Build weighted triangle pool for automatic birthmark placement
-  const bmTris = [];
-  const bmCdf = [];
-  let bmWeightSum = 0;
-  for (const [rName, rw] of Object.entries(AUTO_BIRTHMARK_WEIGHTS)) {
-    const rc = atlas.regionCdfs[REGION_INDEX[rName]];
-    if (!rc) continue;
-    for (let i = 0; i < rc.list.length; i++) {
-      const t = rc.list[i];
-      bmWeightSum += atlas.triArea[t] * rw;
-      bmTris.push(t);
-      bmCdf.push(bmWeightSum);
+  // Build (or reuse cached) weighted triangle pool for automatic birthmark placement
+  let bmPool = atlas._bmPool;
+  if (!bmPool) {
+    const trisList = [], cdfList = [];
+    let wSum = 0;
+    for (const [rName, rw] of Object.entries(AUTO_BIRTHMARK_WEIGHTS)) {
+      const rc = atlas.regionCdfs[REGION_INDEX[rName]];
+      if (!rc) continue;
+      for (let i = 0; i < rc.list.length; i++) {
+        const t = rc.list[i];
+        wSum += atlas.triArea[t] * rw;
+        trisList.push(t);
+        cdfList.push(wSum);
+      }
     }
+    bmPool = { bmTris: Int32Array.from(trisList), bmCdf: Float64Array.from(cdfList), bmWeightSum: wSum };
+    atlas._bmPool = bmPool;
   }
+  const { bmTris, bmCdf, bmWeightSum } = bmPool;
 
   const sampleAutoBirthmarkKind = () => {
     const u = rand();

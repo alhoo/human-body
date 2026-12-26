@@ -151,7 +151,11 @@ function updateFacts() {
 const _q = new THREE.Quaternion();
 const _z = new THREE.Vector3(0, 0, 1);
 
+let stale = true; // nothing moves by itself here, so it is only drawn again when something has changed
+controls.addEventListener('change', () => { stale = true; });
+
 function applyPose() {
+  stale = true;
   if (!actor) return;
   const c = actor.character;
   const byName = c.human.byName;
@@ -263,6 +267,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  stale = true;
 }
 
 try {
@@ -338,6 +343,8 @@ try {
 
   renderer.setAnimationLoop(() => {
     controls.update();
+    if (!stale) return;
+    stale = false;
     renderer.render(scene, camera);
   });
   $('status').textContent = '';

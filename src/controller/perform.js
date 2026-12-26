@@ -423,7 +423,7 @@ export function createPerformer(body, { lowest, solved = new Map() } = {}) {
         // what carries holds hard; what is on its way may lag, so that it never pulls the body off its feet
         if (leg.shared[name]) {
           contacts[name] = { ...p, heel: at.heel, y: at.y + (raise?.(name) ?? 0) };
-          terms.push(...[...stances.pins(name, contacts[name]).map((t) => ({ ...t, w: WEIGHT.contact })), ...stances.resting(name, contacts[name])].map((t) => ({ ...t, planted: true })));
+          terms.push(...[...stances.pins(name, contacts[name]), ...stances.resting(name, contacts[name])].map((t) => ({ ...t, w: WEIGHT.contact, planted: true })));
         } else {
           const lift = (LIFT[name.split('_')[0]] ?? 0.05) * Math.sin(Math.PI * v), air = (4 * go * (1 - go)) ** 2, w = 0.25 * WEIGHT.pin + (WEIGHT.contact - 0.25 * WEIGHT.pin) * (2 * go - 1) ** 6;
           // it leaves and lands as it stands, on the same points held in the same directions; in the air all of it is led
@@ -432,7 +432,10 @@ export function createPerformer(body, { lowest, solved = new Map() } = {}) {
       } else {
         // a contact taken up or let go fades in or out; the way between the two positions carries the limb until it is nearly there
         const weight = WEIGHT.contact * (p ? Math.max(0, 1 - 5 * u) : Math.max(0, 4 * u - 3)) ** 2;
-        if (weight > 0.5) terms.push(...[...stances.pins(name, p ?? q), ...stances.resting(name, p ?? q)].map((t) => ({ ...t, w: weight, lands: true })));
+        if (weight > 0.5) {
+          const c = p ?? q, held = raise ? { ...c, y: (c.y ?? 0) + raise(name) } : c;
+          terms.push(...[...stances.pins(name, held), ...stances.resting(name, held)].map((t) => ({ ...t, w: weight, lands: true })));
+        }
       }
     }
     for (const [stance, share] of [[a, 1 - u], [b, u]]) {

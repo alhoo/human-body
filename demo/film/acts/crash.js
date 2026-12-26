@@ -8,8 +8,8 @@ import { pulse } from '../lyrics.js';
 import { name } from '../titles.js';
 import { COMPANY } from './casting.js';
 
-export const look = { paper: '#2f73b8', keyI: 4.4, skyI: 0.95, rimWarm: 1.3 };
-export const grade = { exposure: 1.02 };
+export const look = { paper: '#35618c', keyI: 4.8, skyI: 0.54, rimWarm: 1.05, from: [-0.82, 0.62, 0.52] };
+export const grade = { exposure: 1.0 };
 
 const TRIP = 22.3, HIT = 23.78, SPEED = 3.3;
 // how fast time runs on the stage, from each moment of the film on
@@ -52,7 +52,50 @@ export async function build({ THREE, people, cast, set, group }) {
   const hair = createHairMotion(people, p.c, { guides: 112, rate: 100, useSdf: false }); if (hair) group.add(hair.group);
 
   // what the floor did to her: every wound is where her skin was squeezed or dragged, see impactWounds.js
-  const WOUNDS = woundsFromImpacts(fall.impacts); let hurt = false; const damages = p.c.damages, wound = (on) => { if (on === hurt) return; hurt = on; damages.clear(); damages.day = 0; if (on) damages.add(WOUNDS); };
+  // plus subtle studio-paper dust & floor scuffs on her shorts and sneaker toes once she hits
+  const scuffU = { value: 0 };
+  for (const m of p.c.garments ?? []) {
+    if (!/^(bottom|undershirt|shoes)$/.test(m.name)) continue;
+    const isShoe = m.name === 'shoes', isTop = m.name === 'undershirt', sewn = Boolean(m.userData.tailored);
+    // sewn clothes have no place on the body in their shader yet, nor the noise the dust is made of
+    if (sewn) for (const [to, from, kept] of [['scRest', 'position', 'atRest'], ['scRestN', 'normal', 'atRestNormals']]) m.geometry.setAttribute(to, new THREE.BufferAttribute((m.userData[kept] ?? m.geometry.getAttribute(from).array).slice(), 3));
+    for (const mat of [].concat(m.material)) {
+      const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey?.() ?? '';
+      mat.onBeforeCompile = (shader, r) => {
+        prev?.call(mat, shader, r);
+        shader.uniforms.uFallScuff = scuffU;
+        if (sewn) {
+          shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 scRest, scRestN; varying vec3 vRest, vRestN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = scRest; vRestN = scRestN;');
+          shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
+            varying vec3 vRest, vRestN;
+            float cgHash( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+            float cgNoise( vec3 x ) { vec3 i = floor( x ), f = fract( x ); f = f * f * ( 3.0 - 2.0 * f ); return mix( mix( mix( cgHash( i ), cgHash( i + vec3( 1, 0, 0 ) ), f.x ), mix( cgHash( i + vec3( 0, 1, 0 ) ), cgHash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ), mix( mix( cgHash( i + vec3( 0, 0, 1 ) ), cgHash( i + vec3( 1, 0, 1 ) ), f.x ), mix( cgHash( i + vec3( 0, 1, 1 ) ), cgHash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }
+            float cgFbm( vec3 p ) { return 0.55 * cgNoise( p ) + 0.29 * cgNoise( p * 2.1 + 3.7 ) + 0.16 * cgNoise( p * 4.3 + 9.1 ); }`);
+        }
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform float uFallScuff;')
+          .replace('#include <alphamap_fragment>', `#include <alphamap_fragment>
+            if ( uFallScuff > 0.01 ) {
+              float scFront = smoothstep( -0.08, 0.45, vRestN.z );
+              float scPatch = smoothstep( 0.34, 0.72, cgFbm( vRest * ${isShoe ? '32.0' : '15.0'} + vec3( 3.1, 1.7, 5.3 ) ) );
+              float scStreak = smoothstep( 0.38, 0.78, cgNoise( vec3( vRest.x * 24.0, vRest.y * 8.5, vRest.z * 24.0 ) + 7.4 ) );
+              float scZone = ${isShoe
+                ? 'smoothstep( 0.035, 0.105, vRest.z ) * ( 1.0 - smoothstep( 0.045, 0.072, vRest.y ) )'
+                : isTop
+                  ? 'scFront * ( smoothstep( 1.16, 1.24, vRest.y ) * ( 1.0 - smoothstep( 1.32, 1.42, vRest.y ) ) + 0.55 * smoothstep( 0.08, 0.16, abs( vRest.x ) ) * smoothstep( 1.26, 1.40, vRest.y ) )'
+                  : 'scFront * smoothstep( 0.69, 0.80, vRest.y ) * ( 1.0 - smoothstep( 0.89, 0.96, vRest.y ) )'};
+              float scAmt = clamp( uFallScuff * scZone * ( 0.52 * scPatch + 0.48 * scStreak ), 0.0, 1.0 );
+              vec3 dustCol = ${isShoe ? 'vec3( 0.22, 0.23, 0.25 )' : isTop ? 'vec3( 0.48, 0.43, 0.40 )' : 'vec3( 0.34, 0.40, 0.47 )'};
+              diffuseColor.rgb = mix( diffuseColor.rgb, dustCol, scAmt * ${isShoe ? '0.42' : isTop ? '0.32' : '0.46'} );
+            }`)
+          .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+            if ( uFallScuff > 0.01 ) roughnessFactor = min( 0.98, roughnessFactor + 0.10 * uFallScuff );`);
+      };
+      mat.customProgramCacheKey = () => `${prevKey}-fallscuff-${isShoe ? 2 : isTop ? 1 : 0}${sewn ? 's' : ''}`;
+      mat.needsUpdate = true;
+    }
+  }
+  const WOUNDS = woundsFromImpacts(fall.impacts); let hurt = false; const damages = p.c.damages, wound = (on) => { scuffU.value = on ? 1 : 0; if (on === hurt) return; hurt = on; damages.clear(); damages.day = 0; if (on) damages.add(WOUNDS); };
   // the callouts: on her face where the cone leaves it bare, one for each kind and then the next worst, none too close to another
   const calls = []; { const face = WOUNDS.filter((w) => w.segment === 'Head' && w.position[2] > 0.1 && w.position[1] < 1.65), far = (w) => calls.every((c) => Math.hypot(...c.position.map((x, i) => x - w.position[i])) > 0.02); for (const type of ['flesh_wound', 'light_wound', 'bruise', 'scratch', 'rash']) { const w = face.find((x) => (x.split ? 'flesh_wound' : x.type) === type && far(x)); if (w) calls.push(w); } for (const w of face) if (far(w)) calls.push(w); calls.length = Math.min(calls.length, CALLS.length / 2); }
 

@@ -21,14 +21,52 @@ export function edgesOf(indices, count) {
 export function createEvenHems(indices, rest, much = null) {
   const count = rest.length / 3, next = new Map(edgesOf(indices, count)), loops = [], seen = new Set();
   for (const s of next.keys()) { const l = []; let v = s; while (v !== undefined && !seen.has(v)) { seen.add(v); l.push(v); v = next.get(v); } if (l.length > 12 && v === s && (!much || l.some((e) => much[e] > 0))) loops.push(Int32Array.from(l)); }
-  const edge = Int32Array.from(loops.flatMap((l) => [...l])), place = new Map([...edge].map((v, i) => [v, i])), move = new Float32Array(edge.length * 3);
-  // what lies beside the edge: up to three points of the edge it goes along with, and how far
+  const edge = Int32Array.from(loops.flatMap((l) => [...l])), isEdge = new Uint8Array(count), move = new Float32Array(edge.length * 3);
+  for (let i = 0; i < edge.length; i++) isEdge[edge[i]] = 1;
+  // what lies beside the edge: up to three points of the edge it goes along with, and how far (3D spatial hash with cell BESIDE)
   const beside = [], along = [], share = [];
-  for (let v = 0; v < count; v++) {
-    if (place.has(v) || (much && !much[v])) continue; const near = [];
-    for (let i = 0; i < edge.length; i++) { const e = edge[i] * 3, x = rest[e] - rest[v * 3], y = rest[e + 1] - rest[v * 3 + 1], z = rest[e + 2] - rest[v * 3 + 2], d = x * x + y * y + z * z; if (d < BESIDE * BESIDE) near.push([Math.sqrt(d), i]); }
-    if (!near.length) continue; near.sort((a, b) => a[0] - b[0]); const w = [0, 1, 2].map((k) => (near[k] ? 1 / (near[k][0] + 1e-4) ** 2 : 0)), all = smoothstep(BESIDE, 0, near[0][0]) / (w[0] + w[1] + w[2]);
-    beside.push(v); for (let k = 0; k < 3; k++) { along.push((near[k]?.[1] ?? 0) * 3); share.push(w[k] * all); }
+  if (edge.length > 0) {
+    const invCell = 1 / BESIDE, bes2 = BESIDE * BESIDE;
+    const grid = new Map();
+    for (let i = 0; i < edge.length; i++) {
+      const e = edge[i] * 3;
+      const key = (Math.floor(rest[e] * invCell) + 2048) * 16777216 + (Math.floor(rest[e + 1] * invCell) + 2048) * 4096 + (Math.floor(rest[e + 2] * invCell) + 2048);
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(i); else grid.set(key, [i]);
+    }
+    for (let v = 0; v < count; v++) {
+      if (isEdge[v] || (much && !much[v])) continue;
+      const vx = rest[v * 3], vy = rest[v * 3 + 1], vz = rest[v * 3 + 2];
+      const cx = Math.floor(vx * invCell) + 2048, cy = Math.floor(vy * invCell) + 2048, cz = Math.floor(vz * invCell) + 2048;
+      let d0 = Infinity, d1 = Infinity, d2 = Infinity, i0 = -1, i1 = -1, i2 = -1;
+      for (let dx = -1; dx <= 1; dx++) {
+        const kx = (cx + dx) * 16777216;
+        for (let dy = -1; dy <= 1; dy++) {
+          const kxy = kx + (cy + dy) * 4096;
+          for (let dz = -1; dz <= 1; dz++) {
+            const bucket = grid.get(kxy + cz + dz);
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const i = bucket[b], e = edge[i] * 3;
+              const rx = rest[e] - vx, ry = rest[e + 1] - vy, rz = rest[e + 2] - vz;
+              const d = rx * rx + ry * ry + rz * rz;
+              if (d >= bes2) continue;
+              if (d < d0 || (d === d0 && i < i0)) { d2 = d1; i2 = i1; d1 = d0; i1 = i0; d0 = d; i0 = i; }
+              else if (d < d1 || (d === d1 && i < i1)) { d2 = d1; i2 = i1; d1 = d; i1 = i; }
+              else if (d < d2 || (d === d2 && i < i2)) { d2 = d; i2 = i; }
+            }
+          }
+        }
+      }
+      if (i0 < 0) continue;
+      const r0 = Math.sqrt(d0), w0 = 1 / (r0 + 1e-4) ** 2;
+      const w1 = i1 >= 0 ? 1 / (Math.sqrt(d1) + 1e-4) ** 2 : 0;
+      const w2 = i2 >= 0 ? 1 / (Math.sqrt(d2) + 1e-4) ** 2 : 0;
+      const all = smoothstep(BESIDE, 0, r0) / (w0 + w1 + w2);
+      beside.push(v);
+      along.push(i0 * 3, (i1 >= 0 ? i1 : 0) * 3, (i2 >= 0 ? i2 : 0) * 3);
+      share.push(w0 * all, w1 * all, w2 * all);
+    }
   }
   const most = 1500, line = new Float32Array(most * 3), reach = Math.ceil((3 * EVEN) / STEP);
 

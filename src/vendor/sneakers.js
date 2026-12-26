@@ -540,6 +540,15 @@ function measureFootLast(host, side, soleThickness) {
     vAnkleFront,
     frontSkinVAt,
     soleThickness,
+    baseFloor,
+    A,
+    lat,
+    fwd,
+    bFoot,
+    bToe,
+    bCalf,
+    toBind,
+    localPts,
     sampleBaseUV,
     uLat,
     uMed,
@@ -1538,6 +1547,499 @@ export function buildSneakers(host, spec) {
       allParts.push(buildShoelaces(last, overlays.eyelets, tongue.rowPose));
     }
     covered.push(...last.covered);
+  }
+
+  const merged = mergeShoeParts(allParts);
+  if (!merged) return null;
+  merged.sole = sole;
+  merged.covered = covered;
+  return merged;
+}
+
+/**
+ * Build a complete pair (Left + Right) of sculpted parametric boots, rain boots, dress shoes,
+ * or slippers fitted to each wearer's anatomical foot last and (for boots) calf contour.
+ *
+ * Uses separately meshed, hard-creased outsole (part 1) and upper (part 0) + inner lining (part 6)
+ * so the sole/upper welt is razor-crisp with zero toe-mesh sawtooth, zero lateral duck-foot splay,
+ * and balanced heel-to-forefoot proportions.
+ */
+export function buildFootwear(host, spec) {
+  const sScale = (host.params?.height || 1.75) / 1.75;
+  const sole = (spec.sole ?? 0.018) * Math.max(0.7, sScale);
+  const isBoot = (spec.collar ?? 2) < 1.8;
+  const isWellies = spec.fabric === 'rubber';
+  const isSlipper = spec.fabric === 'fleece';
+  const isDress = !isBoot && !isSlipper;
+
+  const P = host.body.positions;
+  const SI = host.body.skinIndex;
+  const SW = host.body.skinWeight;
+  const nBodyVerts = P.length / 3;
+  const J = host.joints;
+
+  const allParts = [];
+  const covered = [];
+
+  for (const side of ['L', 'R']) {
+    const last = measureFootLast(host, side, sole);
+    const {
+      m, flip, sc, L, vHeel, vToe, ankleH, collarH, halfW,
+      uAnkle, rxAnkle, vAnkleBack, vAnkleFront, frontSkinVAt,
+      baseFloor, A, lat, fwd, bFoot, bToe, bCalf, toBind, localPts,
+      sampleBaseUV, uAxis,
+    } = last;
+
+    // Style-tuned planform: refined almond-round toe for boots & dress shoes, cozy rounded oval for slippers.
+    const toeNarrow = isDress ? 0.14 : isBoot ? (isWellies ? 0.04 : 0.07) : 0.02;
+    const widthBoost = isSlipper ? 0.0022 * sc : isWellies ? 0.0018 * sc : 0;
+    const baseUV = (theta) => {
+      const b = sampleBaseUV(theta);
+      const ax = uAxis(b.s);
+      const shrink = 1 - toeNarrow * smoothstep(0.68, 1.0, b.s);
+      const u = ax + (b.u - ax) * shrink + Math.sin(theta) * widthBoost;
+      return { u, v: b.v, s: b.s };
+    };
+    const uLatF = (s) => baseUV(Math.acos(clamp(2 * s - 1, -1, 1))).u;
+    const uMedF = (s) => baseUV(TAU - Math.acos(clamp(2 * s - 1, -1, 1))).u;
+
+    // Sculpted outsole bottom & razor-clean horizontal welt profile.
+    // Both heel and forefoot ball touch `h = -sole` so `soleLift` seats level with exact gait contact,
+    // while heeled shoes carve a visible arch waist and slim forefoot sole thickness.
+    const heelBevel = (isSlipper ? 0.0020 : 0.0024) * sc;
+    const toeSpring = (isSlipper ? 0.0032 : isDress ? 0.0044 : 0.0052) * sc;
+    const archLift = isSlipper ? 0 : (isWellies ? 0.0038 : isBoot ? 0.0052 : 0.0046) * sc;
+
+    const hSoleBot = (s) => {
+      let h = -sole;
+      if (s < 0.04) {
+        const t = (0.04 - s) / 0.04;
+        h += heelBevel * t * t;
+      } else if (!isSlipper && s > 0.28 && s < 0.52) {
+        const q = (s - 0.28) / 0.24;
+        h += archLift * Math.pow(Math.sin(q * Math.PI), 1.3);
+      } else if (s > 0.80) {
+        const t = (s - 0.80) / 0.20;
+        h += toeSpring * t * t;
+      }
+      return h;
+    };
+
+    const foreSoleThick = isSlipper
+      ? sole + 0.0012 * sc
+      : (isWellies ? 0.0125 : isBoot ? 0.0102 : 0.0084) * sc;
+    const heelSoleThick = sole + (isSlipper ? 0.0012 : 0.0010) * sc;
+
+    const hWeltLine = (s) => {
+      const thick = isSlipper
+        ? foreSoleThick
+        : lerp(heelSoleThick, foreSoleThick, smoothstep(0.28, 0.42, s));
+      return hSoleBot(s) + thick;
+    };
+
+    // Skinning weights: bottom 48 mm strictly Foot + Toe0 (matching gait.js measureFeet),
+    // smoothly blending into Calf above the ankle bend for tall boot shafts.
+    const calfStartH = -sole + Math.max(0.048, 0.048 * sc);
+    const emitVert = (builder, u, h, v, hemVal, partVal) => {
+      const fy = baseFloor + h;
+      const wToe = h < ankleH * 0.95 ? smoothstep(vToe - 0.024 * sc, vToe + 0.024 * sc, v) : 0;
+      let wCalf = 0;
+      if (isBoot) {
+        wCalf = h > calfStartH
+          ? smoothstep(calfStartH, ankleH + 0.032 * sc, h) * (1 - wToe)
+          : 0;
+      } else if (h > calfStartH) {
+        const sLoc = (v - vHeel) / L;
+        const collarZone = 1 - smoothstep(0.28, 0.44, sLoc);
+        wCalf = 0.26 * smoothstep(calfStartH, ankleH + 0.008 * sc, h) * collarZone * (1 - wToe);
+      }
+      const wFoot = Math.max(0, 1 - wToe - wCalf);
+      const bp = toBind(u, fy, v, wFoot, wToe, wCalf);
+      return builder.vert(bp[0], bp[1], bp[2], hemVal, partVal, bFoot, wFoot, bToe, wToe, bCalf, wCalf);
+    };
+
+    // --- 1. Hard-creased Outsole & Welt (part = 1) + Dense Flat Contact Grid ---
+    const NTH = 56;
+    const solePart = createPartBuilder();
+    const weltOut = (isWellies ? 0.0020 : isBoot ? 0.0016 : isDress ? 0.0012 : 0.0010) * sc;
+    const soleProf = [
+      [0.94, -0.0018 * sc, 0.72], // tucked cleanly inside upper base
+      [1.00, weltOut, 0.48],      // crisp welt ledge
+      [0.46, weltOut * 0.85, 0.08],
+      [0.00, weltOut * 0.42, 0.24],
+    ];
+    const soleRings = soleProf.map(() => new Int32Array(NTH));
+    for (let i = 0; i < NTH; i++) {
+      const th = (i / NTH) * TAU;
+      const b = baseUV(th);
+      const bPrev = baseUV(th - 0.025);
+      const bNext = baseUV(th + 0.025);
+      const tu = bNext.u - bPrev.u, tv = bNext.v - bPrev.v;
+      const tl = Math.hypot(tu, tv) || 1;
+      const nu = -tv / tl, nv = tu / tl;
+      const hBot = hSoleBot(b.s);
+      const hTop = hWeltLine(b.s);
+      for (let r = 0; r < soleProf.length; r++) {
+        const [tr, rad, hm] = soleProf[r];
+        soleRings[r][i] = emitVert(solePart, b.u + nu * rad, lerp(hBot, hTop, tr), b.v + nv * rad, hm, 1);
+      }
+    }
+    for (let r = 0; r < soleProf.length - 1; r++) {
+      for (let i = 0; i < NTH; i++) {
+        const j = (i + 1) % NTH;
+        solePart.quad(soleRings[r][i], soleRings[r][j], soleRings[r + 1][j], soleRings[r + 1][i], flip);
+      }
+    }
+
+    // Dense bottom contact patch grid (`23 x 7`) for gait.js & crisp underside closure
+    const NS = 23, NU = 7;
+    const botGrid = Array.from({ length: NS }, () => new Int32Array(NU));
+    for (let r = 0; r < NS; r++) {
+      const s = r / (NS - 1);
+      const v = vHeel + s * L;
+      const hBase = hSoleBot(s);
+      const flare = weltOut * 0.35 * Math.sin(Math.acos(clamp(2 * s - 1, -1, 1)));
+      const uMin = uMedF(s) - flare;
+      const uMax = uLatF(s) + flare;
+      for (let c = 0; c < NU; c++) {
+        botGrid[r][c] = emitVert(solePart, lerp(uMin, uMax, c / (NU - 1)), hBase, v, 0.20, 1);
+      }
+    }
+    for (let r = 0; r < NS - 1; r++) {
+      for (let c = 0; c < NU - 1; c++) {
+        solePart.quad(botGrid[r][c], botGrid[r][c + 1], botGrid[r + 1][c + 1], botGrid[r + 1][c], !flip);
+      }
+    }
+    allParts.push(solePart.finish());
+
+    // --- 2. Sculpted Upper (part = 0) + Inner Lining (part = 6) ---
+    const upper = createPartBuilder();
+    const lining = createPartBuilder();
+
+    if (isBoot) {
+      // Measure bare calf/ankle cross-sections from ankle up to `spec.collar` along the knee-ankle segment.
+      const K = J[bCalf] || [A[0], A[1] + 0.38 * sc, A[2]];
+      const kneeH = Math.max(ankleH + 0.16 * sc, K[1] - baseFloor);
+      const collarFrac = clamp(2 - (spec.collar ?? 1.5), 0.15, 0.85);
+      const hAnkleStart = ankleH * 1.06;
+      const hTop = Math.max(hAnkleStart + 0.08 * sc, lerp(ankleH, kneeH, collarFrac));
+      const NSL = 8;
+      const hSlices = Array.from({ length: NSL }, (_, r) => lerp(hAnkleStart, hTop, r / (NSL - 1)));
+      const stepH = (hTop - hAnkleStart) / (NSL - 1);
+      const sliceHalfH = Math.max(0.020 * sc, 0.78 * stepH);
+
+      // Gather bare calf/ankle vertices on this leg into local `(u, h, v)` space.
+      const legPts = [];
+      for (let i = 0; i < nBodyVerts; i++) {
+        const x = P[i * 3];
+        if (x * m < -0.005) continue;
+        let wLeg = 0;
+        const o = i * 4;
+        for (let k = 0; k < 4; k++) {
+          const b = SI[o + k];
+          if (b === bCalf || b === bFoot || b === bToe) wLeg += SW[o + k];
+        }
+        if (wLeg < 0.35) continue;
+        const y = P[i * 3 + 1];
+        const h = y - baseFloor;
+        if (h < hAnkleStart - sliceHalfH || h > hTop + sliceHalfH) continue;
+        const z = P[i * 3 + 2];
+        const dx = x - A[0], dz = z - A[2];
+        const u = dx * lat[0] + dz * lat[2];
+        const v = dx * fwd[0] + dz * fwd[2];
+        legPts.push({ idx: i, u, h, v });
+      }
+
+      // Compute smooth sculpted shaft rings around each measured leg slice.
+      const shaftU = Array.from({ length: NSL }, () => new Float32Array(NTH));
+      const shaftV = Array.from({ length: NSL }, () => new Float32Array(NTH));
+      const shaftUC = new Float32Array(NSL);
+      const shaftVC = new Float32Array(NSL);
+      const bareRadMax = Array.from({ length: NSL }, () => new Float32Array(NTH));
+
+      for (let r = 0; r < NSL; r++) {
+        const hr = hSlices[r];
+        const qr = r / (NSL - 1);
+        let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity, cnt = 0;
+        for (const p of legPts) {
+          if (Math.abs(p.h - hr) > sliceHalfH) continue;
+          if (p.u < minU) minU = p.u;
+          if (p.u > maxU) maxU = p.u;
+          if (p.v < minV) minV = p.v;
+          if (p.v > maxV) maxV = p.v;
+          cnt++;
+        }
+        const uc = cnt >= 6 ? 0.5 * (minU + maxU) : uAnkle;
+        const vc = cnt >= 6 ? 0.5 * (minV + maxV) : 0.5 * (vAnkleBack + vAnkleFront);
+        shaftUC[r] = uc;
+        shaftVC[r] = vc;
+
+        const bins = new Float32Array(NTH);
+        for (const p of legPts) {
+          if (Math.abs(p.h - hr) > sliceHalfH) continue;
+          const du = p.u - uc, dv = p.v - vc;
+          const rad = Math.hypot(du, dv);
+          if (rad < 1e-4) continue;
+          let ang = Math.atan2(du, dv);
+          if (ang < 0) ang += TAU;
+          const bi = Math.floor((ang / TAU) * NTH) % NTH;
+          for (let d = -1; d <= 1; d++) {
+            const k = (bi + d + NTH) % NTH;
+            if (rad > bins[k]) bins[k] = rad;
+          }
+        }
+        // Fill empty bins cleanly from circular neighbors
+        let meanR = 0, nz = 0;
+        for (let i = 0; i < NTH; i++) if (bins[i] > 0) { meanR += bins[i]; nz++; }
+        meanR = nz ? meanR / nz : (rxAnkle + 0.008 * sc * qr);
+        for (let pass = 0; pass < NTH; pass++) {
+          let miss = 0;
+          const nxt = bins.slice();
+          for (let i = 0; i < NTH; i++) {
+            if (bins[i] > 0) continue;
+            miss++;
+            const l = bins[(i - 1 + NTH) % NTH], rr = bins[(i + 1) % NTH];
+            if (l > 0 || rr > 0) nxt[i] = (l + rr) / ((l > 0 ? 1 : 0) + (rr > 0 ? 1 : 0));
+          }
+          bins.set(nxt);
+          if (!miss) break;
+        }
+        for (let i = 0; i < NTH; i++) if (bins[i] <= 0) bins[i] = meanR;
+        bareRadMax[r].set(bins);
+
+        // Smooth cylindrical leather ease (fitted at ankle, slightly structured & open at calf top)
+        const ease = lerp(isWellies ? 0.0095 : 0.0055, isWellies ? 0.0145 : 0.0092, qr) * sc;
+        const rad = new Float32Array(NTH);
+        for (let i = 0; i < NTH; i++) rad[i] = Math.max(bins[i], meanR * 0.88) + ease;
+        for (let pass = 0; pass < 10; pass++) {
+          const tmp = rad.slice();
+          for (let i = 0; i < NTH; i++) rad[i] = 0.25 * tmp[(i - 1 + NTH) % NTH] + 0.5 * tmp[i] + 0.25 * tmp[(i + 1) % NTH];
+        }
+        const minClr = (isWellies ? 0.006 : 0.0038) * sc;
+        for (let i = 0; i < NTH; i++) rad[i] = Math.max(rad[i], bins[i] + minClr);
+        for (let pass = 0; pass < 3; pass++) {
+          const tmp = rad.slice();
+          for (let i = 0; i < NTH; i++) rad[i] = Math.max(rad[i], 0.25 * tmp[(i - 1 + NTH) % NTH] + 0.5 * tmp[i] + 0.25 * tmp[(i + 1) % NTH]);
+        }
+        for (let i = 0; i < NTH; i++) {
+          const th = (i / NTH) * TAU;
+          shaftU[r][i] = uc + Math.sin(th) * rad[i];
+          shaftV[r][i] = vc + Math.cos(th) * rad[i];
+        }
+      }
+
+      // Light vertical smoothing on shaft coordinates while preserving bare-leg containment
+      for (let pass = 0; pass < 2; pass++) {
+        for (let r = 1; r < NSL - 1; r++) {
+          for (let i = 0; i < NTH; i++) {
+            const nu = 0.22 * shaftU[r - 1][i] + 0.56 * shaftU[r][i] + 0.22 * shaftU[r + 1][i];
+            const nv = 0.22 * shaftV[r - 1][i] + 0.56 * shaftV[r][i] + 0.22 * shaftV[r + 1][i];
+            const curR = Math.hypot(nu - shaftUC[r], nv - shaftVC[r]);
+            const needR = bareRadMax[r][i] + 0.0036 * sc;
+            if (curR >= needR) {
+              shaftU[r][i] = nu;
+              shaftV[r][i] = nv;
+            }
+          }
+        }
+      }
+
+      // Lower foot-to-ankle vamp & heel counter loft (`t` from 0 at welt to 1 at ankle ring `shaft[0]`)
+      const footT = [0.0, 0.14, 0.28, 0.44, 0.62, 0.80, 1.0];
+      const footRings = footT.map(() => new Int32Array(NTH));
+      for (let r = 0; r < footT.length; r++) {
+        const t = footT[r];
+        const hm = r === 0 ? 0.52 : 0.0;
+        for (let i = 0; i < NTH; i++) {
+          const th = (i / NTH) * TAU;
+          const absA = th <= Math.PI ? th : TAU - th;
+          const b = baseUV(th);
+          const bH = hWeltLine(b.s) - (r === 0 ? 0.0018 * sc : 0);
+          const oU = shaftU[0][i], oV = shaftV[0][i], oH = hAnkleStart;
+
+          const rearW = smoothstep(0.62 * Math.PI, Math.PI, absA);
+          const heelBelly = rearW * Math.sin(Math.min(1, t * 1.28) * Math.PI) * (1 - smoothstep(0.42, 0.88, t)) * 0.0024 * sc;
+
+          // Unified sculpted boot foot-to-ankle loft:
+          // Forefoot & midfoot sides rise into a rounded foot dome and curve inward cleanly to the slim ankle waist
+          // BEFORE climbing into the vertical shaft (zero conical side-tent fins), while the rear heel counter rises smoothly.
+          const uvProg = lerp(Math.pow(smoothstep(0.05, 0.80, t), 0.90), Math.pow(t, 0.95), rearW);
+          const u = lerp(b.u, oU, uvProg);
+          const v = lerp(b.v, oV, uvProg) - heelBelly;
+          const noseRound = 1 - Math.pow(1 - t, 3.0);
+          const hFoot = lerp(bH, oH, 0.25 * noseRound + 0.75 * Math.pow(t, 2.15))
+            + 0.0024 * sc * Math.sin(t * Math.PI) * (1 - t);
+          const hHeel = lerp(bH, oH, Math.pow(t, 1.04));
+          const h = lerp(hFoot, hHeel, rearW);
+          footRings[r][i] = emitVert(upper, u, h, v, hm, 0);
+        }
+      }
+      for (let r = 0; r < footT.length - 1; r++) {
+        for (let i = 0; i < NTH; i++) {
+          const j = (i + 1) % NTH;
+          upper.quad(footRings[r][i], footRings[r][j], footRings[r + 1][j], footRings[r + 1][i], !flip);
+        }
+      }
+
+      // Calf shaft rings (`r = 1..NSL - 1`, sharing `footRings[last]` as ring 0)
+      const shaftRings = [footRings[footT.length - 1]];
+      for (let r = 1; r < NSL; r++) {
+        const ring = new Int32Array(NTH);
+        const qr = r / (NSL - 1);
+        const hm = r === NSL - 1 ? 0.34 : 0.0;
+        for (let i = 0; i < NTH; i++) {
+          const th = (i / NTH) * TAU;
+          // Subtle classic riding-boot cuff contour (+3.5 mm slightly higher on front/outer crest)
+          const cuffCurve = qr * qr * 0.0035 * sc * Math.cos(th);
+          ring[i] = emitVert(upper, shaftU[r][i], hSlices[r] + cuffCurve, shaftV[r][i], hm, 0);
+        }
+        shaftRings.push(ring);
+      }
+      for (let r = 0; r < shaftRings.length - 1; r++) {
+        for (let i = 0; i < NTH; i++) {
+          const j = (i + 1) % NTH;
+          upper.quad(shaftRings[r][i], shaftRings[r][j], shaftRings[r + 1][j], shaftRings[r + 1][i], !flip);
+        }
+      }
+
+      // Rolled top cuff edge + dark inner boot lining lip (24 mm deep) so top opening has solid thickness
+      const topR = NSL - 1;
+      const cuffMid = new Int32Array(NTH);
+      const cuffIn = new Int32Array(NTH);
+      const linSteps = [
+        [0.08, 0.0018 * sc, 0.65],
+        [0.14, -0.0020 * sc, 0.78],
+        [0.16, -0.0240 * sc, 0.94],
+      ];
+      const linRings = linSteps.map(() => new Int32Array(NTH));
+      for (let i = 0; i < NTH; i++) {
+        const th = (i / NTH) * TAU;
+        const u0 = shaftU[topR][i], v0 = shaftV[topR][i];
+        const h0 = hSlices[topR] + 0.0035 * sc * Math.cos(th);
+        const du = shaftUC[topR] - u0, dv = shaftVC[topR] - v0;
+        cuffMid[i] = emitVert(upper, u0 + du * 0.035, h0 + 0.0020 * sc, v0 + dv * 0.035, 0.16, 0);
+        cuffIn[i] = emitVert(upper, u0 + du * 0.080, h0 + 0.0018 * sc, v0 + dv * 0.080, 0.28, 0);
+        for (let k = 0; k < linSteps.length; k++) {
+          const [inF, dh, hm] = linSteps[k];
+          linRings[k][i] = emitVert(lining, u0 + du * inF, h0 + dh, v0 + dv * inF, hm, 6);
+        }
+      }
+      for (let i = 0; i < NTH; i++) {
+        const j = (i + 1) % NTH;
+        upper.quad(shaftRings[topR][i], shaftRings[topR][j], cuffMid[j], cuffMid[i], !flip);
+        upper.quad(cuffMid[i], cuffMid[j], cuffIn[j], cuffIn[i], !flip);
+        for (let k = 0; k < linSteps.length - 1; k++) {
+          lining.quad(linRings[k][i], linRings[k][j], linRings[k + 1][j], linRings[k + 1][i], !flip);
+        }
+      }
+
+      // Hide all bare foot & enclosed lower-calf skin strictly below the boot cuff
+      for (const p of localPts) covered.push(p.idx);
+      for (const p of legPts) if (p.h < hTop - 0.014 * sc) covered.push(p.idx);
+    } else {
+      // Low-cut dress shoes & cozy slippers: smooth closed vamp + dipped ankle collar + inner lining.
+      const hFrontPeak = isSlipper ? 0.62 * collarH : 0.80 * collarH;
+      const hSideDip = isSlipper ? 0.42 * collarH : 0.56 * collarH;
+      const hRearRim = isSlipper ? 0.54 * collarH : 0.74 * collarH;
+      const vFrontSkin = Math.max(vAnkleFront, frontSkinVAt(hFrontPeak));
+      const sFrontOpen = clamp((vFrontSkin + (isSlipper ? 0.014 : 0.007) * sc - vHeel) / L, 0.36, 0.54);
+      const vRearOpen = Math.max(vHeel + 0.012 * sc, vAnkleBack - (isSlipper ? 0.0045 : 0.0028) * sc);
+      const sRearOpen = clamp((vRearOpen - vHeel) / L, 0.04, 0.16);
+      const rxOpen = rxAnkle + (isSlipper ? 0.0065 : 0.0030) * sc;
+      const vOpenCtr = vHeel + 0.5 * (sFrontOpen + sRearOpen) * L;
+      const rvOpen = Math.max(0.025 * sc, 0.5 * (sFrontOpen - sRearOpen) * L);
+
+      const openAt = (theta) => {
+        const c = Math.cos(theta);
+        const sn = Math.sin(theta);
+        const q = 0.5 * (1 - c); // 0 at front instep -> 1 at rear heel
+        const u = uAnkle + sn * rxOpen * (1 - 0.10 * smoothstep(0.5, 1.0, q));
+        const v = vOpenCtr + c * rvOpen;
+        const s = (v - vHeel) / L;
+        const dip = Math.sin(Math.pow(q, 0.85) * Math.PI);
+        const base = lerp(hFrontPeak, hRearRim, q);
+        const h = base - Math.max(0, base - hSideDip) * Math.pow(dip, 1.25);
+        return { u, v, s, h };
+      };
+
+      const tRows = [0.0, 0.14, 0.30, 0.46, 0.64, 0.82, 1.0];
+      const rings = tRows.map(() => new Int32Array(NTH));
+      for (let r = 0; r < tRows.length; r++) {
+        const t = tRows[r];
+        const hm = r === 0 ? 0.52 : r === tRows.length - 1 ? 0.28 : 0.0;
+        for (let i = 0; i < NTH; i++) {
+          const th = (i / NTH) * TAU;
+          const absA = th <= Math.PI ? th : TAU - th;
+          const b = baseUV(th);
+          const o = openAt(th);
+          const bH = hWeltLine(b.s) - (r === 0 ? 0.0018 * sc : 0);
+          const frontW = 1 - smoothstep(0.06 * Math.PI, 0.44 * Math.PI, absA);
+          const rearW = smoothstep(0.64 * Math.PI, Math.PI, absA);
+
+          const uS = lerp(b.u, o.u, Math.pow(t, lerp(1.18, 0.90, rearW)));
+          const vS = lerp(b.v, o.v, Math.pow(t, 1.06))
+            - rearW * Math.sin(Math.min(1, t * 1.28) * Math.PI) * (1 - smoothstep(0.42, 0.90, t)) * 0.0022 * sc;
+          const hS = lerp(bH, o.h, Math.pow(Math.sin(t * Math.PI * 0.5), 0.90));
+
+          const uF = lerp(b.u, o.u, Math.pow(t, 1.32));
+          const vF = lerp(b.v, o.v, Math.pow(t, 1.48));
+          const noseRound = 1 - Math.pow(1 - t, isSlipper ? 2.8 : 2.4);
+          const plushLoft = (isSlipper ? 0.0068 : 0.0026) * sc * Math.sin(t * Math.PI);
+          const hF = lerp(bH, o.h, (isSlipper ? 0.42 : 0.26) * noseRound + (isSlipper ? 0.58 : 0.74) * Math.pow(t, 1.15)) + plushLoft;
+
+          rings[r][i] = emitVert(upper, lerp(uS, uF, frontW), lerp(hS, hF, frontW), lerp(vS, vF, frontW), hm, 0);
+        }
+      }
+      for (let r = 0; r < tRows.length - 1; r++) {
+        for (let i = 0; i < NTH; i++) {
+          const j = (i + 1) % NTH;
+          upper.quad(rings[r][i], rings[r][j], rings[r + 1][j], rings[r + 1][i], !flip);
+        }
+      }
+
+      // Soft rolled collar rim + dark inner sockliner
+      const rimRoll = isSlipper ? 0.0032 * sc : 0.0018 * sc;
+      const colMid = new Int32Array(NTH);
+      const colCrest = new Int32Array(NTH);
+      const linSteps = [
+        [0.10, rimRoll * 0.85, 0.65],
+        [0.22, -0.0015 * sc, 0.78],
+        [0.32, -0.0180 * sc, 0.94],
+      ];
+      const linRings = linSteps.map(() => new Int32Array(NTH));
+      for (let i = 0; i < NTH; i++) {
+        const th = (i / NTH) * TAU;
+        const o = openAt(th);
+        const du = uAnkle - o.u, dv = vOpenCtr - o.v;
+        colMid[i] = emitVert(upper, o.u + du * 0.045, o.h + rimRoll, o.v + dv * 0.045, 0.14, 0);
+        colCrest[i] = emitVert(upper, o.u + du * 0.100, o.h + rimRoll * 0.85, o.v + dv * 0.100, 0.24, 0);
+        for (let k = 0; k < linSteps.length; k++) {
+          const [inF, dh, hm] = linSteps[k];
+          const h = Math.max(hWeltLine(o.s) + 0.003 * sc, o.h + dh);
+          linRings[k][i] = emitVert(lining, o.u + du * inF, h, o.v + dv * inF, hm, 6);
+        }
+      }
+      for (let i = 0; i < NTH; i++) {
+        const j = (i + 1) % NTH;
+        upper.quad(rings[tRows.length - 1][i], rings[tRows.length - 1][j], colMid[j], colMid[i], !flip);
+        upper.quad(colMid[i], colMid[j], colCrest[j], colCrest[i], !flip);
+        for (let k = 0; k < linSteps.length - 1; k++) {
+          lining.quad(linRings[k][i], linRings[k][j], linRings[k + 1][j], linRings[k + 1][i], !flip);
+        }
+      }
+
+      // Hide interior bare-foot skin strictly inside the closed vamp & below the collar dip
+      for (const p of localPts) {
+        if (p.wF + p.wT < 0.22) continue;
+        const s = (p.v - vHeel) / L;
+        const foreBlend = smoothstep(sFrontOpen - 0.02, sFrontOpen + 0.05, s);
+        const sideCut = hSideDip - 0.005 * sc;
+        const hCut = lerp(sideCut, collarH * 1.15, foreBlend);
+        if (p.h < hCut) covered.push(p.idx);
+      }
+    }
+
+    allParts.push(upper.finish(), lining.finish());
   }
 
   const merged = mergeShoeParts(allParts);

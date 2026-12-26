@@ -1,5 +1,6 @@
 // Pictures of the anatomy: one mesh for all tissues, of which any layers can be shown, and the face of a cut through the body.
 import * as THREE from 'three';
+import { CHANNELS, SPLIT, channelOf, strandAt } from './muscleForce.js';
 import { FAT, SKIN, section, underDermis } from './section.js';
 
 export const LAYERS = { fat: 'Fat under the skin', muscles: 'Muscles', bones: 'Bones and cartilage', organs: 'Organs', filling: 'Fat inside the body' };
@@ -57,21 +58,39 @@ const NOISE = `
 float hash31(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float grain3(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(hash31(i), hash31(i + vec3(1,0,0)), f.x), mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y), mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x), mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z); }`;
-/** Moist tissue; along the fibres of muscles run fine bundles, and their ends pale into tendon. */
-function tissueMaterial() {
+/** Colours of a muscle at work, linear RGB, by the share of its strength in use: dark at rest, red, orange, yellow from 60 % on. */
+export const EFFORT_COLOURS = [[0, [0.075, 0.017, 0.014]], [0.06, [0.17, 0.026, 0.014]], [0.18, [0.55, 0.062, 0.012]], [0.35, [0.95, 0.2, 0.012]], [0.6, [1, 0.56, 0.05]]];
+export function effortColour(e, out = [0, 0, 0]) {
+  let i = 0; while (i < EFFORT_COLOURS.length - 2 && EFFORT_COLOURS[i + 1][0] < e) i++;
+  const [a, p] = EFFORT_COLOURS[i], [b, q] = EFFORT_COLOURS[i + 1], u = Math.min(1, Math.max(0, (e - a) / (b - a))); for (let k = 0; k < 3; k++) out[k] = p[k] + (q[k] - p[k]) * u; return out;
+}
+const glsl = (c) => `vec3(${c.map((x) => x.toFixed(4)).join(', ')})`;
+const RAMP = `vec3 effortColour(float e) { vec3 c = ${glsl(EFFORT_COLOURS[0][1])}; ${EFFORT_COLOURS.slice(1).map(([b, q], i) => `c = mix(c, ${glsl(q)}, clamp((e - ${EFFORT_COLOURS[i][0].toFixed(3)}) / ${(b - EFFORT_COLOURS[i][0]).toFixed(3)}, 0.0, 1.0));`).join(' ')} return c; }`;
+
+/**
+ * Moist tissue; along the fibres of muscles run fine bundles, and their ends pale into tendon. With `glow` above 0 muscles take the colour
+ * of their effort instead of their own.
+ */
+function tissueMaterial(work) {
   const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.55, clearcoat: 0.22, clearcoatRoughness: 0.4, side: THREE.DoubleSide });
   m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, work);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 fibre; attribute float trauma; varying vec4 vFibre; varying float vTrauma;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFibre = fibre; vTrauma = trauma;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 fibre; attribute float trauma; attribute vec3 strand; uniform highp sampler2D effortMap; varying vec4 vFibre; varying float vTrauma; varying float vEffort;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vFibre = fibre; vTrauma = trauma;
+        vEffort = strand.x < 0.0 ? 0.0 : mix(texelFetch(effortMap, ivec2(int(strand.x + 0.5), 0), 0).r, texelFetch(effortMap, ivec2(int(strand.y + 0.5), 0), 0).r, strand.z);`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec4 vFibre; varying float vTrauma;${NOISE}`)
+      .replace('#include <common>', `#include <common>\nvarying vec4 vFibre; varying float vTrauma; varying float vEffort; uniform float glow; float ember = 0.0; vec3 heat = vec3(0.0);${NOISE}${RAMP}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         if (dot(vFibre.yz, vFibre.yz) > 0.0) {
           float detail = 1.0 - smoothstep(0.0004, 0.0016, max(fwidth(vFibre.y), fwidth(vFibre.z)));
+          heat = effortColour(vEffort); diffuseColor.rgb = mix(diffuseColor.rgb, heat, glow);
           float g = grain3(vec3(vFibre.x * 9.0, vFibre.yz * 420.0)) * 0.6 + grain3(vec3(vFibre.x * 16.0, vFibre.yz * 1100.0)) * 0.4;
           diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.72 + 0.56 * g, detail), vec3(0.72, 0.62, 0.48) * (0.85 + 0.3 * g), vFibre.w * 0.85 * (1.0 - clamp(vTrauma, 0.0, 0.92)));
-        }`);
+          ember = glow * smoothstep(0.03, 0.5, vEffort) * (1.0 - vFibre.w) * mix(1.0, 0.7 + 0.6 * g, detail);
+        }`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += heat * ember * 0.55;');
   };
   return m;
 }
@@ -95,7 +114,16 @@ export function createAnatomyView(people, inside, move) {
   g.setAttribute('trauma', traumaAttr);
   g.setAttribute('skinIndex', new THREE.BufferAttribute(take(a.boneIndex, 4, Uint8Array), 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(take(a.boneShare, 4, Uint8Array), 4, true));
   g.setIndex(new THREE.BufferAttribute(index, 1)); g.computeVertexNormals();
-  const material = tissueMaterial(), mesh = new THREE.SkinnedMesh(g, material); mesh.bindMode = THREE.DetachedBindMode; mesh.bind(move.skeleton, new THREE.Matrix4()); mesh.frustumCulled = false; mesh.name = 'anatomy'; group.add(mesh);
+  // which channel of the efforts each point of a muscle takes: two and a share, so that the parts of a broad muscle run into each other
+  const strand = new Float32Array(n * 3).fill(-1), sideOf = (v) => (inside.positions[source[v] * 3] >= 0 ? 'L' : 'R'), reach = new Map();
+  for (const b of blocks) { const split = SPLIT[a.tissues[b.tissue].name]; if (split) for (let i = b.from; i < b.from + b.count; i++) { const k = b.tissue + sideOf(index[i]), x = inside.positions[source[index[i]] * 3 + split.axis], r = reach.get(k); if (r) { r[0] = Math.min(r[0], x); r[1] = Math.max(r[1], x); } else reach.set(k, [x, x]); } }
+  const known = new Map(); for (const b of blocks) {
+    const { name, layer } = a.tissues[b.tissue], split = SPLIT[name]; if (layer !== 'muscle') continue; if (!split && !known.has(name)) known.set(name, strandAt(name)); if (!split && !known.get(name)) continue;
+    for (let i = b.from; i < b.from + b.count; i++) { const v = index[i], s = sideOf(v); let p = known.get(name); if (split) { const [lo, hi] = reach.get(b.tissue + s); p = strandAt(name, (hi - inside.positions[source[v] * 3 + split.axis]) / (hi - lo)); } strand[v * 3] = channelOf(p[0], s); strand[v * 3 + 1] = channelOf(p[1], s); strand[v * 3 + 2] = p[2]; }
+  }
+  g.setAttribute('strand', new THREE.BufferAttribute(strand, 3));
+  const efforts = new Float32Array(CHANNELS), effortMap = new THREE.DataTexture(efforts, CHANNELS, 1, THREE.RedFormat, THREE.FloatType), work = { effortMap: { value: effortMap }, glow: { value: 0 } };
+  const material = tissueMaterial(work), mesh = new THREE.SkinnedMesh(g, material); mesh.bindMode = THREE.DetachedBindMode; mesh.bind(move.skeleton, new THREE.Matrix4()); mesh.frustumCulled = false; mesh.name = 'anatomy'; group.add(mesh);
   // the fat under the skin, as the surface of the dermis from below
   const fatG = new THREE.BufferGeometry(), F = new Uint32Array(a.skinFace.length * 3); a.skinFace.forEach((f, i) => { for (let k = 0; k < 3; k++) F[i * 3 + k] = people.faces[f * 3 + k]; });
   const { rig } = people, dermis = underDermis(inside, people.faces); fatG.setAttribute('position', new THREE.BufferAttribute(dermis, 3)); fatG.setAttribute('skinIndex', new THREE.BufferAttribute(rig.skinIndex, 4)); fatG.setAttribute('skinWeight', new THREE.BufferAttribute(rig.skinWeight, 4)); fatG.setIndex(new THREE.BufferAttribute(F, 1)); fatG.computeVertexNormals();
@@ -120,11 +148,11 @@ export function createAnatomyView(people, inside, move) {
   /** Number of the tissue at the pointer (x, y in 0..1 from the top left), 0 for none. */
   function pick(renderer, camera, x, y) {
     if (!mesh.visible) return 0;
-    const size = 1000, scene = pick.scene ??= new THREE.Scene(), parent = group.parent, was = renderer.getRenderTarget(), clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
-    pickM.clippingPlanes = material.clippingPlanes; mesh.material = pickM; camera.setViewOffset(size, size, x * size, y * size, 1, 1);
+    const { aspect } = camera, shift = camera.view?.enabled ? { ...camera.view } : null, part = shift ? [shift.offsetX / shift.fullWidth, shift.offsetY / shift.fullHeight, shift.width / shift.fullWidth, shift.height / shift.fullHeight] : [0, 0, 1, 1], tall = 1000, wide = tall * aspect, scene = pick.scene ??= new THREE.Scene(), parent = group.parent, was = renderer.getRenderTarget(), clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
+    pickM.clippingPlanes = material.clippingPlanes; mesh.material = pickM; camera.setViewOffset(wide, tall, (part[0] + x * part[2]) * wide, (part[1] + y * part[3]) * tall, 1, 1);
     const others = group.children.map((c) => c.visible); group.children.forEach((c) => { c.visible = c === mesh; });
     scene.matrixWorldAutoUpdate = false; scene.children = [group]; renderer.setRenderTarget(target); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.readRenderTargetPixels(target, 0, 0, 1, 1, pixel);
-    renderer.setRenderTarget(was); renderer.setClearColor(clear, alpha); camera.clearViewOffset(); mesh.material = material; group.children.forEach((c, i) => { c.visible = others[i]; }); scene.children = []; group.parent = parent;
+    renderer.setRenderTarget(was); renderer.setClearColor(clear, alpha); camera.aspect = aspect; if (shift) camera.setViewOffset(shift.fullWidth, shift.fullHeight, shift.offsetX, shift.offsetY, shift.width, shift.height); else camera.clearViewOffset(); mesh.material = material; group.children.forEach((c, i) => { c.visible = others[i]; }); scene.children = []; group.parent = parent;
     return pixel[0];
   }
 
@@ -292,8 +320,11 @@ export function createAnatomyView(people, inside, move) {
     traumaAttr.needsUpdate = true;
   }
 
+  /** Lets the muscles glow by the share of their strength they use: `levels` from muscleForces(...).at(t), null for their own colours again. */
+  function setEffort(levels, glow = 1) { work.glow.value = levels ? glow : 0; if (levels) { efforts.set(levels); effortMap.needsUpdate = true; } }
+
   /** Name of a label of the picture. */
   const nameOf = (label) => (label === FAT ? 'fat under the skin' : label === SKIN ? 'skin' : label ? a.tissues[label].name : '');
-  return { group, mesh, fat, cap, show, cut, pick, nameOf, setTrauma, bindFat(skeleton) { fat.bind(skeleton, new THREE.Matrix4()); }, get shown() { return shown; }, materials: [material, fat.material],
-    dispose() { group.removeFromParent(); g.dispose(); fatG.dispose(); capG.dispose(); capM.map?.dispose(); capM.dispose(); material.dispose(); fat.material.dispose(); pickM.dispose(); target.dispose(); } };
+  return { group, mesh, fat, cap, show, cut, pick, nameOf, setTrauma, setEffort, bindFat(skeleton) { fat.bind(skeleton, new THREE.Matrix4()); }, get shown() { return shown; }, materials: [material, fat.material],
+    dispose() { group.removeFromParent(); g.dispose(); fatG.dispose(); capG.dispose(); capM.map?.dispose(); capM.dispose(); material.dispose(); fat.material.dispose(); pickM.dispose(); target.dispose(); effortMap.dispose(); } };
 }

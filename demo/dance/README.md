@@ -11,7 +11,13 @@ Open <http://127.0.0.1:8833/demo/dance/> through `npm run serve`, after baking (
 3. **Dress** (`pattern.js`, `nedo.c`): 12,228 points, 23,992 triangles, 120 g/m². Energies, contact, friction and the trained network are NEDO's, 300 steps per second. A guard from the same reference keeps the cloth from passing through itself.
 4. **Picture** (`page.js`): skin, dress and cut face from the baked files, with three.js.
 
-`npm run bake`, from the repository's root, builds the solver and runs its three steps. By hand, and to measure the result:
+## The short dance of the film
+
+`swing.js` is a second dance of 3.4 seconds for the satin shot of [the film](../film/README.md): step, sway and turn on the beat, arms that float up and sink, relaxed hands that trail behind them, and a face that stays with the camera. It has its own bake in `out/swing` (`node bake.mjs scene swing`, then `./nedo` with the files there) and wears the bikini's bottom under the dress. Its breasts have 0.3 of the firmness used in the long dance, some 0.8 kPa, close to values measured on women who move; they go up and down by about 3 cm there, instead of 1 cm.
+
+## Baking
+
+`npm run bake`, from the repository's root, builds the solver and runs its three steps for both dances. By hand, and to measure the result:
 
 ```
 cd demo/dance
@@ -25,7 +31,7 @@ python3 -I edge.py                                              # how far the sk
 node record.mjs out/dance.mp4                                   # the clip; needs the server and Chrome
 ```
 
-`out/` is git-ignored and takes about 600 MB. The network's weights are in `weights/`; `NEDO_WEIGHTS_DIR` names another folder. On macOS the solver uses Accelerate. Elsewhere, or with `NEDO_PORTABLE=1`, `portable.h` takes its place; that path has not been run on Linux yet.
+`out/` is git-ignored and takes about 750 MB. The network's weights are in `weights/`; `NEDO_WEIGHTS_DIR` names another folder. On macOS the solver uses Accelerate. Elsewhere, or with `NEDO_PORTABLE=1`, `portable.h` takes its place; that path has not been run on Linux yet.
 
 ## Hair and joints (Phase 4)
 

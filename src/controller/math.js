@@ -18,10 +18,25 @@ export const qx = (a) => [Math.sin(a / 2), 0, 0, Math.cos(a / 2)];
 export const qy = (a) => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
 export const qz = (a) => [0, 0, Math.sin(a / 2), Math.cos(a / 2)];
 export const qconj = (q) => [-q[0], -q[1], -q[2], q[3]];
-export function qmul(a, b, ...rest) {
-  const [ax, ay, az, aw] = a, [bx, by, bz, bw] = b;
-  const out = [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
-  return rest.length ? qmul(out, ...rest) : out;
+function qmul2(a, b) {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3], bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+export function qmul(a, b, c, d) {
+  let out = qmul2(a, b);
+  if (c !== undefined) {
+    out = qmul2(out, c);
+    if (d !== undefined) {
+      out = qmul2(out, d);
+      for (let i = 4; i < arguments.length; i++) out = qmul2(out, arguments[i]);
+    }
+  }
+  return out;
 }
 export const qnorm = (q) => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
 export function qrotate(q, v) {

@@ -7,8 +7,8 @@ import { beat } from '../lyrics.js';
 import { name } from '../titles.js';
 import { STAR } from './wardrobe.js';
 
-export const look = { paper: '#0e3f36', keyI: 4.6, skyI: 0.75, env: 0.8, rim: 1.8, rimWarm: 1.8, glowI: 20, from: [-0.62, 0.6, 0.78] };
-export const grade = { exposure: 1.05, bloom: 0.3 };
+export const look = { paper: '#123b34', keyI: 4.8, skyI: 0.48, env: 0.68, rim: 0.55, rimWarm: 1.35, glowI: 18, from: [-0.74, 0.58, 0.64] };
+export const grade = { exposure: 1.04, bloom: 0.24 };
 const JUMP = 49.12, SLOW = 50.08;
 /** Seconds since she got ready to jump: once from afar, then again up close and slow. */
 const since = (t) => (t < JUMP ? 1.4 : t < SLOW ? lerp(0.13, 0.74, (t - JUMP) / (SLOW - JUMP)) : 0.32 + (t - SLOW) * 0.55);
@@ -26,12 +26,12 @@ export const JEWELS = {
 };
 
 // fifteen piercings: the one who wears most of them, and no hair in the way
-const PUNK = { kind: 'woman', seed: 48, age: 30, height: 1.72, bmi: 20.8, bend: false, params: { skin: SKIN_TONES[6], hair: { style: 'bald' }, eyes: '#5a4326' }, outfit: { top: { type: 'tank', color: '#f0602c' }, bottom: { type: 'shorts', color: '#17191d' }, shoes: { type: 'none' }, hat: { type: 'beanie', color: '#e0a02c' } }, piercings: JEWELS.piercings };
+const PUNK = { kind: 'woman', seed: 48, age: 30, height: 1.72, bmi: 20.8, bend: false, params: { skin: SKIN_TONES[6], hair: { style: 'bald' }, eyes: '#5a4326' }, outfit: { top: { type: 'tanktop', color: '#cf5a32' }, bottom: { type: 'runshorts', color: '#17191d' }, shoes: { type: 'none' }, hat: { type: 'beanie', color: '#c89236' } }, piercings: JEWELS.piercings };
 const SITES = ['earlobe', 'upper lobe', 'eyebrow', 'nostril', 'septum', 'labret'];
 
 export function build({ people, cast, group }) {
   const punk = cast(PUNK);
-  const p = cast({ ...STAR, params: { ...STAR.params, hair: { style: 'bun', color: '#201713' } }, outfit: { top: { type: 'sundress', color: '#1d2430' }, bottom: { type: 'none' }, shoes: { type: 'dress', color: '#1c1817', sole: '#121010' } }, ...JEWELS });
+  const p = cast({ ...STAR, params: { ...STAR.params, hair: { style: 'bun', color: '#201713' } }, outfit: { top: { type: 'floraldress', color: '#1d2430', pattern: 'solid' }, bottom: { type: 'none' }, shoes: { type: 'dress', color: '#1c1817', sole: '#121010' } }, ...JEWELS });
   // the string of pearls, worked out once for the whole jump
   const times = Array.from({ length: 57 }, (_, i) => +(i * 0.025).toFixed(4)), frames = drapeNecklaceNedoString(people, p.c, { style: 'pearls', drop: 'short', captureTimes: times }).snapshots.map((s) => s.pts), n = frames[0].length, N = frames.length, END = times[N - 1]; console.info(`pearls: ${n} on the string, ${N} moments`);
   const pearls = new T3.InstancedMesh(new T3.SphereGeometry(0.0046, 28, 20), new T3.MeshPhysicalMaterial({ color: '#f7f0e4', roughness: 0.2, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08, iridescence: 0.35, iridescenceIOR: 1.4, sheen: 0.5, sheenColor: new T3.Color('#ffe2cf') }), n); pearls.castShadow = pearls.receiveShadow = true; pearls.frustumCulled = false; group.add(pearls);

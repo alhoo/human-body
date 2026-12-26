@@ -17,6 +17,7 @@ import {
   rampAt,
 } from '../src/ragdoll.js';
 import { SKIN_TONES } from '../src/vendor/params.js';
+import { steadyDraw } from './steadyDraw.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -67,6 +68,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(dark ? 0x1c2124 : 0xdbe0e2);
 
 const camera = new THREE.PerspectiveCamera(28, 1, 0.05, 60);
+const draw = steadyDraw(renderer, scene, camera, $('status'));
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -221,7 +223,7 @@ function buildActor() {
   anatomyData?.view?.dispose();
   anatomyData = null;
   savedSkinMats.clear();
-  actor?.dispose();
+  const before = actor;
 
   const isMale = state.sex === 'male';
   const isSenior = state.presetPerson === 'senior';
@@ -242,6 +244,8 @@ function buildActor() {
     },
   };
   actor = createHuman(people, opts);
+  actor.character.damages.prepare();
+  before?.dispose();
   actor.root.scale.setScalar(1 / actor.scaleFactor);
   actor.root.traverse((o) => {
     if (!o.isMesh) return;
@@ -704,17 +708,17 @@ function resize() {
 }
 new ResizeObserver(resize).observe(canvas.parentElement);
 
-let last = performance.now();
+let last = performance.now(), drawn = false;
 function tick(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (sim && state.playing) {
+  if (sim && state.playing && drawn) { // the crash waits for its picture
     let next = state.time + dt * state.playRate;
     if (next > state.duration) next = 0;
     applyTime(next);
   }
   controls.update();
-  renderer.render(scene, camera);
+  drawn = draw();
   requestAnimationFrame(tick);
 }
 
@@ -725,6 +729,8 @@ focusCamera('overview');
 
 try {
   [people, gaitData] = await Promise.all([loadHumans(undefined, { sexes: [state.sex] }), loadGait()]);
+  $('status').textContent = 'Simulating the crash…';
+  await new Promise((r) => setTimeout(r, 30)); // show it
   runSimulation();
   focusCamera('overview');
   requestAnimationFrame(tick);

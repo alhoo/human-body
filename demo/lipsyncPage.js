@@ -10,6 +10,7 @@ import {
   createLipSync,
   textToLipSync,
 } from '../src/lipSync.js';
+import { steadyDraw } from './steadyDraw.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -233,6 +234,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(dark ? 0x1e2425 : 0xdde1df);
 
 const camera = new THREE.PerspectiveCamera(22, 1, 0.03, 25);
+const draw = steadyDraw(renderer, scene, camera, $('status'));
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -635,7 +637,7 @@ async function init() {
       syncVisemeButtons();
     }
     controls.update();
-    renderer.render(scene, camera);
+    draw();
   });
 
   if (query.get('viseme')) toggleViseme(query.get('viseme'));

@@ -691,6 +691,8 @@ export function createWhiteBikini({ P0, faces, parent }) {
     addSkinStrap(strapCand, halterPts, { rNormal: 0.0016, rSide: 0.0034, lift: 0.0022, segs: 10 });
   }
 
+  const topStraps = group.children.filter((o) => o !== shellMesh);
+
   // 3. ONE continuous seamless white high-cut hip waistband sweeping from left front clasp -> over left iliac crest -> right across top of back triangle -> over right iliac crest -> right front clasp
   {
     const hipLoop = [];
@@ -859,8 +861,13 @@ export function createWhiteBikini({ P0, faces, parent }) {
     placeOnSkin(hipClaspR, skinAt, vHipR, vHipRUp, vHipRR, 0.0042, false, -0.72);
   }
 
-  function setVisible(visible) {
+  // what is left when only the bottom is worn, under a dress
+  const allIndex = geo.index, lowIndex = new THREE.BufferAttribute(Uint32Array.from(meshIdx.filter((_, i) => { const t = i - (i % 3); return [0, 1, 2].every((k) => bRestY[meshIdx[t + k]] < (gluteY + bustY) / 2); })), 1);
+  const ofTop = [...topStraps, backBow.group, neckBow.group, chestClasp];
+  function setVisible(visible, { top = true } = {}) {
     group.visible = Boolean(visible);
+    geo.setIndex(top ? allIndex : lowIndex);
+    for (const o of ofTop) o.visible = top;
     if (!visible) hasPrevBow = false;
   }
 

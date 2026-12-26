@@ -4,26 +4,30 @@ import { wear } from '../../../src/character.js';
 import { V, akimbo, bump, clamp, ease, lerp, shadows } from '../cast.js';
 import { pulse } from '../lyrics.js';
 import { name } from '../titles.js';
+import { faceOf } from '../../../src/faceShape.js';
 import { STAR_GENES } from './casting.js';
 
-export const look = { paper: '#e9a63a', keyI: 3.9, skyI: 1.25, env: 0.45, rimWarm: 1.3, from: [-0.5, 0.5, 0.86] };
-export const grade = { exposure: 0.96 };
+export const look = { paper: '#c99342', keyI: 4.6, skyI: 0.56, env: 0.28, rim: 0.30, rimWarm: 1.05, from: [-0.78, 0.56, 0.56] };
+export const grade = { exposure: 0.98 };
 /** The star of the second half: she comes back for the jewels and the finale. */
-export const STAR = { kind: 'woman', axillaHair: 'shaved', dna: STAR_GENES, seed: 48, age: 27, height: 1.73, bmi: 19.9, hipOut: 0.148, params: { skin: SKIN_TONES[4], hair: { style: 'bob', color: '#201713' }, eyes: '#3d281a' } };
+export const STAR = { kind: 'woman', axillaHair: 'shaved', dna: STAR_GENES, seed: 48, age: 27, height: 1.73, bmi: 19.9, hipOut: 0.148, params: { face: faceOf({ faceWidth: -0.2, jaw: -0.6, noseLength: -0.4, noseWidth: -1, noseBridge: 0.3, cheekbones: 1.6, lips: 1.2, mouthWidth: 0.7, eyeSize: 1.4, eyeSpacing: 0.3, eyeTilt: 1.4, cheekFullness: -0.2, brow: -1 }), lipTint: '#a1524c', skin: SKIN_TONES[4], hair: { style: 'bob', color: '#201713' }, eyes: '#3d281a' } };
+const SNEAKERS = { type: 'sneakers', color: '#f2eee6', sole: '#faf8f2' }, NONE = { type: 'none' }, DRESS = { top: { type: 'floraldress' }, bottom: NONE, shoes: SNEAKERS, hat: NONE };
+// when, what the label says, the clothes, and how far out her hands rest on her hips in them. The song names the last four.
 const LOOKS = [
-  [37.0, 'raincoat', { top: { type: 'raincoat', color: '#ffd23c' }, inner: { type: 'turtleneck', color: '#f4eee0' }, bottom: { type: 'leggings', color: '#22303c' }, shoes: { type: 'wellies', color: '#c8412f', sole: '#181c1a' } }],
-  [38.51, 'hoodie, joggers', { top: { type: 'hoodie', color: '#3b7d72' }, bottom: { type: 'joggers', color: '#2b3138' }, shoes: { type: 'sneakers', color: '#f4efe6', sole: '#ffffff', laces: '#e0522e' }, hat: { type: 'bobble', color: '#e0522e', color2: '#f4eee0' } }],
-  [39.0, 'leather, pleats', { top: { type: 'leather', color: '#1f1b1c' }, inner: { type: 'tee', color: '#f4eee0' }, bottom: { type: 'pleated', color: '#a3321f' }, shoes: { type: 'boots', color: '#1b1817', sole: '#121010' } }],
-  [39.52, 'plaid flannel', { top: { type: 'flannel', color: '#a8301f', color2: '#1c2226', pattern: 'plaid' }, bottom: { type: 'jeans', color: '#2f4a70' }, shoes: { type: 'boots', color: '#5c3a21', sole: '#201a16' }, hat: { type: 'hardhat', color: '#f4eee0' }, gloves: { type: 'work', color: '#7c5d3f' } }],
-  [40.68, 'trench coat', { top: { type: 'trenchcoat', color: '#c9a877', open: 0.7 }, inner: { type: 'sweater', color: '#243542', color2: '#efe9dc', pattern: 'stripes' }, bottom: { type: 'trousers', color: '#222730' }, shoes: { type: 'dress', color: '#3b2416', sole: '#181c1a' }, hat: { type: 'fedora', color: '#332b26' } }],
-  [41.34, 'floral dress', { top: { type: 'sundress', color: '#1f5a5c', color2: '#ffd9a0', pattern: 'floral' }, bottom: { type: 'none' }, shoes: { type: 'sneakers', color: '#f2eee6', sole: '#faf8f2' }, hat: { type: 'none' } }],
-  [42.8, 'boxing gloves', { top: { type: 'sundress', color: '#1f5a5c', color2: '#ffd9a0', pattern: 'floral' }, bottom: { type: 'none' }, shoes: { type: 'sneakers', color: '#f2eee6', sole: '#faf8f2' }, hat: { type: 'none' }, gloves: { type: 'boxing', color: '#d42a20' } }],
+  [37.0, 'nurse scrubs', { top: { type: 'scrubtop' }, bottom: { type: 'scrubpants' }, shoes: SNEAKERS }, 0.17],
+  [38.51, 'field jacket, camo', { top: { type: 'fieldjacket' }, inner: { type: 'boxytee', color: '#d8d3c7' }, bottom: { type: 'cargotrousers', pattern: 'camo' }, shoes: { type: 'boots', color: '#3a2c20', sole: '#1c1713' } }, 0.185],
+  [39.0, 'denim mini, crop top', { top: { type: 'croptop', color: '#7a1c2c' }, bottom: { type: 'pleatedmini' }, shoes: { type: 'boots', color: '#1b1817', sole: '#121010' } }, 0.155],
+  [39.52, 'plaid flannel', { top: { type: 'plaidshirt' }, bottom: { type: 'bluejeans' }, shoes: { type: 'boots', color: '#5c3a21', sole: '#201a16' }, hat: { type: 'hardhat', color: '#f4eee0' }, gloves: { type: 'work', color: '#7c5d3f' } }, 0.17],
+  [40.68, 'trench coat', { top: { type: 'trench' }, inner: { type: 'boxytee', color: '#f2ede1', color2: '#243542', pattern: 'stripes' }, bottom: { type: 'bluejeans', color: '#23272f' }, shoes: { type: 'dress', color: '#3b2416', sole: '#181c1a' }, hat: { type: 'fedora', color: '#332b26' } }, 0.185],
+  [41.34, 'floral dress', DRESS, 0.155],
+  [42.8, 'boxing gloves', { ...DRESS, gloves: { type: 'boxing', color: '#d42a20' } }, 0.155],
 ];
 const PUNCH = 43.8;
 
 export function build({ people, cast, set }) {
-  const p = cast({ ...STAR, outfit: LOOKS[0][2], bend: false }); p.hipOut = STAR.hipOut; let worn = 0; const { rail } = set.props;
-  const dress = (i) => { if (i === worn) return; worn = i; wear(people, p.c, LOOKS[i][2]); shadows(p.root); };
+  const p = cast({ ...STAR, outfit: LOOKS.at(-1)[2] }); let worn = LOOKS.length - 1; const { rail } = set.props;
+  const dress = (i) => { p.hipOut = LOOKS[i][3]; if (i === worn) return; worn = i; wear(people, p.c, LOOKS[i][2]); shadows(p.root); };
+  for (let i = LOOKS.length - 2; i >= 0; i--) dress(i); // cut, sewn and draped now: she changes in the middle of a turn
 
   function update(t, s) {
     const i = Math.max(0, LOOKS.findLastIndex(([a]) => t >= a)); dress(i); rail.visible = true; rail.position.set(-1.35, 0, -0.95); rail.rotation.y = 0.32;
@@ -54,7 +58,7 @@ export const shots = [
   { id: 'rail', a: 38.14, moments: 6, samples: 24, cam: (t, u) => ({ pos: [lerp(-0.55, 0.5, u), 1.05, lerp(4.5, 4.2, u)], at: [-0.12, 0.96, 0], focus: [0, 1.2, 0.1], fov: 28, lens: 0.02, radius: 2 }) },
   { id: 'runway', a: 39.42, moments: 6, samples: 24, cam: (t, u) => ({ pos: [lerp(0.5, -0.3, u), 1.18, lerp(3.35, 3.1, u)], at: [-0.04, 1.08, 0], focus: [0, 1.3, 0.1], fov: 31, lens: 0.02, radius: 1.8 }) },
   { id: 'wait', a: 41.98, moments: 3, samples: 28, cam: (t, u, A) => ({ pos: [-0.02, 1.46, lerp(1.34, 1.26, u)], at: [-0.05, 1.43, 0.2], focus: A.p.at('right_hand_middle_1').lerp(A.p.at('R_Hand'), 0.4).add(V(0, 0, 0.02)).toArray(), fov: 28, lens: 0.0045, radius: 1.1 }) },
-  { id: 'gloves', look: { skyI: 1.25, hemiI: 0.22 }, a: 42.78, moments: 6, samples: 24, cam: (t, u, A) => { const pop = 0.12 * Math.exp(-(t - 42.78) * 14); return { pos: [0.02, 1.44, 1.72 + pop], at: [0, 1.4, 0.05], focus: A.p.eyes().toArray(), fov: 30, lens: 0.011, radius: 1.3, shake: 0.02 * (bump(t, 43.18, 0.05) + bump(t, 43.44, 0.05)) }; } },
+  { id: 'gloves', look: { skyI: 0.64, hemiI: 0.10 }, a: 42.78, moments: 6, samples: 24, cam: (t, u, A) => { const pop = 0.12 * Math.exp(-(t - 42.78) * 14); return { pos: [0.02, 1.44, 1.72 + pop], at: [0, 1.4, 0.05], focus: A.p.eyes().toArray(), fov: 30, lens: 0.011, radius: 1.3, shake: 0.02 * (bump(t, 43.18, 0.05) + bump(t, 43.44, 0.05)) }; } },
 ];
 
-name(38.2, 39.4, 'A wardrobe that fits everyone', 'human-body/character'); name(42.05, 42.76, 'Palm lines and creases', 'human-body/handLook'); name(39.55, 41.9, 'Plaid, floral, stripes, denim', 'human-body/character');
+name(38.2, 39.4, 'Clothes made from patterns', 'human-body/character'); name(42.05, 42.76, 'Palm lines and creases', 'human-body/handLook'); name(39.55, 41.9, 'Cut, sewn and draped on her', 'human-body/character');

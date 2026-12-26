@@ -34,6 +34,9 @@ const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
 const flat = (a, n) => add(a, n, -dot(a, n));
 const mix = (a, b, t) => a + (b - a) * t;
 
+/** A hair without pigment, linear: a dull silver among dark hairs, near white on a head that has mostly gone grey. */
+const greyAt = (share) => { const v = mix(0.36, 0.68, smoothstep(0.2, 0.7, share)); return [v, v * 0.975, v * 0.93]; };
+
 let _clumpTex = null;
 
 /**
@@ -93,26 +96,32 @@ export function hairClumpTexture() {
   const shade = new Float32Array(W * H).fill(0.58);
 
   const cols = [
-    { n: 96, lo: 0.68, hi: 0.992, w: 2.95, pull: 0.42, rootFade: 0.0, start: 0.0 },
-    { n: 48, lo: 0.56, hi: 0.985, w: 2.25, pull: 0.48, rootFade: 0.0, start: 0.0 },
-    { n: 16, lo: 0.46, hi: 0.960, w: 1.50, pull: 0.30, rootFade: 0.020, start: 0.004 },
-    { n: 3, lo: 0.66, hi: 0.980, w: 1.15, pull: 0.14, rootFade: 0.025, start: 0.006 },
+    { n: 110, lo: 0.74, hi: 0.992, w: 2.80, pull: 0.50, rootFade: 0.0, start: 0.0, locks: 8, tone: 0.30 },
+    { n: 64, lo: 0.66, hi: 0.985, w: 2.05, pull: 0.72, rootFade: 0.032, start: 0.018, locks: 7, tone: 0.40 },
+    { n: 26, lo: 0.52, hi: 0.960, w: 1.55, pull: 0.78, rootFade: 0.038, start: 0.020, locks: 5, tone: 0.36 },
+    { n: 3, lo: 0.66, hi: 0.980, w: 1.15, pull: 0.14, rootFade: 0.025, start: 0.006, locks: 3, tone: 0.10 },
   ];
 
   cols.forEach((cfg, col) => {
-    const subClusters = [0.20, 0.40, 0.60, 0.80].map((u) => CW * (u + (r() - 0.5) * 0.06));
+    // A card is a handful of locks lying side by side. They differ in tone and in length, so the card still reads as
+    // hair (streaks, a ragged end) when it is so small on screen that its single fibres average out.
+    const locks = Array.from({ length: cfg.locks }, (_, j) => ({
+      x: 10 + ((j + 0.5 + (r() - 0.5) * 0.42) / cfg.locks) * (CW - 20),
+      tone: 1 - cfg.tone * r(),
+      long: 0.70 + 0.30 * r(),
+    }));
     for (let s = 0; s < cfg.n; s++) {
       const u0 = cfg.n <= 4
         ? 0.28 + 0.44 * (s / Math.max(1, cfg.n - 1)) + (r() - 0.5) * 0.10
         : (s + 0.5 + (r() - 0.5) * 1.25) / cfg.n;
       const x0 = 8 + clamp(u0, 0.015, 0.985) * (CW - 16);
       const start = cfg.start * r();
-      const end = cfg.lo + (cfg.hi - cfg.lo) * (r() ** 0.70);
+      const lock = locks.reduce((a, b) => (Math.abs(b.x - x0) < Math.abs(a.x - x0) ? b : a));
+      const end = (cfg.lo + (cfg.hi - cfg.lo) * (r() ** 0.70)) * lock.long;
       const wid = cfg.w * (0.68 + 0.64 * r());
-      const tone = 0.64 + 0.34 * r();
-      const targetX = subClusters[s % subClusters.length];
-      const tipX = mix(x0, targetX, cfg.pull * (0.55 + 0.45 * r())) + (r() - 0.5) * 22;
-      const splayEnd = (r() - 0.5) * 16;
+      const tone = (0.76 + 0.24 * r()) * lock.tone;
+      const tipX = mix(x0, lock.x, cfg.pull * (0.70 + 0.30 * r())) + (r() - 0.5) * 9;
+      const splayEnd = (r() - 0.5) * 14;
       const ph = r() * Math.PI * 2;
       const wob = (1.0 + r() * 2.8) * (col >= 2 ? 1.35 : 1);
 
@@ -174,17 +183,14 @@ export function hairClumpTexture() {
     const nw = Math.max(1, w >> 1), nh = Math.max(1, h >> 1);
     const na = new Float32Array(nw * nh), ns = new Float32Array(nw * nh);
     for (let y = 0; y < nh; y++) {
+      const y0 = Math.min(h - 1, y * 2) * w, y1 = Math.min(h - 1, y * 2 + 1) * w;
       for (let x = 0; x < nw; x++) {
-        let sa = 0, ss = 0, sw = 0;
-        for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-          const o = Math.min(h - 1, y * 2 + dy) * w + Math.min(w - 1, x * 2 + dx);
-          const wt = a[o] + 0.02;
-          sa += a[o];
-          ss += s[o] * wt;
-          sw += wt;
-        }
-        na[y * nw + x] = sa * 0.25;
-        ns[y * nw + x] = ss / sw;
+        const x0 = Math.min(w - 1, x * 2), x1 = Math.min(w - 1, x * 2 + 1);
+        const o00 = y0 + x0, o10 = y0 + x1, o01 = y1 + x0, o11 = y1 + x1;
+        const a00 = a[o00], a10 = a[o10], a01 = a[o01], a11 = a[o11];
+        const w00 = a00 + 0.02, w10 = a10 + 0.02, w01 = a01 + 0.02, w11 = a11 + 0.02;
+        na[y * nw + x] = (a00 + a10 + a01 + a11) * 0.25;
+        ns[y * nw + x] = (s[o00] * w00 + s[o10] * w10 + s[o01] * w01 + s[o11] * w11) / (w00 + w10 + w01 + w11);
       }
     }
     a = na; s = ns; w = nw; h = nh;
@@ -228,7 +234,7 @@ class HairBuilder {
   addRibbon(pts, {
     width, col = 0, shade = 1, layer = 0.5, roll = 0, taper = 0.82, rootAO = 0.48, twist = 0,
     pigment = null, balayage = null, hlStart = 0.28, hlAmp = 0.7, rootSoft = 0,
-    group = 0, rigidHead = false, outCenter = null, isGrey = false,
+    group = 0, rigidHead = false, outCenter = null, isGrey = false, grey = null,
   }) {
     if (pts.length > 2 && !rigidHead && !outCenter) {
       const lerp3 = (a, b, f) => [mix(a[0], b[0], f), mix(a[1], b[1], f), mix(a[2], b[2], f)];
@@ -278,7 +284,7 @@ class HairBuilder {
       }
 
       const fan = smoothstep(0, rootLen, arc[i]);
-      const rootA = rootSoft > 0 ? mix(0.30, 1.0, smoothstep(0, rootSoft, arc[i])) : 1.0;
+      const rootA = rootSoft > 0 ? mix(0.04, 1.0, smoothstep(0, rootSoft, arc[i])) : 1.0;
       const hw = 0.5 * width * (0.68 + 0.32 * fan) * (1 - taper * (t ** 1.85));
       const domeMix = mix(0.88, 0.45, smoothstep(0.0, 0.42, t));
       const m = unit(add(n, out, domeMix * 2.2));
@@ -298,9 +304,9 @@ class HairBuilder {
         const layerAO = 0.74 + 0.26 * smoothstep(0, 0.92, layer);
         const rootGrow = mix(Math.max(rootAO, 0.72), 1, smoothstep(0, rootShadeLen, arc[i]));
         const gVal = 0.88 * shade * layerAO * rootGrow;
-        const cr = mix(pigment[0], 0.74, 0.86) * gVal;
-        const cg = mix(pigment[1], 0.73, 0.86) * gVal;
-        const cb = mix(pigment[2], 0.71, 0.86) * gVal;
+        const cr = mix(pigment[0], grey[0], 0.86) * gVal;
+        const cg = mix(pigment[1], grey[1], 0.86) * gVal;
+        const cb = mix(pigment[2], grey[2], 0.86) * gVal;
         this.C.push(cr, cg, cb, rootA, cr, cg, cb, rootA);
       } else if (balayage) {
         const { rootC, midC, hiC } = balayage;
@@ -364,6 +370,13 @@ class HairBuilder {
   }
 }
 
+/** One size of the clump map finer than the screen asks for: averaged down to the pixel, a card of hair is a flat chip. */
+export const HAIR_MAP_GLSL = /* glsl */`
+#ifdef USE_MAP
+  diffuseColor *= texture2D( map, vMapUv, -1.0 );
+#endif
+`;
+
 // Marschner R / TT / TRT longitudinal + azimuthal fiber scattering + Dual-Scattering multiple-scatter approximation
 const HAIR_ANISO_GLSL = /* glsl */`
 varying vec3 vHairDir;
@@ -378,10 +391,10 @@ void RE_Direct_Hair( const in IncidentLight directLight, const in vec3 geometryP
 
   // Dual-scattering multiple-scattering diffuse + forward pigment transmittance (Zinke et al. 2008)
   float rawNdl = dot( N, L );
-  float pigmentLuma = clamp( dot( material.diffuseColor, vec3( 0.3333 ) ), 0.01, 1.0 );
-  float multiScatter = 1.0 + 0.55 * sqrt( pigmentLuma );
-  float wrapDiff = clamp( ( rawNdl + 0.38 ) / 1.38, 0.0, 1.0 );
-  reflectedLight.directDiffuse += wrapDiff * multiScatter * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 0.48 + 0.52 * vHairLayer );
+  float pigmentLuma = clamp( dot( material.diffuseColor, vec3( 0.3333 ) ), 0.005, 1.0 );
+  float multiScatter = 1.0 + 0.30 * sqrt( pigmentLuma );
+  float wrapDiff = clamp( ( rawNdl + 0.34 ) / 1.34, 0.0, 1.0 );
+  reflectedLight.directDiffuse += wrapDiff * multiScatter * directLight.color * BRDF_Lambert( material.diffuseContribution ) * ( 0.62 + 0.38 * vHairLayer );
 
   // Marschner R (cuticle reflection), TRT (colored internal bounce), and TT (forward azimuthal transmission)
   vec3 H = normalize( L + V );
@@ -403,21 +416,22 @@ void RE_Direct_Hair( const in IncidentLight directLight, const in vec3 geometryP
   float azR = sqrt( max( 0.0, 0.5 + 0.5 * cosPhi ) );
   float azTT = pow( max( 0.0, 0.5 - 0.5 * cosPhi ), 2.2 );
 
-  float dirAtten = smoothstep( -0.05, 0.40, rawNdl );
-  float outerMask = smoothstep( 0.20, 0.92, vHairLayer );
-  float lobeR = pow( sinR, 92.0 ) * ( 0.55 + 0.45 * azR ) * dirAtten * ( 0.24 + 0.76 * outerMask );
-  float lobeTRT = pow( sinTRT, 28.0 ) * dirAtten * ( 0.22 + 0.78 * outerMask );
-  float lobeTT = pow( sinTT, 18.0 ) * azTT * smoothstep( 0.30, 1.0, vHairLayer );
+  float dirAtten = smoothstep( 0.02, 0.46, rawNdl );
+  float outerMask = smoothstep( 0.24, 0.94, vHairLayer );
+  float lobeR = pow( sinR, 76.0 ) * ( 0.55 + 0.45 * azR ) * dirAtten * ( 0.20 + 0.80 * outerMask );
+  float lobeTRT = pow( sinTRT, 32.0 ) * dirAtten * ( 0.18 + 0.82 * outerMask );
+  float lobeTT = pow( sinTT, 18.0 ) * azTT * smoothstep( 0.34, 1.0, vHairLayer );
 
-  vec3 coolCuticle = vec3( 0.029, 0.0285, 0.028 );
-  vec3 warmInternal = material.diffuseColor * 1.82 + vec3( 0.022, 0.012, 0.006 );
-  vec3 transColor = sqrt( max( vec3( 0.002 ), material.diffuseColor ) ) * 0.14;
+  // Pigment-proportional TRT and restrained cuticle Fresnel prevent dark/black hair from blowing out to tan/silver glare.
+  vec3 coolCuticle = vec3( 0.0155, 0.0150, 0.0145 ) * ( 0.42 + 0.58 * sqrt( pigmentLuma ) );
+  vec3 warmInternal = material.diffuseColor * ( 0.56 + 0.24 * ( 1.0 - pigmentLuma ) ) + vec3( 0.0025, 0.0014, 0.0007 ) * sqrt( pigmentLuma );
+  vec3 transColor = sqrt( max( vec3( 0.002 ), material.diffuseColor ) ) * 0.085;
 
-  float backLight = pow( saturate( dot( -V, L ) * 0.55 + 0.45 ), 2.4 );
-  float fresnelRim = pow( 1.0 - abs( dot( N, V ) ), 3.2 );
+  float backLight = pow( saturate( dot( -V, L ) * 0.55 + 0.45 ), 2.6 );
+  float fresnelRim = pow( 1.0 - abs( dot( N, V ) ), 3.4 );
   float sinTL = sqrt( max( 0.0, 1.0 - dot( T, L ) * dot( T, L ) ) );
-  float rimOuter = smoothstep( 0.34, 1.0, vHairLayer );
-  vec3 rimScatter = ( coolCuticle * 0.85 + warmInternal * 0.95 + transColor * lobeTT ) * backLight * ( 0.35 + 0.65 * fresnelRim ) * sinTL * rimOuter * 1.35;
+  float rimOuter = smoothstep( 0.40, 1.0, vHairLayer );
+  vec3 rimScatter = ( coolCuticle * 0.72 + warmInternal * 0.75 + transColor * lobeTT ) * backLight * ( 0.30 + 0.70 * fresnelRim ) * sinTL * rimOuter * 0.55;
 
   reflectedLight.directSpecular += directLight.color * ( coolCuticle * lobeR + warmInternal * lobeTRT + rimScatter );
 }
@@ -449,11 +463,11 @@ export function createHairStrandMaterial(hex, {
     alphaTest,
     alphaToCoverage: true,
     side: THREE.DoubleSide,
-    roughness: 0.54,
+    roughness: 0.58,
     metalness: 0,
     ior: 1.55,
-    specularIntensity: 0.28,
-    envMapIntensity: 0.18,
+    specularIntensity: 0.20,
+    envMapIntensity: 0.10,
   });
   mat.userData.deepOpacity = deepOpacity;
   mat.onBeforeCompile = (shader) => {
@@ -470,6 +484,7 @@ export function createHairStrandMaterial(hex, {
         vHairLayer = hairTang.w;
         vHairUv = uv;`);
     shader.fragmentShader = shader.fragmentShader
+      .replace('#include <map_fragment>', HAIR_MAP_GLSL)
       .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${HAIR_ANISO_GLSL}`);
   };
   mat.customProgramCacheKey = () => `hb-hair-${kind}-${alphaTest}-${vertexColorTint ? 1 : 0}`;
@@ -520,18 +535,19 @@ export function buildRealisticHair(character, { groomSpec = null } = {}) {
   const useVertexPigment = !!balayage || explicitMelanin || greyFrac > 0.005;
   const rGrey = rng(((params.seed || 1) * 1597334677 + 911) >>> 0 || 23);
 
+  const grey = greyAt(greyFrac);
   const mainBuilder = new HairBuilder(host, groom.S);
   const fineBuilder = new HairBuilder(host, groom.S);
 
+  // A card stands for dozens of hairs, so it takes on the mean of their colours; the single grey hairs lie on top, below.
   for (const rb of groom.mainRibbons) {
     const p0 = rb.pts[0];
-    const templeBias = Math.abs(p0[0] - groom.S.xMid) > 0.045 * groom.S.k ? 1.25 : 0.90;
-    const isGrey = greyFrac > 0 && rGrey() < greyFrac * templeBias;
+    const templeBias = Math.abs(p0[0] - groom.S.xMid) > 0.045 * groom.S.k ? 1.35 : 0.85;
+    const pale = greyFrac > 0 ? clamp(greyFrac * templeBias * mix(0.25 + 0.75 * rGrey(), 0.7 + 0.6 * rGrey(), smoothstep(0.2, 0.7, greyFrac)), 0, 0.96) : 0;
     mainBuilder.addRibbon(rb.pts, {
       ...rb,
-      balayage: isGrey ? null : balayage,
-      pigment: useVertexPigment ? baseLinear : null,
-      isGrey,
+      balayage,
+      pigment: useVertexPigment ? baseLinear.map((v, d) => mix(v, grey[d], pale)) : null,
     });
   }
 
@@ -541,9 +557,11 @@ export function buildRealisticHair(character, { groomSpec = null } = {}) {
     const isGrey = greyFrac > 0 && rGrey() < greyFrac * templeBias;
     fineBuilder.addRibbon(rb.pts, {
       ...rb,
+      width: isGrey ? Math.min(rb.width, 0.0008 * groom.S.k) : rb.width,
       balayage: isGrey ? null : balayage,
       pigment: useVertexPigment ? baseLinear : null,
       isGrey,
+      grey,
     });
   }
 

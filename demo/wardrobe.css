@@ -1,0 +1,11 @@
+/* The wardrobe page: a pale studio, as in a shop's product photographs. */
+.stage { background: #d9d9d8; }
+.stage canvas { cursor: grab; }
+.stage canvas:active { cursor: grabbing; }
+.stage #status { color: #4a5250; }
+.lead { margin: -6px 0 16px; color: var(--muted); }
+.looks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.looks button { white-space: normal; text-align: left; padding: 8px 12px; }
+.swatch { display: flex; align-items: center; gap: 12px; padding: 6px 0; cursor: pointer; }
+.swatch input { width: 44px; height: 32px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); cursor: pointer; }
+#facts { grid-template-columns: 1fr 1fr; }

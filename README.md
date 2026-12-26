@@ -38,6 +38,7 @@ Then open:
 - <http://127.0.0.1:8833/site/> — website with the 73-second film, rendered by the engine
 - <http://127.0.0.1:8833/demo/index.html> — parametric body shape sliders & skin marks
 - <http://127.0.0.1:8833/demo/anatomy.html> — internal anatomy viewer with live cross-section planes
+- <http://127.0.0.1:8833/demo/wardrobe.html> — clothes sewn from patterns and draped on the body: T-shirt, long sleeve, scrubs, field jacket, plaid wool jacket, flannel shirt, trench coat, floral dress, running and training kit, cargos, pleated mini, knitted beanie; standing and walking
 - <http://127.0.0.1:8833/demo/damage.html> — dermatological skin damage lab (inflict, inspect & heal)
 - <http://127.0.0.1:8833/demo/collision.html> — car collision & multi-tissue trauma lab (skin, tendons, muscles, bones)
 - <http://127.0.0.1:8833/demo/lipsync.html> — interactive lip sync lab (formant voice, hybrid/pure audio, live mic & 15-viseme audition)
@@ -55,7 +56,7 @@ The dance demo and one act of the live film play back a simulation that is too l
 npm run bake
 ```
 
-This builds the solver with `clang` and writes about 600 MB to `demo/dance/out/`. Expect a quarter of an hour or more. Finished steps are kept if you run it again; `npm run bake -- --force` starts over. It needs macOS with the Xcode command line tools, or Linux with `clang` and `libblocksruntime-dev`. The Linux path is new and has only been tried on macOS so far (`NEDO_PORTABLE=1 npm run bake`). Details: [demo/dance/README.md](demo/dance/README.md).
+This builds the solver with `clang` and writes about 750 MB to `demo/dance/out/`. Expect 20 minutes or more. Finished steps are kept if you run it again; `npm run bake -- --force` starts over. It needs macOS with the Xcode command line tools, or Linux with `clang` and `libblocksruntime-dev`. The Linux path is new and has only been tried on macOS so far (`NEDO_PORTABLE=1 npm run bake`). Details: [demo/dance/README.md](demo/dance/README.md).
 
 ---
 
@@ -123,7 +124,7 @@ scene.add(hair.group);
 
 // Per frame:
 walk.pose(seconds);
-bend.update();
+bend.update({ live: true }); // `bend.update()` for a still picture: slower, and settled at once
 hair.update(dt);
 ```
 
@@ -196,6 +197,7 @@ lipSync.update(dt);
 ### 5. Internal Anatomy, Skin Marks, Damages & Adornments
 
 - **`human-body/anatomy`, `human-body/anatomyRig`, `human-body/anatomyView`, `human-body/section`** — Fit bones, muscles, organs, and subcutaneous fat inside any adult body envelope, rig them to the skeleton, and slice with arbitrary cross-section planes.
+- **`human-body/muscleForce`, `human-body/jointLoads`, `human-body/skinVeil`** — How hard each of about 50 muscles pulls, left and right, while a body moves, worked out from its movement, weight and muscle size. `human-body/squat`, `human-body/lunge`, `human-body/curl` and `human-body/pushUp` make movements to look at, fitted to any body; a walk of `createGait` works too. `view.setEffort(muscleForces(actor, inside, walk).at(t))` lets the muscles of an anatomy view glow by it, and `createSkinVeil(character)` fades the skin above them. See it at `demo/anatomy.html?work=walk` (or `squat`, `lunge`, `curl`, `pushup`).
 - **`human-body/beardLook`** — Realistic 3D facial hair (`beard: 'full'` or `{ style, color, grey, length, density, curl, cheekLine, neckLine, moustache, soulPatch }`, plus independent `moustache` / `mustache` and `character.setMoustache(...)` / `character.setMustache(...)`) across 10 beard styles (`none`, `shadow`, `stubble`, `short`, `moustache`, `goatee`, `vanDyke`, `mutton`, `full`, `long`) and 10 moustache styles (`none`, `shadow`, `stubble`, `natural`, `chevron`, `pencil`, `handlebar`, `walrus`, `horseshoe`, `english`) including beardstaches (e.g. `{ beard: 'stubble', moustache: 'chevron' }`), waxed handlebar/english wings, dermal 5-o'clock follicle shadow, androgenic clump atlas, Marschner/Kajiya-Kay strand shading, age-coupled salt-and-pepper greying, collar draping, and live FACS jaw/lip/smile expression lockstep via `character.setBeard(...)`.
 - **`human-body/faceExpression`** — FACS facial expression rig driving lids, brows, lashes, cheeks, jaw/dental arches, articulated 3D tongue, speech channels (`lipFunnel`, `lipStretch`, `lipPress`, `lowerLipTuck`, `jawForward`), blush, and cornea-safe blinks.
 - **`human-body/skinMarks`** — Procedural dermatological moles and congenital birthmarks anchored in stationary 3D rest space across `head` and `body`.
@@ -276,6 +278,15 @@ controller.update(dt);
 | `human-body/anatomyRig` | `src/anatomyRig.js` |
 | `human-body/anatomyView` | `src/anatomyView.js` |
 | `human-body/section` | `src/section.js` |
+| `human-body/jointLoads` | `src/jointLoads.js` |
+| `human-body/muscleForce` | `src/muscleForce.js` |
+| `human-body/skinVeil` | `src/skinVeil.js` |
+| `human-body/squat` | `src/squat.js` |
+| `human-body/lunge` | `src/lunge.js` |
+| `human-body/curl` | `src/curl.js` |
+| `human-body/pushUp` | `src/pushUp.js` |
+| `human-body/dumbbells` | `src/dumbbells.js` |
+| `human-body/poser` | `src/poser.js` |
 | `human-body/model/*` | `model/*` (~36 MB data, bundled Shuffle/Salsa clips & WASM assets) |
 
 ---
@@ -295,6 +306,7 @@ Runs every suite in `test/*.test.mjs` with Node's built-in test runner. That tak
 - **Adults only (18–90):** The underlying shape model covers adults only; passing an age under 18 returns `shape: null`.
 - **Body fat estimate:** Reported body fat is estimated from height and waist circumference using Relative Fat Mass (Woolcott & Bergman 2018), not volumetric integration of the mesh.
 - **Not for medical use:** Anatomy fitting and dermatological shading are intended for graphics, look-dev, and visualization, not clinical diagnosis.
+- **Muscle forces are estimates:** They follow from the movement, not from measurements. Muscles that brace a joint from both sides, tendons that store energy, and what a muscle loses by being short, long or fast are left out. Walking, squats, lunges, curls and push-ups are worked out; the levers of arm and trunk muscles are typical values that have not been checked one by one. A movement can ask more than a person has: the muscles then show full effort and `undone` says what is missing.
 - **Model weight size:** `model/` ships ~35 MB of binary data, including ~14 MB of male and female internal anatomy atlases.
 
 ---

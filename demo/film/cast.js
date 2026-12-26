@@ -32,7 +32,7 @@ export function performer(people, learned, { bend = true, blink = 1, parent, ...
     actor, c, root, by, bone, at, flesh, who,
     place(x, z, yaw = 0, y = 0) { root.position.set(x, y, z); root.rotation.set(0, yaw, 0); root.updateMatrixWorld(true); return p; },
     /** Take up a pose: standing at ease unless another is given. */
-    begin(t, pose = null) { p.brow = null; lifted.L = lifted.R = 0; for (const s of ['L', 'R']) fingers[s] = { curl: [0.15, 0.2, 0.22, 0.24, 0.26], spread: 0.1 }; (pose ?? ((s) => poseIdle(actor, s + seed * 1.7)))(t); root.updateMatrixWorld(true); return p; },
+    begin(t, pose = null) { p.brow = null; lifted.L = lifted.R = 0; for (const s of ['L', 'R']) fingers[s] = { curl: [0.02, -0.06, 0.0, 0.06, 0.12], spread: -0.06 }; (pose ?? ((s) => poseIdle(actor, s + seed * 1.7)))(t); root.updateMatrixWorld(true); return p; },
     /** Turn a bone by degrees, on top of its pose. */
     turn(name, x = 0, y = 0, z = 0, w = 1) { bone(name).quaternion.premultiply(q1.setFromEuler(e1.set(x * w * DEG, y * w * DEG, z * w * DEG, 'YXZ'))); return p; },
     set(name, x, y, z, w = 1) { q1.setFromEuler(e1.set(x * DEG, y * DEG, z * DEG, 'YXZ')); bone(name).quaternion.slerp(q1, w); return p; },
@@ -56,8 +56,8 @@ export function performer(people, learned, { bend = true, blink = 1, parent, ...
       if (!s) { s = { d: Infinity }; for (const m of [c.meshes.head, c.meshes.body]) { const r = m.geometry.getAttribute('restPos'); if (r) for (let i = 0; i < r.count; i++) { const d = (r.getX(i) - restPos[0]) ** 2 + (r.getY(i) - restPos[1]) ** 2 + (r.getZ(i) - restPos[2]) ** 2; if (d < s.d) { s.d = d; s.m = m; s.i = i; } } } spots.set(key, s); }
       root.updateMatrixWorld(true); s.m.skeleton.update(); const point = s.m.getVertexPosition(s.i, V()).applyMatrix4(s.m.matrixWorld), b = s.m.skeleton.bones[s.m.geometry.getAttribute('skinIndex').getX(s.i)]; return { point, normal: V(...restNorm).normalize().transformDirection(b.matrixWorld) };
     },
-    /** Bring a wrist to a point of the world, the elbow towards `pole` (a direction). */
-    reach(side, goal, pole, w = 1) {
+    /** Bring a wrist to a point of the world, the elbow towards `pole` (a direction). `via`: a turn of the upper arm that a half-done reach swings past; without it an arm that starts nearly opposite may change its way from one frame to the next. */
+    reach(side, goal, pole, w = 1, via = null) {
       if (w <= 0) return p; p.update(); const up = bone(`${side}_UpperArm`), fore = bone(`${side}_Forearm`), hand = bone(`${side}_Hand`), a = at(`${side}_UpperArm`).distanceTo(at(`${side}_Forearm`)), b = at(`${side}_Forearm`).distanceTo(at(`${side}_Hand`)), u0 = up.quaternion.clone(), f0 = fore.quaternion.clone();
       const plan = () => { // shoulder, elbow and wrist. An arm nears its full length softly: a locked elbow snaps
         const S = at(`${side}_UpperArm`), to = goal.clone().sub(S), far = (a + b) * 0.93, give = (a + b) * 0.065, want = Math.max(to.length(), Math.abs(a - b) + 0.02), d = want < far ? want : far + give * (1 - Math.exp((far - want) / give)); to.normalize();
@@ -71,7 +71,7 @@ export function performer(people, learned, { bend = true, blink = 1, parent, ...
       const rest = fore.position.clone(), restFore = hand.position.clone(), arm = E.clone().sub(S), lower = T.clone().sub(E), R = basis(m1, arm, lower).multiply(basis(m2, rest, Z).transpose()); q1.setFromRotationMatrix(R);
       up.parent.getWorldQuaternion(q2); up.quaternion.copy(q2.invert().multiply(q1)); up.updateMatrixWorld(true);
       const now = restFore.normalize().applyQuaternion(up.getWorldQuaternion(new THREE.Quaternion())); q1.setFromUnitVectors(now, lower.normalize()); up.getWorldQuaternion(q2); fore.quaternion.copy(q2.clone().invert().multiply(q1).multiply(q2));
-      if (w < 1) { up.quaternion.copy(u0.slerp(up.quaternion, w)); fore.quaternion.copy(f0.slerp(fore.quaternion, w)); } return p.update();
+      if (w < 1) { const to = up.quaternion.clone(); up.quaternion.copy(via ? u0.slerp(via, w).slerp(via.clone().slerp(to, w), w) : u0.slerp(to, w)); fore.quaternion.copy(f0.slerp(fore.quaternion, w)); } return p.update();
     },
     /** Head and eyes to a point of the world; `head` is the head's share of the way. */
     look(goal, w = 1, { head = 0.75, roll = 0, pitch = 0, yaw = 0 } = {}) {
@@ -99,4 +99,4 @@ export function flex(p, w = 1, pump = 0) { const q = p.bone('Spine2').getWorldQu
 /** An arm up and a wave of the hand. */
 export function wave(p, side, t, w = 1, [out, up] = [0.26, 0.34]) { const k = side === 'L' ? 1 : -1, q = p.root.getWorldQuaternion(new THREE.Quaternion()), S = p.at(`${side}_UpperArm`), s = Math.sin(t * 13); p.reach(side, S.add(V(k * (out + 0.07 * s), up, 0.16).applyQuaternion(q)), V(k, -0.7, -0.1).applyQuaternion(q), w); p.set(`${side}_Hand`, -8, 0, k * -14 * s, w); return p.hand(side, 0.04, 0.55, w); }
 /** Both arms thrown up. */
-export function hurray(p, w = 1, wide = 0.3) { const q = p.root.getWorldQuaternion(new THREE.Quaternion()); for (const [s, k] of [['L', 1], ['R', -1]]) { const S = p.at(`${s}_UpperArm`); p.reach(s, S.add(V(k * wide, 0.46, 0.09).applyQuaternion(q)), V(k, -0.2, 0.1).applyQuaternion(q), w); p.hand(s, 0.05, 0.7, w); } return p; }
+export function hurray(p, w = 1, wide = 0.3) { const q = p.root.getWorldQuaternion(new THREE.Quaternion()); for (const [s, k] of [['L', 1], ['R', -1]]) { const S = p.at(`${s}_UpperArm`); p.reach(s, S.add(V(k * wide, 0.46, 0.09).applyQuaternion(q)), V(k, -0.2, 0.1).applyQuaternion(q), w, new THREE.Quaternion().setFromAxisAngle(V(0, 0, 1), k * 0.7)); p.hand(s, 0.05, 0.7, w); } return p; }

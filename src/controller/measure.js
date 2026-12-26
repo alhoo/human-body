@@ -97,7 +97,7 @@ export function measureBody(model) {
   const skeleton = createSkeleton({ ...model, hands });
 
   // ---- how thick each part is
-  const parts = PARTS.map((def) => {
+  const parts = PARTS.map((def, idx) => {
     const list = of(...def.bones), [a, b] = axisOf(def.name, J, model), dir = unit(sub(b, a)), len = length(sub(b, a));
     const e1 = unit(cross(dir, Math.abs(dir[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), e2 = cross(dir, e1);
     let lo = 0, hi = 1;
@@ -126,9 +126,12 @@ export function measureBody(model) {
       }
       seen.set(next);
     }
+    let maxR = 0;
+    for (let k = 0; k < R.length; k++) if (R[k] > maxR) maxR = R[k];
+    const maxR2 = Math.min(0.09, maxR * maxR);
     const touch = spread(list, verts, TOUCH).map((v) => ({ ...point(v), t: clamp(dot(sub(at(v), start), dir) / span, 0, 1) }));
     const under = spread(list, verts, UNDER).map(point);
-    return { name: def.name, frame: def.frame, start: sub(start, J[def.frame]), dir, e1, e2, span, R, middle: sub(middle, J[def.frame]), radius, touch, under, bones: def.bones };
+    return { idx, name: def.name, frame: def.frame, start: sub(start, J[def.frame]), dir, e1, e2, span, R, maxR, maxR2, middle: sub(middle, J[def.frame]), radius, touch, under, bones: def.bones };
   });
 
   // which points of which part are held out of which other
@@ -141,7 +144,9 @@ export function measureBody(model) {
       // with one side of a joined pair limited, only that side is looked at
       for (const [p, q] of [[a, b], [b, a]]) {
         if (from && from[p.name] === undefined) continue;
-        pairs.push({ of: p, in: q, from: from?.[p.name] ?? 0 });
+        const fromT = from?.[p.name] ?? 0;
+        const maxD = p.radius + q.radius;
+        pairs.push({ of: p, in: q, from: fromT, maxDist2: maxD * maxD, touch: fromT > 0 ? p.touch.filter((pt) => pt.t >= fromT) : p.touch });
       }
     }
   }
@@ -251,27 +256,41 @@ export function measureBody(model) {
 }
 
 /** How deep `p` (world) is inside a part, and the way out: -> { depth, normal } or null. */
-export function inside(state, part, p) {
-  const f = part.frame, m = f * 9, { rot, pos } = state;
-  const dx = p[0] - pos[f * 3], dy = p[1] - pos[f * 3 + 1], dz = p[2] - pos[f * 3 + 2];
+export function inside(state, part, p, out = null) {
+  const f = part.frame, m = f * 9, f3 = f * 3, { rot, pos } = state;
+  const dx = p[0] - pos[f3], dy = p[1] - pos[f3 + 1], dz = p[2] - pos[f3 + 2];
   // into the bone's frame, then along the part
-  const x = rot[m] * dx + rot[m + 3] * dy + rot[m + 6] * dz - part.start[0];
-  const y = rot[m + 1] * dx + rot[m + 4] * dy + rot[m + 7] * dz - part.start[1];
-  const z = rot[m + 2] * dx + rot[m + 5] * dy + rot[m + 8] * dz - part.start[2];
+  const s = part.start;
+  const x = rot[m] * dx + rot[m + 3] * dy + rot[m + 6] * dz - s[0];
+  const y = rot[m + 1] * dx + rot[m + 4] * dy + rot[m + 7] * dz - s[1];
+  const z = rot[m + 2] * dx + rot[m + 5] * dy + rot[m + 8] * dz - s[2];
   const d = part.dir, along = x * d[0] + y * d[1] + z * d[2], t = along / part.span;
   if (t <= 0 || t >= 1) return null;
-  const rx = x - d[0] * along, ry = y - d[1] * along, rz = z - d[2] * along, r = Math.hypot(rx, ry, rz);
+  const rx = x - d[0] * along, ry = y - d[1] * along, rz = z - d[2] * along;
+  const r2 = rx * rx + ry * ry + rz * rz;
+  if (r2 > (part.maxR2 ?? 0.09)) return null;
+  const r = Math.hypot(rx, ry, rz);
   if (r > 0.3) return null;
-  const a = rx * part.e1[0] + ry * part.e1[1] + rz * part.e1[2], c = rx * part.e2[0] + ry * part.e2[1] + rz * part.e2[2];
+  const e1 = part.e1, e2 = part.e2;
+  const a = rx * e1[0] + ry * e1[1] + rz * e1[2], c = rx * e2[0] + ry * e2[1] + rz * e2[2];
   const u = clamp(t * NU - 0.5, 0, NU - 1), u0 = Math.floor(u), u1 = Math.min(NU - 1, u0 + 1), fu = u - u0;
-  const w = ((Math.atan2(c, a) / (2 * Math.PI) + 1) * NT - 0.5) % NT, w0 = Math.floor((w + NT) % NT), w1 = (w0 + 1) % NT, fw = (w + NT) % NT - w0;
-  const R = part.R;
-  let radius = (R[u0 * NT + w0] * (1 - fw) + R[u0 * NT + w1] * fw) * (1 - fu) + (R[u1 * NT + w0] * (1 - fw) + R[u1 * NT + w1] * fw) * fu;
+  const w = ((Math.atan2(c, a) / (2 * Math.PI) + 1) * NT - 0.5) % NT, wPlus = (w + NT) % NT, w0 = Math.floor(wPlus), w1 = (w0 + 1) % NT, fw = wPlus - w0;
+  const R = part.R, r0 = u0 * NT, r1 = u1 * NT;
+  let radius = (R[r0 + w0] * (1 - fw) + R[r0 + w1] * fw) * (1 - fu) + (R[r1 + w0] * (1 - fw) + R[r1 + w1] * fw) * fu;
   // rounded ends
   const end = Math.min(t, 1 - t) * NU;
   if (end < 1) radius *= Math.sqrt(end * (2 - end));
   const depth = radius - r;
   if (depth <= 0) return null;
   const k = r > 1e-6 ? 1 / r : 0, nx = rx * k, ny = ry * k, nz = rz * k;
-  return { depth, normal: [rot[m] * nx + rot[m + 1] * ny + rot[m + 2] * nz, rot[m + 3] * nx + rot[m + 4] * ny + rot[m + 5] * nz, rot[m + 6] * nx + rot[m + 7] * ny + rot[m + 8] * nz] };
+  const n0 = rot[m] * nx + rot[m + 1] * ny + rot[m + 2] * nz;
+  const n1 = rot[m + 3] * nx + rot[m + 4] * ny + rot[m + 5] * nz;
+  const n2 = rot[m + 6] * nx + rot[m + 7] * ny + rot[m + 8] * nz;
+  if (out) {
+    out.depth = depth;
+    const nrm = out.normal;
+    nrm[0] = n0; nrm[1] = n1; nrm[2] = n2;
+    return out;
+  }
+  return { depth, normal: [n0, n1, n2] };
 }

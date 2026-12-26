@@ -97,15 +97,138 @@ export function createSolver(body) {
     g[d] += w * r;
     A[d * n + d] += w * w;
   }
-  // each point is placed once a step, into memory that is kept
-  const points = new Map();
+  // each point is placed once a step, into memory that is kept (direct integer slot lookup instead of Map)
+  const points = [];
+  let fallbackId = 100000;
   let stamp = 0;
   const where = (state, p) => {
-    let v = points.get(p);
-    if (!v) { points.set(p, (v = place(state, p))); v.stamp = stamp; } else if (v.stamp !== stamp) { place(state, p, v); v.stamp = stamp; }
+    const id = (p._id ??= fallbackId++);
+    let v = points[id];
+    if (!v) { points[id] = (v = place(state, p)); v.stamp = stamp; } else if (v.stamp !== stamp) { place(state, p, v); v.stamp = stamp; }
     return v;
   };
-  const move = (p, placed, w, ax = 1, ay = 1, az = 1) => velocity(rates, p, placed, (d, vx, vy, vz) => put(d, w * ax * vx, w * ay * vy, w * az * vz));
+
+  function putVelScaled(p, placed, sx, sy, sz) {
+    put(0, sx, 0, 0); put(1, 0, sy, 0); put(2, 0, 0, sz);
+    const bones = p.mask, dofMasks = rates.masks, rLen = rates.length;
+    if (p.n === 1) {
+      const q = placed.part[0], q0 = q[0], q1 = q[1], q2 = q[2];
+      for (let d = 3; d < rLen; d++) {
+        if (dofMasks && !(dofMasks[d] & bones)) continue;
+        const rl = rates[d];
+        let vx = 0, vy = 0, vz = 0, moved = false;
+        for (let e = 0; e < rl.length; e++) {
+          const r = rl[e];
+          if (!(r.mask & bones)) continue;
+          const ra = r.at, rw = r.w, dx = q0 - ra[0], dy = q1 - ra[1], dz = q2 - ra[2];
+          vx += rw[1] * dz - rw[2] * dy; vy += rw[2] * dx - rw[0] * dz; vz += rw[0] * dy - rw[1] * dx;
+          moved = true;
+        }
+        if (moved) put(d, sx * vx, sy * vy, sz * vz);
+      }
+      return;
+    }
+    const pb = p.b, pw = p.w, nb = pb.length, part = placed.part;
+    for (let d = 3; d < rLen; d++) {
+      if (dofMasks && !(dofMasks[d] & bones)) continue;
+      const rl = rates[d];
+      let vx = 0, vy = 0, vz = 0, moved = false;
+      for (let e = 0; e < rl.length; e++) {
+        const r = rl[e];
+        if (!(r.mask & bones)) continue;
+        const ra = r.at, rw = r.w, ra0 = ra[0], ra1 = ra[1], ra2 = ra[2], rw0 = rw[0], rw1 = rw[1], rw2 = rw[2];
+        for (let k = 0; k < nb; k++) {
+          if (!(r.mask & (1 << pb[k]))) continue;
+          const q = part[k], dx = q[0] - ra0, dy = q[1] - ra1, dz = q[2] - ra2, w = pw[k];
+          vx += w * (rw1 * dz - rw2 * dy); vy += w * (rw2 * dx - rw0 * dz); vz += w * (rw0 * dy - rw1 * dx);
+          moved = true;
+        }
+      }
+      if (moved) put(d, sx * vx, sy * vy, sz * vz);
+    }
+  }
+
+  function putVelY(p, placed, wy) {
+    put(0, 0, 0, 0); put(1, wy, 0, 0); put(2, 0, 0, 0);
+    const bones = p.mask, dofMasks = rates.masks, rLen = rates.length;
+    if (p.n === 1) {
+      const q = placed.part[0], q0 = q[0], q2 = q[2];
+      for (let d = 3; d < rLen; d++) {
+        if (dofMasks && !(dofMasks[d] & bones)) continue;
+        const rl = rates[d];
+        let vy = 0, moved = false;
+        for (let e = 0; e < rl.length; e++) {
+          const r = rl[e];
+          if (!(r.mask & bones)) continue;
+          const ra = r.at, rw = r.w;
+          vy += rw[2] * (q0 - ra[0]) - rw[0] * (q2 - ra[2]);
+          moved = true;
+        }
+        if (moved) put(d, wy * vy, 0, 0);
+      }
+      return;
+    }
+    const pb = p.b, pw = p.w, nb = pb.length, part = placed.part;
+    for (let d = 3; d < rLen; d++) {
+      if (dofMasks && !(dofMasks[d] & bones)) continue;
+      const rl = rates[d];
+      let vy = 0, moved = false;
+      for (let e = 0; e < rl.length; e++) {
+        const r = rl[e];
+        if (!(r.mask & bones)) continue;
+        const ra = r.at, rw = r.w, ra0 = ra[0], ra2 = ra[2], rw0 = rw[0], rw2 = rw[2];
+        for (let k = 0; k < nb; k++) {
+          if (!(r.mask & (1 << pb[k]))) continue;
+          const q = part[k];
+          vy += pw[k] * (rw2 * (q[0] - ra0) - rw0 * (q[2] - ra2));
+          moved = true;
+        }
+      }
+      if (moved) put(d, wy * vy, 0, 0);
+    }
+  }
+
+  function putVelDot(p, placed, mult, n0, n1, n2) {
+    put(0, mult * n0, 0, 0); put(1, mult * n1, 0, 0); put(2, mult * n2, 0, 0);
+    const bones = p.mask, dofMasks = rates.masks, rLen = rates.length;
+    if (p.n === 1) {
+      const q = placed.part[0], q0 = q[0], q1 = q[1], q2 = q[2];
+      for (let d = 3; d < rLen; d++) {
+        if (dofMasks && !(dofMasks[d] & bones)) continue;
+        const rl = rates[d];
+        let vx = 0, vy = 0, vz = 0, moved = false;
+        for (let e = 0; e < rl.length; e++) {
+          const r = rl[e];
+          if (!(r.mask & bones)) continue;
+          const ra = r.at, rw = r.w, dx = q0 - ra[0], dy = q1 - ra[1], dz = q2 - ra[2];
+          vx += rw[1] * dz - rw[2] * dy; vy += rw[2] * dx - rw[0] * dz; vz += rw[0] * dy - rw[1] * dx;
+          moved = true;
+        }
+        if (moved) put(d, mult * (n0 * vx + n1 * vy + n2 * vz), 0, 0);
+      }
+      return;
+    }
+    const pb = p.b, pw = p.w, nb = pb.length, part = placed.part;
+    for (let d = 3; d < rLen; d++) {
+      if (dofMasks && !(dofMasks[d] & bones)) continue;
+      const rl = rates[d];
+      let vx = 0, vy = 0, vz = 0, moved = false;
+      for (let e = 0; e < rl.length; e++) {
+        const r = rl[e];
+        if (!(r.mask & bones)) continue;
+        const ra = r.at, rw = r.w, ra0 = ra[0], ra1 = ra[1], ra2 = ra[2], rw0 = rw[0], rw1 = rw[1], rw2 = rw[2];
+        for (let k = 0; k < nb; k++) {
+          if (!(r.mask & (1 << pb[k]))) continue;
+          const q = part[k], dx = q[0] - ra0, dy = q[1] - ra1, dz = q[2] - ra2, w = pw[k];
+          vx += w * (rw1 * dz - rw2 * dy); vy += w * (rw2 * dx - rw0 * dz); vz += w * (rw0 * dy - rw1 * dx);
+          moved = true;
+        }
+      }
+      if (moved) put(d, mult * (n0 * vx + n1 * vy + n2 * vz), 0, 0);
+    }
+  }
+
+  const move = (p, placed, w, ax = 1, ay = 1, az = 1) => putVelScaled(p, placed, w * ax, w * ay, w * az);
 
   const TERMS = {
     // whichever of these points is lowest, on the floor: a part that rests on what it happens to
@@ -113,7 +236,7 @@ export function createSolver(body) {
       let low = null, at = null;
       for (const p of t.points) { const q = where(state, p); if (!at || q.at[1] < at.at[1]) { low = p; at = q; } }
       const w = t.w ?? WEIGHT.pin;
-      if (rates) velocity(rates, low, at, (d, vx, vy) => put(d, w * vy, 0, 0));
+      if (rates) putVelY(low, at, w);
       close(w * (at.at[1] - t.y), 0, 0, 1);
     },
     // a skin point at a place; `axes` leaves some directions free
@@ -148,54 +271,143 @@ export function createSolver(body) {
     },
     // the balance point: over the floor it stands on, and near a chosen spot
     balance(state, t) {
-      const com = balancePoint(body, state);
-      const rows = [];
-      if (t.ring) { const [px, pz] = onto(t.ring, com[0], com[2]); rows.push([t.w ?? WEIGHT.balance, px, pz]); }
-      // with `give`, being off by more than that many metres pulls no harder: a wish, which must not lift a foot off the floor
-      if (t.at) rows.push([(t.atW ?? WEIGHT.centre) / (t.give ? (1 + (Math.hypot(com[0] - t.at[0], com[2] - t.at[1]) / t.give) ** 2) ** 0.25 : 1), t.at[0], t.at[1]]);
-      for (const [w, tx, tz] of rows) {
-        const rx = w * (com[0] - tx), rz = w * (com[2] - tz);
-        if (!rx && !rz) continue;
-        if (rates) for (const m of body.mass) move(m.p, where(state, m.p), w * m.share, 1, 0, 1);
-        // rows: x and z
+      let cx = 0, cy = 0, cz = 0;
+      const mass = body.mass;
+      for (let m = 0; m < mass.length; m++) {
+        const item = mass[m], p = where(state, item.p).at, sh = item.share;
+        cx += p[0] * sh; cy += p[1] * sh; cz += p[2] * sh;
+      }
+      const applyBalanceRow = (w, tx, tz) => {
+        const rx = w * (cx - tx), rz = w * (cz - tz);
+        if (!rx && !rz) return;
+        if (rates) {
+          for (let m = 0; m < mass.length; m++) {
+            const item = mass[m];
+            move(item.p, where(state, item.p), w * item.share, 1, 0, 1);
+          }
+        }
         close(rx, 0, rz);
+      };
+      if (t.ring) {
+        const [px, pz] = onto(t.ring, cx, cz);
+        applyBalanceRow(t.w ?? WEIGHT.balance, px, pz);
+      }
+      if (t.at) {
+        const wAt = (t.atW ?? WEIGHT.centre) / (t.give ? (1 + (Math.hypot(cx - t.at[0], cz - t.at[1]) / t.give) ** 2) ** 0.25 : 1);
+        applyBalanceRow(wAt, t.at[0], t.at[1]);
       }
     },
   };
 
-  /** The middle of a part, in the world. */
-  function centre(state, part) {
-    const { rot, pos } = state, i = part.frame, m = i * 9, o = part.middle;
-    return [pos[i * 3] + rot[m] * o[0] + rot[m + 1] * o[1] + rot[m + 2] * o[2], pos[i * 3 + 1] + rot[m + 3] * o[0] + rot[m + 4] * o[1] + rot[m + 5] * o[2], pos[i * 3 + 2] + rot[m + 6] * o[0] + rot[m + 7] * o[1] + rot[m + 8] * o[2]];
+  const nParts = body.parts.length;
+  const partCentres = new Float64Array(nParts * 3);
+  const partBox = new Float64Array(nParts * 6);
+  const touchBox = new Float64Array(nParts * 6);
+  const touchStamp = new Int32Array(nParts);
+  const hitBox = { depth: 0, normal: [0, 0, 0] };
+  const framePts = Array.from({ length: 22 }, (_, f) => ({ n: 1, mask: 1 << f, b: [f], w: [1] }));
+  const framePlaced = { part: [[0, 0, 0]] };
+
+  function updatePartCentres(state) {
+    const { rot, pos } = state, parts = body.parts;
+    for (let k = 0; k < nParts; k++) {
+      const part = parts[k], i = part.frame, i3 = i * 3, m = i * 9, o = part.middle, c3 = k * 3;
+      const px = pos[i3], py = pos[i3 + 1], pz = pos[i3 + 2];
+      const r0 = rot[m], r1 = rot[m + 1], r2 = rot[m + 2];
+      const r3 = rot[m + 3], r4 = rot[m + 4], r5 = rot[m + 5];
+      const r6 = rot[m + 6], r7 = rot[m + 7], r8 = rot[m + 8];
+      const o0 = o[0], o1 = o[1], o2 = o[2];
+      partCentres[c3] = px + r0 * o0 + r1 * o1 + r2 * o2;
+      partCentres[c3 + 1] = py + r3 * o0 + r4 * o1 + r5 * o2;
+      partCentres[c3 + 2] = pz + r6 * o0 + r7 * o1 + r8 * o2;
+
+      const s = part.start, d = part.dir, sp = part.span, rad = Math.min(0.3, part.maxR ?? 0.3);
+      const sx = px + r0 * s[0] + r1 * s[1] + r2 * s[2];
+      const sy = py + r3 * s[0] + r4 * s[1] + r5 * s[2];
+      const sz = pz + r6 * s[0] + r7 * s[1] + r8 * s[2];
+      const ex = sx + sp * (r0 * d[0] + r1 * d[1] + r2 * d[2]);
+      const ey = sy + sp * (r3 * d[0] + r4 * d[1] + r5 * d[2]);
+      const ez = sz + sp * (r6 * d[0] + r7 * d[1] + r8 * d[2]);
+      const b6 = k * 6;
+      partBox[b6] = (sx < ex ? sx : ex) - rad;
+      partBox[b6 + 1] = (sx > ex ? sx : ex) + rad;
+      partBox[b6 + 2] = (sy < ey ? sy : ey) - rad;
+      partBox[b6 + 3] = (sy > ey ? sy : ey) + rad;
+      partBox[b6 + 4] = (sz < ez ? sz : ez) - rad;
+      partBox[b6 + 5] = (sz > ez ? sz : ez) + rad;
+    }
   }
 
-  function floorRows(state, floor, skip) {
-    const w = WEIGHT.floor;
-    for (const part of body.parts) {
-      if (centre(state, part)[1] - part.radius > floor) continue;
-      for (const p of part.under) {
-        if (skip.has(p)) continue;
+  function ensureTouchBox(state, part) {
+    const idx = part.idx;
+    if (touchStamp[idx] === stamp) return;
+    touchStamp[idx] = stamp;
+    const touch = part.touch;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let t = 0; t < touch.length; t++) {
+      const a = where(state, touch[t]).at, ax = a[0], ay = a[1], az = a[2];
+      if (ax < x0) x0 = ax;
+      if (ax > x1) x1 = ax;
+      if (ay < y0) y0 = ay;
+      if (ay > y1) y1 = ay;
+      if (az < z0) z0 = az;
+      if (az > z1) z1 = az;
+    }
+    const b6 = idx * 6;
+    touchBox[b6] = x0; touchBox[b6 + 1] = x1;
+    touchBox[b6 + 2] = y0; touchBox[b6 + 3] = y1;
+    touchBox[b6 + 4] = z0; touchBox[b6 + 5] = z1;
+  }
+
+  function floorRows(state, floor) {
+    const w = WEIGHT.floor, parts = body.parts, { rot, pos } = state;
+    for (let k = 0; k < nParts; k++) {
+      const part = parts[k];
+      if (partCentres[k * 3 + 1] - part.radius > floor) continue;
+      const under = part.under;
+      for (let u = 0; u < under.length; u++) {
+        const p = under[u];
+        if (p._pinStamp === stamp) continue;
+        if (p.n === 1) {
+          const b = p.b0, m = b * 9;
+          const py = pos[b * 3 + 1] + rot[m + 3] * p.ox0 + rot[m + 4] * p.oy0 + rot[m + 5] * p.oz0;
+          if (floor - py <= 0) continue;
+        }
         const at = where(state, p), depth = floor - at.at[1];
         if (depth <= 0) continue;
-        if (rates) velocity(rates, p, at, (d, vx, vy) => put(d, w * vy, 0, 0));
+        if (rates) putVelY(p, at, w);
         close(w * -depth, 0, 0, 1);
       }
     }
   }
 
   function apartRows(state, w = WEIGHT.apart) {
-    const centres = new Map(body.parts.map((p) => [p, centre(state, p)]));
-    for (const pair of body.pairs) {
-      const a = pair.of, b = pair.in;
-      if (length(sub(centres.get(a), centres.get(b))) > a.radius + b.radius) continue;
-      for (const p of a.touch) {
-        if (p.t < pair.from) continue;
-        const at = where(state, p), hit = inside(state, b, at.at);
+    const pairs = body.pairs;
+    for (let idx = 0; idx < pairs.length; idx++) {
+      const pair = pairs[idx], a = pair.of, b = pair.in;
+      const ca = a.idx * 3, cb = b.idx * 3;
+      const dx = partCentres[ca] - partCentres[cb], dy = partCentres[ca + 1] - partCentres[cb + 1], dz = partCentres[ca + 2] - partCentres[cb + 2];
+      if (dx * dx + dy * dy + dz * dz > pair.maxDist2) continue;
+      ensureTouchBox(state, a);
+      const a6 = a.idx * 6, b6 = b.idx * 6;
+      const bMinX = partBox[b6], bMaxX = partBox[b6 + 1];
+      if (touchBox[a6 + 1] < bMinX || touchBox[a6] > bMaxX) continue;
+      const bMinY = partBox[b6 + 2], bMaxY = partBox[b6 + 3];
+      if (touchBox[a6 + 3] < bMinY || touchBox[a6 + 2] > bMaxY) continue;
+      const bMinZ = partBox[b6 + 4], bMaxZ = partBox[b6 + 5];
+      if (touchBox[a6 + 5] < bMinZ || touchBox[a6 + 4] > bMaxZ) continue;
+      const touch = pair.touch;
+      for (let t = 0; t < touch.length; t++) {
+        const p = touch[t];
+        const at = points[p._id], q = at.at, qx = q[0], qy = q[1], qz = q[2];
+        if (qx < bMinX || qx > bMaxX || qy < bMinY || qy > bMaxY || qz < bMinZ || qz > bMaxZ) continue;
+        const hit = inside(state, b, q, hitBox);
         if (!hit || hit.depth <= SKIN_GAP) continue;
-        const n_ = hit.normal;
+        const n_ = hit.normal, n0 = n_[0], n1 = n_[1], n2 = n_[2];
         if (rates) {
-          velocity(rates, p, at, (d, vx, vy, vz) => put(d, -w * (n_[0] * vx + n_[1] * vy + n_[2] * vz), 0, 0));
-          velocity(rates, { b: [b.frame], w: [1] }, { part: [at.at] }, (d, vx, vy, vz) => put(d, w * (n_[0] * vx + n_[1] * vy + n_[2] * vz), 0, 0));
+          putVelDot(p, at, -w, n0, n1, n2);
+          framePlaced.part[0] = q;
+          putVelDot(framePts[b.frame], framePlaced, w, n0, n1, n2);
         }
         close(w * (hit.depth - SKIN_GAP), 0, 0, 1);
       }
@@ -227,9 +439,9 @@ export function createSolver(body) {
     cost = 0;
     stamp++;
     if (derive) { A.fill(0); g.fill(0); }
-    const pinned = new Set();
-    for (const t of job.terms) { TERMS[t.kind](state, t); if (t.kind === 'pin') pinned.add(t.p); }
-    floorRows(state, job.floor, pinned);
+    for (const t of job.terms) { TERMS[t.kind](state, t); if (t.kind === 'pin') t.p._pinStamp = stamp; }
+    updatePartCentres(state);
+    floorRows(state, job.floor);
     coupledRows(state);
     if (job.apart !== false) apartRows(state, job.apart);
     // stay near the reference, which also settles what nothing else asks about
@@ -315,10 +527,10 @@ export function createSolver(body) {
     cost = 0;
     stamp++;
     A.fill(0); g.fill(0);
-    const pinned = new Set();
     gain = share;
-    for (const t of terms) { TERMS[t.kind](state, t); if (t.kind === 'pin') pinned.add(t.p); }
-    floorRows(state, floor, pinned);
+    for (const t of terms) { TERMS[t.kind](state, t); if (t.kind === 'pin') t.p._pinStamp = stamp; }
+    updatePartCentres(state);
+    floorRows(state, floor);
     apartRows(state, WEIGHT.clear);
     coupledRows(state);
     gain = 1;

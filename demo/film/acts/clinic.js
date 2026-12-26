@@ -4,14 +4,16 @@ import { getSkinAtlas } from '../../../src/skinMarks.js';
 import { V, bump, clamp, ease, lerp } from '../cast.js';
 import { name } from '../titles.js';
 
-export const look = { paper: '#a9cfc0', keyI: 4.1, skyI: 1.1, env: 0.4, from: [-0.5, 0.62, 0.8] };
-export const grade = { exposure: 0.98 };
+export const look = { paper: '#92b3a6', keyI: 4.5, skyI: 0.58, env: 0.28, from: [-0.62, 0.58, 0.72] };
+export const grade = { exposure: 0.99 };
 const SNIP = 33.87;
 /** Light that grazes the skin: it shows every pore and line. */
-const RAKING = { from: [-0.95, 0.42, 0.34], keyI: 5, skyI: 0.62, env: 0.36 };
+const RAKING = { from: [-0.95, 0.42, 0.34], keyI: 5.1, skyI: 0.48, env: 0.26 };
+/** Soft frontal beauty light for the eye macro: clean socket skin and bright cornea catchlight without harsh crease shadow blotches. */
+const EYE = { from: [-0.36, 0.48, 0.90], keyI: 3.9, skyI: 1.15, hemiI: 0.15, env: 0.42, rim: 0.45, softness: 0.14 };
 
 export function build({ THREE, people, cast, set }) {
-  const p = cast({ kind: 'woman', seed: 24, age: 26, height: 1.7, bmi: 20.8, skinMarks: false, params: { skin: SKIN_TONES[2], hair: { style: 'bun', color: '#6b3f24' }, eyes: '#3c6648' }, outfit: { top: { type: 'tank', color: '#f3efe6' }, bottom: { type: 'trousers', color: '#2a4a44' }, shoes: { type: 'none' } } });
+  const p = cast({ kind: 'woman', seed: 24, age: 26, height: 1.7, bmi: 20.8, skinMarks: false, params: { skin: SKIN_TONES[2], hair: { style: 'bun', color: '#6b3f24' }, eyes: '#3c6648' }, outfit: { top: { type: 'tanktop', color: '#f3efe6' }, bottom: { type: 'tights', color: '#2a4a44' }, shoes: { type: 'none' } } });
   const { scissors, mole } = set.props, atlas = getSkinAtlas(people), P = p.c.rest.positions, F = people.faces;
   // a spot on the outside of the left shoulder for the mole, and one below it for a cafe-au-lait birthmark
   const near = (x, y, z) => { let best = 0, d = Infinity; for (let i = 0; i < atlas.nTris; i++) { if (atlas.triRegion[i] < 0) continue; const a = F[i * 3] * 3, e = (P[a] - x) ** 2 + (P[a + 1] - y) ** 2 + (P[a + 2] - z) ** 2; if (e < d) { d = e; best = i; } } return best; };
@@ -46,7 +48,7 @@ export const shots = [
   // the lips
   { id: 'lips', a: 36.14, moments: 1, samples: 32, look: RAKING, cam: (t, u, A) => { const at = A.p.face(0.004, -0.004, 0.104), pos = A.p.face(lerp(0.05, 0.03, u), 0.004, lerp(0.225, 0.212, u)); return { pos: pos.toArray(), at: at.toArray(), focus: at.toArray(), fov: 25, lens: 0.0007, radius: 0.15, light: at.toArray(), hand: 0.25 }; } },
   // and into the eye
-  { id: 'eye', a: 37.14, moments: 1, samples: 30, cam: (t, u, A) => { const z = ease(37.12, 38.1, t), eye = A.p.by.left_eye.getWorldPosition(V()).add(V(0, 0.0015, 0.011)), pos = eye.clone().add(V(lerp(0.03, 0.01, z), lerp(0.0, 0.004, z), lerp(0.3, 0.064, z))); return { pos: pos.toArray(), at: eye.toArray(), focus: eye.toArray(), fov: 22, lens: lerp(0.003, 0.0011, z), radius: lerp(0.3, 0.14, z), light: eye.toArray(), hand: 0.35 }; } },
+  { id: 'eye', a: 37.14, moments: 1, samples: 30, look: EYE, cam: (t, u, A) => { const z = ease(37.12, 38.1, t), eye = A.p.by.left_eye.getWorldPosition(V()).add(V(0, 0.0015, 0.011)), pos = eye.clone().add(V(lerp(0.03, 0.01, z), lerp(0.0, 0.004, z), lerp(0.3, 0.064, z))); return { pos: pos.toArray(), at: eye.toArray(), focus: eye.toArray(), fov: 22, lens: lerp(0.003, 0.0011, z), radius: lerp(0.42, 0.28, z), light: eye.toArray(), hand: 0.35 }; } },
 ];
 
 name(32.2, 33.7, 'Moles, freckles, birthmarks', 'human-body/skinMarks'); name(35.2, 37.05, 'Skin down to the pores', 'human-body/faceLook'); name(37.2, 38.1, 'Iris, cornea, catchlight', 'human-body/faceExpression');

@@ -4,6 +4,7 @@
 //   node tools/record-showcase.mjs --shots sprint,snip only these shots, anew        --assemble   only cut, mix and encode
 //   node tools/record-showcase.mjs --at 3.2,17.5       stills of the film at these times (out/film/stills)
 //   node tools/record-showcase.mjs --twitches           no pictures: lists every bone that jumps from one frame to the next (--shots, --least 3 mm)
+//     --fps 60 (all shots of a film must have the same)
 //     --size 960x540  --quality 0.5 (share of the samples)  --workers 2  --log  --engine <dir with src/ and model/>  --out <dir>
 //
 //     --crf 18 (quality of the picture)  --sound mix.wav  --film out.mp4
@@ -17,11 +18,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i < 0 ? d : (process.argv[i + 1]?.startsWith('--') ? true : process.argv[i + 1] ?? true); };
-const [W, H] = String(arg('size', '1920x1080')).split('x').map(Number), FPS = 30, QUALITY = Number(arg('quality', 1)), ENGINE = path.resolve(arg('engine', ROOT)), OUT = path.resolve(arg('out', path.join(ROOT, 'out', 'film'))), SHOTS = path.join(OUT, 'shots'), WORKERS = Number(arg('workers', 1)), LOG = arg('log') !== undefined;
+const [W, H] = String(arg('size', '1920x1080')).split('x').map(Number), FPS = Number(arg('fps', 60)), QUALITY = Number(arg('quality', 1)), ENGINE = path.resolve(arg('engine', ROOT)), OUT = path.resolve(arg('out', path.join(ROOT, 'out', 'film'))), SHOTS = path.join(OUT, 'shots'), WORKERS = Number(arg('workers', 1)), LOG = arg('log') !== undefined;
 const CHROME = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/opt/homebrew/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => p && fs.existsSync(p)); if (!CHROME) throw new Error('No Chrome found: set CHROME_PATH');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.css': 'text/css' };
 fs.mkdirSync(SHOTS, { recursive: true });
-const X264 = ['-c:v', 'libx264', '-preset', 'slow', '-crf', String(arg('crf', 18)), '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', '60', '-x264-params', 'open-gop=0', '-video_track_timescale', '30000', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
+const X264 = ['-c:v', 'libx264', '-preset', 'slow', '-crf', String(arg('crf', 18)), '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', String(2 * FPS), '-x264-params', 'open-gop=0', '-video_track_timescale', '30000', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
 
 /** Percent left in the battery of a Mac that is not plugged in, else 100. */
 function battery() { if (process.platform !== 'darwin') return 100; try { const said = execFileSync('pmset', ['-g', 'batt'], { encoding: 'utf8', timeout: 5000 }); return /discharging/.test(said) ? Number(said.match(/(\d+)%/)?.[1] ?? 100) : 100; } catch { return 100; } }
@@ -58,7 +59,7 @@ async function tab(b, n) {
   const { targetId } = await b.cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true }), list = await (await fetch(`http://127.0.0.1:${b.at}/json/list`)).json(), page = await connect(list.find((t) => t.id === targetId).webSocketDebuggerUrl);
   await page.send('Runtime.enable'); await page.send('Page.enable');
   page.on((m) => { if (m.method === 'Runtime.exceptionThrown') console.error(`[${n}]`, m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); if (m.method === 'Runtime.consoleAPICalled' && (LOG ? /error|warning|info/ : /error|warning/).test(m.params.type)) console.error(`[${n}]`, m.params.args.map((a) => a.value ?? a.description).join(' ').slice(0, 600)); });
-  await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/demo/showcase.html?record=1&size=${W}x${H}&quality=${QUALITY}` });
+  await page.send('Page.navigate', { url: `http://127.0.0.1:${port}/demo/showcase.html?record=1&fps=${FPS}&size=${W}x${H}&quality=${QUALITY}` });
   const run = async (expression) => { const r = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result?.value; };
   for (const end = Date.now() + 90000; ; ) { if (await run('Boolean(window.film)')) break; if (Date.now() > end) throw new Error('The stage did not open'); await new Promise((r) => setTimeout(r, 150)); }
   const frame = (t, to, live = true, next = null) => new Promise((yes, no) => { const key = `/sink/${n}/${t}`; sinks.set(key, async (b_) => { sinks.delete(key); await to(b_); yes(); }); run(`window.film.send(${t}, ${JSON.stringify(key)}, ${live}, ${next})`).catch(no); });

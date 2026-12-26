@@ -9,18 +9,32 @@ import { createEvenHems, edgesOf } from '../hems.js';
 import { hoodDown } from '../hoodDown.js';
 import { BONE, BONES } from './bases.js';
 import {
-  adjacency, clamp, clipByField, edgeDistance, fbm3, rng, smoothPositions, smoothstep, writeSkin,
+  adjacency, clamp, clipByField, computeNormals, edgeDistance, fbm3, rng, smoothPositions, smoothstep, writeSkin,
 } from './geometry.js';
 import { skinned, withRestPosition } from './meshUtils.js';
 import { buildHair, headShell } from './hair.js';
-import { buildSneakers } from './sneakers.js';
+import { buildFootwear, buildSneakers } from './sneakers.js';
+import { canTailor, layOver, tailor } from '../tailor/wear.js';
+import { knitCap } from '../tailor/cap.js';
 
 // ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
 
+// `tailored`: cut from a pattern, sewn and draped on the wearer (src/tailor); the other numbers are for those who have no measurements to cut it by.
 export const TOPS = {
   none: { label: 'None' },
+  boxytee: { label: 'Oversized heavy tee', tailored: true, sleeve: 0.75, hem: 0.06, neck: 'crew', offset: 0.009, loose: 8, fabric: 'jersey', folds: 0.8, drape: 0.8, sleeveDrape: 0.9, sleeveTaper: 1.2 },
+  scrubtop: { label: 'Scrub top', tailored: true, sleeve: 0.62, hem: 0.03, neck: 'v', depth: 0.1, offset: 0.008, loose: 7, fabric: 'cotton', folds: 0.9, drape: 0.8, sleeveDrape: 0.9, sleeveTaper: 1.15 },
+  fieldjacket: { label: 'Field jacket', tailored: true, outer: true, sleeve: 2.0, hem: 0.03, neck: 'v', depth: 0.1, offset: 0.016, loose: 9, fabric: 'canvas', collar: 0.014, zip: true, openDefault: 0.8, folds: 1.3, drape: 0.95, sleeveDrape: 0.85, sleeveTaper: 0.95 },
+  wooljacket: { label: 'Plaid wool jacket', tailored: true, outer: true, sleeve: 2.0, hem: 0.1, neck: 'v', depth: 0.1, offset: 0.018, loose: 9, fabric: 'wool', collar: 0.018, buttons: 5, openDefault: 0.8, folds: 1, drape: 0.95, sleeveDrape: 0.85, sleeveTaper: 0.95 },
+  plaidshirt: { label: 'Plaid flannel shirt', tailored: true, sleeve: 1.97, hem: 0.03, neck: 'v', depth: 0.05, offset: 0.008, loose: 7, fabric: 'flannel', collar: 0.008, buttons: 7, folds: 1, drape: 0.8, sleeveDrape: 0.8, sleeveTaper: 0.9, pattern: 'plaid', pocket2: true },
+  trench: { label: 'Trench coat', tailored: true, outer: true, sleeve: 2.03, hem: 0.16, neck: 'v', depth: 0.12, offset: 0.018, loose: 10, fabric: 'canvas', collar: 0.018, buttons: 6, openDefault: 0.8, folds: 1.4, drape: 0.95, sleeveDrape: 0.88, sleeveTaper: 0.9, skirt: { to: 1.18, flare: 0.068, ease: 0.014, pleats: 5 } },
+  floraldress: { label: 'Floral dress', tailored: true, gown: true, sleeve: 0.4, hem: 0.36, neck: 'v', depth: 0.12, offset: 0.005, loose: 2, fabric: 'cotton', pattern: 'floral', drape: 0.4, skirt: { to: 1.0, flare: 0.12, ease: 0.014 } },
+  runtop: { label: 'Running top', tailored: true, sleeve: 0, hem: 0.5, neck: 'scoop', offset: 0.003, loose: 0, fabric: 'jersey' },
+  singlet: { label: 'Running singlet', tailored: true, sleeve: 0, hem: 0.4, neck: 'scoop', offset: 0.006, loose: 5, fabric: 'jersey', drape: 0.7 },
+  tanktop: { label: 'Ribbed tank top', tailored: true, sleeve: 0, hem: 0.06, neck: 'scoop', offset: 0.004, loose: 1, fabric: 'jersey' },
+  croptop: { label: 'Cropped long sleeve', tailored: true, sleeve: 1.96, hem: 0.47, neck: 'crew', offset: 0.004, loose: 1, fabric: 'jersey', sleeveTaper: 0.8 },
   tank: { label: 'Tank top', sleeve: -1, hem: 0.13, neck: 'scoop', depth: 0.075, offset: 0.004, loose: 1, fabric: 'jersey', drape: 0.15 },
   tee: { label: 'T-shirt', sleeve: 0.42, hem: 0.1, neck: 'crew', offset: 0.0045, loose: 3, fabric: 'jersey', folds: 0.6, drape: 0.4, sleeveDrape: 0.8, sleeveTaper: 1.05 },
   longsleeve: { label: 'Long sleeve', sleeve: 1.96, hem: 0.1, neck: 'crew', offset: 0.0045, loose: 3, fabric: 'jersey', folds: 0.6, drape: 0.4, sleeveDrape: 0.45, sleeveTaper: 0.8 },
@@ -48,6 +62,15 @@ export const TOPS = {
 
 export const BOTTOMS = {
   none: { label: 'None' },
+  cargoshorts: { label: 'Cargo shorts', tailored: true, waist: 0.44, leg: 0.5, offset: 0.006, loose: 4, fabric: 'cotton', drape: 0.8, taper: 1.05 },
+  bluejeans: { label: 'Blue jeans', tailored: true, waist: 0.4, leg: 1.98, offset: 0.0055, loose: 4, fabric: 'denim', folds: 0.9, drape: 0.7, taper: 0.82 },
+  cargotrousers: { label: 'Cargo trousers', tailored: true, waist: 0.41, leg: 1.96, offset: 0.007, loose: 7, fabric: 'canvas', folds: 1.2, drape: 0.9, taper: 0.9, cargo: true },
+  runshorts: { label: 'Running shorts', tailored: true, waist: 0.38, leg: 0.3, offset: 0.006, loose: 4, fabric: 'cotton', drape: 0.6, taper: 1.05 },
+  tights: { label: 'Running tights', tailored: true, waist: 0.42, leg: 1.96, offset: 0.003, loose: 0, fabric: 'jersey', taper: 1 },
+  shorttights: { label: 'Short tights', tailored: true, waist: 0.42, leg: 0.42, offset: 0.003, loose: 0, fabric: 'jersey', taper: 1 },
+  sweatpants: { label: 'Sweatpants', tailored: true, waist: 0.39, leg: 1.96, offset: 0.008, loose: 6, fabric: 'fleece', cuff: true, folds: 1, drape: 0.8, taper: 0.85 },
+  scrubpants: { label: 'Scrub trousers', tailored: true, waist: 0.41, leg: 1.95, offset: 0.007, loose: 7, fabric: 'cotton', folds: 1, drape: 0.9, taper: 0.95 },
+  pleatedmini: { label: 'Pleated denim mini', tailored: true, open: true, waist: 0.325, leg: 0.3, offset: 0.008, loose: 6, fabric: 'denim' },
   shorts: { label: 'Shorts', waist: 0.3, leg: 0.42, offset: 0.006, loose: 4, fabric: 'cotton', drape: 0.8, taper: 1.05 },
   trousers: { label: 'Trousers', waist: 0.3, leg: 2.04, offset: 0.006, loose: 5, flare: 0.006, fabric: 'wool', crease: true, drape: 0.8, taper: 0.88 },
   jeans: { label: 'Jeans', waist: 0.27, leg: 2.03, offset: 0.0045, loose: 2, fabric: 'denim', folds: 0.9, drape: 0.65, taper: 0.8 },
@@ -65,20 +88,20 @@ export const BOTTOMS = {
 export const SHOES = {
   none: { label: 'Barefoot' },
   sneakers: { label: 'Sneakers', collar: 1.93, offset: 0.006, sole: 0.024, fabric: 'canvas', laces: true },
-  boots: { label: 'Boots', collar: 1.5, offset: 0.007, sole: 0.03, fabric: 'leather' },
+  boots: { label: 'Boots', collar: 1.5, offset: 0.007, sole: 0.020, fabric: 'leather' },
   dress: { label: 'Dress shoes', collar: 1.985, offset: 0.0045, sole: 0.016, fabric: 'leather', shine: true },
-  wellies: { label: 'Rain boots', collar: 1.3, offset: 0.01, sole: 0.022, fabric: 'rubber' },
-  slippers: { label: 'Slippers', collar: 2.02, offset: 0.009, sole: 0.012, fabric: 'fleece' },
+  wellies: { label: 'Rain boots', collar: 1.3, offset: 0.01, sole: 0.020, fabric: 'rubber' },
+  slippers: { label: 'Slippers', collar: 2.02, offset: 0.009, sole: 0.011, fabric: 'fleece' },
 };
 
 export const HATS = {
   none: { label: 'None' },
-  beanie: { label: 'Beanie', fabric: 'knit', front: 0.05, back: -0.035, offset: 0.013, top: 0.012, cuff: true },
-  bobble: { label: 'Bobble hat', fabric: 'knit', front: 0.05, back: -0.035, offset: 0.013, top: 0.016, cuff: true, bobble: 0.035 },
-  cap: { label: 'Baseball cap', fabric: 'cotton', front: 0.065, back: 0.03, offset: 0.012, top: 0.008, brim: { width: 0.075, front: true, droop: 0.012 } },
-  sunhat: { label: 'Sun hat', fabric: 'straw', front: 0.06, back: 0.025, offset: 0.016, top: 0.025, brim: { width: 0.11, droop: 0.03 }, band: true },
-  fedora: { label: 'Fedora', fabric: 'felt', front: 0.065, back: 0.03, offset: 0.02, top: 0.04, brim: { width: 0.055, droop: 0.008, upturn: 0.02 }, band: true },
-  hardhat: { label: 'Hard hat', fabric: 'plastic', front: 0.06, back: 0.02, offset: 0.024, top: 0.02, brim: { width: 0.03, droop: 0.004 } },
+  beanie: { label: 'Beanie', knitted: true, fabric: 'knit', front: 0.05, back: -0.035, offset: 0.013, top: 0.012, cuff: true },
+  bobble: { label: 'Bobble hat', knitted: true, fabric: 'knit', front: 0.05, back: -0.035, offset: 0.013, top: 0.016, cuff: true, bobble: 0.035 },
+  cap: { label: 'Baseball cap', fabric: 'cotton', front: 0.065, back: 0.03, offset: 0.012, top: 0.008, crown: { box: 0.56, high: 0.020 }, brim: { width: 0.075, front: true, droop: 0.012 } },
+  sunhat: { label: 'Sun hat', fabric: 'straw', front: 0.06, back: 0.025, offset: 0.016, top: 0.025, crown: { box: 0.36, high: 0.03, band: 0.026 }, brim: { width: 0.11, droop: 0.03 }, band: true },
+  fedora: { label: 'Fedora', fabric: 'felt', front: 0.065, back: 0.03, offset: 0.02, top: 0.04, crown: { box: 0.26, high: 0.042, dent: 0.03, band: 0.027 }, brim: { width: 0.055, droop: 0.008, upturn: 0.02 }, band: true },
+  hardhat: { label: 'Hard hat', fabric: 'plastic', front: 0.06, back: 0.02, offset: 0.024, top: 0.02, crown: { box: 0.5, high: 0.034, ribs: 0.0045 }, brim: { width: 0.03, droop: 0.004 } },
 };
 
 export const GLOVES = {
@@ -323,14 +346,85 @@ function bodyShell(host, field, { offset, loose = 0, extra = null, hemWidth = 0.
 // drawn by it would not run parallel to the edge.
 function distanceFromEdge(P, indices, rimDist, upTo) {
   const out = Float32Array.from(rimDist), sides = edgesOf(indices, P.length / 3);
+  if (!sides.length) return out;
+  const nSides = sides.length;
+  const seg = new Float64Array(nSides * 7);
+  const reach = upTo * 1.4 + 0.012;
+  const cell = Math.max(0.02, reach);
+  const inv = 1 / cell;
+  let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity, zMin = Infinity, zMax = -Infinity;
+  for (let s = 0; s < nSides; s++) {
+    const [a, b] = sides[s], o = s * 7;
+    const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const bx = P[b * 3], by = P[b * 3 + 1], bz = P[b * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    seg[o] = ax; seg[o + 1] = ay; seg[o + 2] = az;
+    seg[o + 3] = ux; seg[o + 4] = uy; seg[o + 5] = uz;
+    seg[o + 6] = ux * ux + uy * uy + uz * uz || 1;
+    const lx = (ax < bx ? ax : bx) - reach, hx = (ax > bx ? ax : bx) + reach;
+    const ly = (ay < by ? ay : by) - reach, hy = (ay > by ? ay : by) + reach;
+    const lz = (az < bz ? az : bz) - reach, hz = (az > bz ? az : bz) + reach;
+    if (lx < xMin) xMin = lx; if (hx > xMax) xMax = hx;
+    if (ly < yMin) yMin = ly; if (hy > yMax) yMax = hy;
+    if (lz < zMin) zMin = lz; if (hz > zMax) zMax = hz;
+  }
+  const nx = Math.max(1, Math.floor((xMax - xMin) * inv) + 1);
+  const ny = Math.max(1, Math.floor((yMax - yMin) * inv) + 1);
+  const nz = Math.max(1, Math.floor((zMax - zMin) * inv) + 1);
+  const nyz = ny * nz;
+  const grid = nx * nyz <= 131072 ? new Array(nx * nyz) : null;
+  if (grid) {
+    for (let s = 0; s < nSides; s++) {
+      const o = s * 7;
+      const ax = seg[o], ay = seg[o + 1], az = seg[o + 2];
+      const bx = ax + seg[o + 3], by = ay + seg[o + 4], bz = az + seg[o + 5];
+      const ix0 = Math.max(0, Math.floor(((ax < bx ? ax : bx) - reach - xMin) * inv));
+      const ix1 = Math.min(nx - 1, Math.floor(((ax > bx ? ax : bx) + reach - xMin) * inv));
+      const iy0 = Math.max(0, Math.floor(((ay < by ? ay : by) - reach - yMin) * inv));
+      const iy1 = Math.min(ny - 1, Math.floor(((ay > by ? ay : by) + reach - yMin) * inv));
+      const iz0 = Math.max(0, Math.floor(((az < bz ? az : bz) - reach - zMin) * inv));
+      const iz1 = Math.min(nz - 1, Math.floor(((az > bz ? az : bz) + reach - zMin) * inv));
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const rx = ix * nyz;
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const ry = rx + iy * nz;
+          for (let iz = iz0; iz <= iz1; iz++) {
+            const idx = ry + iz;
+            if (grid[idx]) grid[idx].push(o); else grid[idx] = [o];
+          }
+        }
+      }
+    }
+  }
+  const reach2 = reach * reach;
   for (let i = 0; i < out.length; i++) {
     if (rimDist[i] > upTo) continue;
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
     let best = Infinity;
-    for (const [a, b] of sides) {
-      const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2], ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az;
-      const t = clamp(((x - ax) * ux + (y - ay) * uy + (z - az) * uz) / (ux * ux + uy * uy + uz * uz || 1), 0, 1);
-      best = Math.min(best, (ax + t * ux - x) ** 2 + (ay + t * uy - y) ** 2 + (az + t * uz - z) ** 2);
+    let bucket = null;
+    if (grid) {
+      const ix = Math.floor((x - xMin) * inv), iy = Math.floor((y - yMin) * inv), iz = Math.floor((z - zMin) * inv);
+      if (ix >= 0 && ix < nx && iy >= 0 && iy < ny && iz >= 0 && iz < nz) bucket = grid[ix * nyz + iy * nz + iz];
+    }
+    if (bucket) {
+      for (let k = 0; k < bucket.length; k++) {
+        const o = bucket[k];
+        const ax = seg[o], ay = seg[o + 1], az = seg[o + 2], ux = seg[o + 3], uy = seg[o + 4], uz = seg[o + 5];
+        const t = clamp(((x - ax) * ux + (y - ay) * uy + (z - az) * uz) / seg[o + 6], 0, 1);
+        const dx = ax + t * ux - x, dy = ay + t * uy - y, dz = az + t * uz - z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) best = d2;
+      }
+    }
+    if (best >= reach2) {
+      best = Infinity;
+      for (let o = 0; o < seg.length; o += 7) {
+        const ax = seg[o], ay = seg[o + 1], az = seg[o + 2], ux = seg[o + 3], uy = seg[o + 4], uz = seg[o + 5];
+        const t = clamp(((x - ax) * ux + (y - ay) * uy + (z - az) * uz) / seg[o + 6], 0, 1);
+        const dx = ax + t * ux - x, dy = ay + t * uy - y, dz = az + t * uz - z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) best = d2;
+      }
     }
     out[i] = Math.sqrt(best);
   }
@@ -341,24 +435,41 @@ function distanceFromEdge(P, indices, rimDist, upTo) {
 // a centimetre between neck and shoulder, would crumple it; that is evened out along it. `where(i)`: 0 to 1, how much at a point.
 function stiffen(shell, where, passes = 40) {
   const { skinIndex: K, skinWeight: W, positions: P } = shell, n = P.length / 3, adj = adjacency(n, shell.indices);
-  const share = Float32Array.from({ length: n }, (_, i) => where(i)), here = [...share.keys()].filter((i) => share[i] > 0), bones = new Set();
-  for (const i of here) for (let k = i * 4; k < i * 4 + 4; k++) if (W[k]) bones.add(K[k]);
-  const all = new Map(here.map((i) => [i, []]));
-  for (const b of bones) {
-    let w = new Float32Array(n);
-    for (let k = 0; k < K.length; k++) if (K[k] === b) w[k >> 2] += W[k];
-    for (let pass = 0; pass < passes; pass++) {
-      const next = w.slice();
-      for (const i of here) {
-        let sum = 0;
-        for (let k = adj.offsets[i]; k < adj.offsets[i + 1]; k++) sum += w[adj.list[k]];
-        next[i] += 0.6 * share[i] * (sum / (adj.offsets[i + 1] - adj.offsets[i] || 1) - w[i]);
-      }
-      w = next;
-    }
-    for (const i of here) if (w[i] > 1e-4) all.get(i).push([b, w[i]]);
+  const share = new Float32Array(n), here = [];
+  for (let i = 0; i < n; i++) {
+    const s = where(i);
+    share[i] = s;
+    if (s > 0) here.push(i);
   }
-  for (const i of here) writeSkin(K, W, i, all.get(i));
+  const hereArr = Int32Array.from(here), m = hereArr.length;
+  const bones = new Set();
+  for (let h = 0; h < m; h++) {
+    const i4 = hereArr[h] * 4;
+    for (let k = i4; k < i4 + 4; k++) if (W[k]) bones.add(K[k]);
+  }
+  const all = new Array(m);
+  for (let h = 0; h < m; h++) all[h] = [];
+  let w = new Float32Array(n), next = new Float32Array(n);
+  const offsets = adj.offsets, list = adj.list;
+  for (const b of bones) {
+    w.fill(0);
+    for (let k = 0; k < K.length; k++) if (K[k] === b) w[k >> 2] += W[k];
+    next.set(w);
+    for (let pass = 0; pass < passes; pass++) {
+      for (let h = 0; h < m; h++) {
+        const i = hereArr[h], k0 = offsets[i], k1 = offsets[i + 1];
+        let sum = 0;
+        for (let k = k0; k < k1; k++) sum += w[list[k]];
+        next[i] = w[i] + 0.6 * share[i] * (sum / (k1 - k0 || 1) - w[i]);
+      }
+      const tmp = w; w = next; next = tmp;
+    }
+    for (let h = 0; h < m; h++) {
+      const wi = w[hereArr[h]];
+      if (wi > 1e-4) all[h].push([b, wi]);
+    }
+  }
+  for (let h = 0; h < m; h++) writeSkin(K, W, hereArr[h], all[h]);
   shell.stiff = share;
 }
 
@@ -695,7 +806,19 @@ function radialShell(host, { yTop, yBottom, flare, ease, pleats = 0, offsetTop =
   };
 }
 
-function brimMesh(host, shell, cfg) {
+/** A closed line given at even angles, as the sum of its first `n` waves: a function of the angle. */
+function roundOff(values, n) {
+  const N = values.length, waves = [];
+  for (let j = 0; j <= n; j++) {
+    let a = 0, b = 0;
+    for (let i = 0; i < N; i++) { const t = ((i + 0.5) / N) * Math.PI * 2; a += values[i] * Math.cos(j * t); b += values[i] * Math.sin(j * t); }
+    waves.push([(a * (j ? 2 : 1)) / N, (b * 2) / N]);
+  }
+  return (t) => waves.reduce((s, [a, b], j) => s + a * Math.cos(j * t) + b * Math.sin(j * t), 0);
+}
+
+/** Where the rim of a hat runs round the head: radius and height by angle, 0 in front. */
+function rimOf(host, shell) {
   const L = host.landmarks;
   const k = L.H / 0.235;
   // Inner radius from the crown's rim, measured in angular bins.
@@ -721,24 +844,169 @@ function brimMesh(host, shell, cfg) {
       cnt[b] = 1;
     }
   }
-  const rings = 6;
+  // The rim runs through the triangles of the crown in small steps, but a brim is cut round: only the broad shape of it is kept.
+  for (let b = 0; b < bins; b++) yAt[b] = cnt[b] ? yAt[b] / cnt[b] : L.eyeY + 0.05 * k;
+  return { rim: roundOff(inner, 4), rimY: roundOff(yAt, 3), cz, k };
+}
+
+/** The crown of a hat that keeps its shape: walls that rise from the rim and turn over at the top, `box`: how sharply. `dent`: a crease along the middle and a pinch on both sides in front; `ribs`: three ridges from front to back. */
+function crownMesh(host, spec, { rim, rimY, cz, k }) {
+  const { box, high, dent = 0, ribs = 0, band = 0 } = spec.crown, L = host.landmarks, rows = 36, cols = 96, pos = [], idx = [], part = [];
+  for (let r = 0; r <= rows; r++) for (let c = 0; c < cols; c++) {
+    const th = (c / cols) * Math.PI * 2, y0 = rimY(th), top = L.top + high * k - y0, u = r / rows, fi = (u ** 1.15) * (Math.PI / 2), up = Math.sin(fi) ** (0.55 + 0.45 * box), rad = (rim(th) + 0.001) * Math.max(0, Math.cos(fi)) ** box * (1 - 0.05 * up);
+    let x = Math.sin(th) * rad, y = y0 + top * up; const z = Math.cos(th) * rad, X = x / k, Z = z / k, over = smoothstep(0.45, 0.95, up);
+    if (dent) { const front = smoothstep(-0.02, 0.07, Z), end = smoothstep(-0.105, -0.05, Z); y -= dent * k * over * end * Math.exp(-((X / 0.024) ** 2)) - 0.012 * k * over * front * (1 - Math.exp(-((X / 0.03) ** 2))); x *= 1 - 0.3 * smoothstep(0.2, 0.85, up) * smoothstep(0.0, 0.075, Z); }
+    if (ribs) y += ribs * k * over * [0, -0.034, 0.034].reduce((t, a) => Math.max(t, smoothstep(0.009, 0.004, Math.abs(X - a))), 0);
+    pos.push(x, y, cz + z); part.push(band && y - y0 < band * k ? 2 : 0);
+  }
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const a = r * cols + c, b = r * cols + ((c + 1) % cols), d = a + cols, e = b + cols; idx.push(a, b, d); if (r < rows - 1) idx.push(b, e, d); }
+  const n = pos.length / 3, si = new Uint16Array(n * 4).fill(0), sw = new Float32Array(n * 4); for (let i = 0; i < n; i++) { si[i * 4] = BONE.Bip01_Head; sw[i * 4] = 1; }
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx), skinIndex: si, skinWeight: sw, hem: new Float32Array(n), part: Float32Array.from(part) };
+}
+
+/** A smooth knit beanie with a plump folded ribbed cuff, fitted snugly to the bare skull envelope so the cuff never floats off the occiput or nape. */
+function beanieMesh(host, spec, crown, { rim, rimY, cz, k }) {
+  const L = host.landmarks, cols = 96, domeRows = 28, cuffRows = 18, bins = 72;
+  const H = host.head.positions, rigid = host.head.rigid?.id;
+  const isBareHead = !host.params?.hair?.style || /^(bald|buzz)$/.test(host.params.hair.style);
+  const hairPad = (isBareHead ? 0.0014 : 0.0044) * k;
+  const topPad = (isBareHead ? 0.009 : spec.offset + spec.top) * k;
+  const yTop = L.top + topPad;
+  const earAbsX = Math.abs(L.earL[0]) - 0.016 * k;
+
+  // Measure the true bare skull outer radius from slightly below rimY (u = -0.18) up to apex (u = 1.0),
+  // ignoring interior eye/mouth vertices and pinnae, so the cuff hugs the narrowing occiput cleanly.
+  const bands = 18, uMin = -0.18, uSpan = 1.0 - uMin;
+  const ringFns = [];
+  for (let b = 0; b <= bands; b++) {
+    const f = uMin + (b / bands) * uSpan;
+    const rads = new Float32Array(bins);
+    for (let i = 0; i < H.length / 3; i++) {
+      if (rigid && rigid[i] >= 0) continue;
+      const x = H[i * 3], y = H[i * 3 + 1], z = H[i * 3 + 2] - cz;
+      if (y < L.rimY + 0.005 * k) continue;
+      if (Math.abs(x) > earAbsX && Math.abs(H[i * 3 + 2] - L.earL[2]) < 0.032 * k && y < L.eyeY + 0.025 * k) continue;
+      let th = Math.atan2(x, z); if (th < 0) th += Math.PI * 2;
+      const y0 = rimY(th);
+      const u = (y - y0) / Math.max(0.02 * k, L.top - y0);
+      if (Math.abs(u - f) > 0.10) continue;
+      const bin = Math.floor((th / (Math.PI * 2)) * bins) % bins;
+      const r = Math.hypot(x, z);
+      if (r > rads[bin]) rads[bin] = r;
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let j = 0; j < bins; j++) {
+        if (rads[j] > 0) continue;
+        const l = rads[(j + bins - 1) % bins], rr = rads[(j + 1) % bins];
+        if (l > 0 && rr > 0) rads[j] = 0.5 * (l + rr);
+        else if (l > 0) rads[j] = l;
+        else if (rr > 0) rads[j] = rr;
+      }
+    }
+    const capFallback = Math.sqrt(Math.max(0, 1 - Math.max(0, f) ** 2));
+    for (let j = 0; j < bins; j++) {
+      const th = ((j + 0.5) / bins) * Math.PI * 2;
+      if (rads[j] <= 0) rads[j] = Math.max(0.002 * k, (rim(th) - spec.offset * k) * capFallback);
+    }
+    ringFns.push(roundOff(rads, 5));
+  }
+  const skullAt = (th, u) => {
+    const f = ((clamp(u, uMin, 1) - uMin) / uSpan) * bands, i = Math.min(bands - 1, Math.floor(f)), t = f - i;
+    return ringFns[i](th) * (1 - t) + ringFns[i + 1](th) * t;
+  };
+
+  const pos = [], hem = [], idx = [];
+  // 1. Knit dome rising from cuff base to closed apex with fine knit rib undulations and gentle upper-back slouch.
+  for (let r = 0; r <= domeRows; r++) {
+    const u = r / domeRows;
+    const ribScale = Math.sin(u * Math.PI) ** 0.45 * (1 - smoothstep(0.78, 1.0, u));
+    for (let c = 0; c < cols; c++) {
+      const th = (c / cols) * Math.PI * 2;
+      const y0 = rimY(th), span = Math.max(0.02 * k, yTop - y0);
+      const uY = Math.sin(u * Math.PI * 0.5) ** 0.92;
+      const y = y0 + span * uY;
+      const uSkull = clamp((y - y0) / Math.max(0.02 * k, L.top - y0), uMin, 1);
+      const slouch = 0.0085 * k * smoothstep(-0.05, 0.85, -Math.cos(th)) * smoothstep(0.18, 0.65, u) * (1 - smoothstep(0.75, 1.0, u));
+      const rib = 0.00055 * k * Math.cos(th * 64) * ribScale;
+      const crownLift = hairPad * (1 + 0.55 * Math.sin(u * Math.PI));
+      const fitR = skullAt(th, uSkull) + crownLift;
+      const baseR = r === domeRows ? 0.0004 * k : Math.max(0.0004 * k, fitR + slouch + rib);
+      pos.push(Math.sin(th) * baseR, y, cz + Math.cos(th) * baseR);
+      hem.push(0);
+    }
+  }
+  for (let r = 0; r < domeRows; r++) for (let c = 0; c < cols; c++) {
+    const a = r * cols + c, b = r * cols + ((c + 1) % cols), d = a + cols, e = b + cols;
+    idx.push(a, b, d); if (r < domeRows - 1) idx.push(b, e, d);
+  }
+  // 2. Plump folded ribbed cuff wrapping smoothly under the rim right onto the skull and rising up the outside of the dome.
+  if (spec.cuff) {
+    const cuffBase = pos.length / 3;
+    const cuffH = 0.044 * k, thick = 0.0052 * k;
+    for (let r = 0; r <= cuffRows; r++) {
+      const s = r / cuffRows; // 0: tucked cleanly against skull -> 0.28: smooth rounded bottom roll -> 0.88: outer cuff top -> 1.0: tucked into dome
+      let dy, dr, ribW, isSeam;
+      if (s < 0.28) {
+        const u0 = s / 0.28, a = u0 * Math.PI;
+        dy = (0.007 * (1 - u0) - 0.0030 * Math.sin(a)) * k;
+        dr = -hairPad * 0.92 + (thick * 0.92 + hairPad * 0.92) * (0.5 - 0.5 * Math.cos(a));
+        ribW = 0.25 + 0.75 * u0;
+        isSeam = 0.06;
+      } else if (s < 0.88) {
+        const t = (s - 0.28) / 0.60;
+        dy = (t * cuffH) * k;
+        dr = thick * (0.92 + 0.12 * Math.sin(t * Math.PI));
+        ribW = 1.0;
+        isSeam = 0.36 * smoothstep(0.80, 1.0, t);
+      } else {
+        const t = (s - 0.88) / 0.12;
+        dy = (cuffH + 0.0012 * Math.sin(t * Math.PI * 0.5)) * k;
+        dr = thick * (0.92 * Math.cos(t * Math.PI * 0.5));
+        ribW = 1.0 - t;
+        isSeam = 0.56;
+      }
+      for (let c = 0; c < cols; c++) {
+        const th = (c / cols) * Math.PI * 2;
+        const y0 = rimY(th), y = y0 + dy;
+        const uSkull = clamp((y - y0) / Math.max(0.02 * k, L.top - y0), uMin, 0.92);
+        const backPull = smoothstep(0.20, 0.90, -Math.cos(th)) * (1 - smoothstep(0.0, 0.45, s)) * 0.0022 * k;
+        const domeR = skullAt(th, uSkull) + hairPad * (1 + 0.25 * Math.max(0, uSkull)) - backPull;
+        const rib = 0.00080 * k * Math.cos(th * 64) * ribW;
+        const rad = domeR + dr + rib;
+        pos.push(Math.sin(th) * rad, y, cz + Math.cos(th) * rad);
+        hem.push(isSeam);
+      }
+    }
+    for (let r = 0; r < cuffRows; r++) for (let c = 0; c < cols; c++) {
+      const a = cuffBase + r * cols + c, b = cuffBase + r * cols + ((c + 1) % cols), d = a + cols, e = b + cols;
+      idx.push(a, b, d, b, e, d);
+    }
+  }
+  const n = pos.length / 3, si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { si[i * 4] = BONE.Bip01_Head; sw[i * 4] = 1; }
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx), skinIndex: si, skinWeight: sw, hem: Float32Array.from(hem), part: new Float32Array(n) };
+}
+
+function brimMesh(cfg, { rim, rimY, cz, k }) {
+  const rings = 8;
   const pos = [], hem = [], idx = [];
   const width = cfg.width * k;
   const sector = cfg.front ? [-1.25, 1.25] : [0, Math.PI * 2];
-  const cols = cfg.front ? 40 : bins;
+  const cols = cfg.front ? 48 : 96;
+  const edgeT = 0.0024 * k; // subtle turned edge thickness so brims never read as razor-thin sheets
   for (let c = 0; c <= cols; c++) {
     const th = sector[0] + (sector[1] - sector[0]) * (c / cols);
-    let thw = th; if (thw < 0) thw += Math.PI * 2;
-    const b = Math.floor(thw / (Math.PI * 2) * bins) % bins;
-    const r0 = inner[b] - 0.004, y0 = (cnt[b] ? yAt[b] / cnt[b] : L.eyeY + 0.05 * k) - 0.002;
+    const r0 = rim(th) - 0.005, y0 = rimY(th) + 0.001;
     const w = cfg.front ? width * Math.cos(th * 0.85) ** 0.6 : width;
     for (let r = 0; r <= rings; r++) {
-      const u = r / rings;
-      const rad = r0 + w * u;
+      const isLip = r > rings - 2;
+      const u = isLip ? 1.0 - (r - (rings - 2)) * 0.035 : r / (rings - 2);
+      const lipDown = isLip ? edgeT * ((r - (rings - 2)) / 2) : 0;
+      const rad = r0 + w * u + (r === rings - 1 ? edgeT * 0.35 : 0);
       const up = (cfg.upturn || 0) * k * Math.sin(th) ** 2 * u * u;
-      const y = y0 - (cfg.droop || 0) * k * u * u + up;
+      const y = y0 - (cfg.droop || 0) * k * u * u + up - lipDown;
       pos.push(Math.sin(th) * rad, y, cz + Math.cos(th) * rad);
-      hem.push(u > 0.82 ? 0.6 : 0);
+      hem.push(u > 0.82 ? 0.55 : 0);
     }
   }
   for (let c = 0; c < cols; c++) for (let r = 0; r < rings; r++) {
@@ -1050,49 +1318,7 @@ function bottomShell(host, spec) {
 
 function shoeShell(host, spec) {
   if (spec.laces) return buildSneakers(host, spec);
-  const c = bodyCoords(host);
-  const P = host.body.positions;
-  const n = P.length / 3;
-  const field = new Float32Array(n);
-  const segLen = 0.4 * c.s;
-  for (let i = 0; i < n; i++) field[i] = c.legT[i] >= 0 && c.leg[i] > 0.5 ? (c.legT[i] - spec.collar) * segLen : -1;
-  const sole = spec.sole * Math.max(0.7, c.s);
-  const shell = bodyShell(host, field, {
-    offset: spec.offset,
-    loose: 2,
-    hemWidth: 0.012,
-    extra: (i, src, rd, p, nrm) => {
-      if (src < 0) return 0;
-      const lt = c.legT[src];
-      return 0.006 * smoothstep(2.55, 2.95, lt) + 0.002 * smoothstep(2.2, 2.6, lt);
-    },
-  });
-  if (!shell) return null;
-  const S = shell.positions;
-  for (let i = 0; i < S.length / 3; i++) {
-    const src = shell.source[i];
-    const by = src >= 0 ? host.body.positions[src * 3 + 1] : S[i * 3 + 1];
-    const lt = src >= 0 ? c.legT[src] : 2;
-    if (by < 0.03 * c.s) {
-      // Flat sole with a welt that sticks out a few millimetres.
-      const t = 1 - by / (0.03 * c.s);
-      const fx = S[i * 3] - (S[i * 3] >= 0 ? c.chains.L : c.chains.R).leg[2][0];
-      S[i * 3] += Math.sign(fx) * 0.003 * t;
-      S[i * 3 + 1] = Math.min(S[i * 3 + 1], -sole + (by + 0.004) * (1 - t));
-      shell.part[i] = 1;
-    } else if (S[i * 3 + 1] < -sole * 0.1 + 0.012) {
-      shell.part[i] = 1;
-    } else if (spec.laces && lt > 2.05 && lt < 2.55) {
-      const chain = (S[i * 3] >= 0 ? c.chains.L : c.chains.R).leg;
-      const ft = chain[2], toe = chain[3];
-      const dx = toe[0] - ft[0], dz = toe[2] - ft[2];
-      const l = Math.hypot(dx, dz) || 1;
-      const lat = Math.abs((S[i * 3] - ft[0]) * (dz / l) - (S[i * 3 + 2] - ft[2]) * (dx / l));
-      if (lat < 0.018 * c.s && S[i * 3 + 1] > 0.05 * c.s) shell.part[i] = 2;
-    }
-  }
-  shell.sole = sole;
-  return shell;
+  return buildFootwear(host, spec);
 }
 
 function gloveShell(host, spec) {
@@ -1129,27 +1355,17 @@ function hatShells(host, spec) {
   crown.part = new Float32Array(crown.positions.length / 3);
   for (let i = 0; i < crown.hem.length; i++) {
     const rd = crown.rimDist[i];
-    if (spec.cuff) {
-      crown.hem[i] = rd < 0.035 * k ? 0.45 : 0;
-      if (rd < 0.035 * k) {
-        // thicker folded cuff
-        const P = crown.positions, B = crown.base;
-        const dx = P[i * 3] - B[i * 3], dy = P[i * 3 + 1] - B[i * 3 + 1], dz = P[i * 3 + 2] - B[i * 3 + 2];
-        const l = Math.hypot(dx, dy, dz) || 1;
-        // A folded double layer, with a step where the fold turns back up.
-        const fold = 0.007 * smoothstep(0, 0.006 * k, rd) * (1 - 0.35 * smoothstep(0.028 * k, 0.035 * k, rd));
-        P[i * 3] += dx / l * fold; P[i * 3 + 1] += dy / l * fold; P[i * 3 + 2] += dz / l * fold;
-      }
-    }
     if (spec.band && rd < 0.022 * k) crown.part[i] = 2;
   }
-  parts.push(crown);
-  if (spec.brim) parts.push(brimMesh(host, crown, spec.brim));
+  const round = (spec.brim || spec.crown || spec.cuff) ? rimOf(host, crown) : null;
+  const mainCrown = spec.crown ? crownMesh(host, spec, round) : spec.cuff ? beanieMesh(host, spec, crown, round) : crown;
+  parts.push(mainCrown);
+  if (spec.brim) parts.push(brimMesh(spec.brim, round));
   if (spec.bobble) {
     let top = 0, ti = 0;
-    for (let i = 0; i < crown.positions.length / 3; i++) if (crown.positions[i * 3 + 1] > top) { top = crown.positions[i * 3 + 1]; ti = i; }
+    for (let i = 0; i < mainCrown.positions.length / 3; i++) if (mainCrown.positions[i * 3 + 1] > top) { top = mainCrown.positions[i * 3 + 1]; ti = i; }
     const r = spec.bobble * k;
-    parts.push(sphereMesh([crown.positions[ti * 3], top + r * 0.7, crown.positions[ti * 3 + 2]], r, BONE.Bip01_Head, 3, 0.25));
+    parts.push(sphereMesh([mainCrown.positions[ti * 3], top + r * 0.7, mainCrown.positions[ti * 3 + 2]], r, BONE.Bip01_Head, 3, 0.25));
   }
   return parts;
 }
@@ -1387,18 +1603,108 @@ const UNDER_BOTTOM = { waist: 0.17, leg: 0.06, offset: 0.0025, loose: 0, fabric:
 // The points of the body nobody can see under a shell: those deeper than `margin` inside its edge, and deeper where the edge
 // stands off the body, as that of a collar or a wide cuff does, since one looks in under it there.
 function outOfSight(host, shell, margin) {
-  const B = host.body.positions, P = shell.positions, out = [], edge = [];
-  const gap = (i) => { const v = shell.source[i]; return Math.hypot(P[i * 3] - B[v * 3], P[i * 3 + 1] - B[v * 3 + 1], P[i * 3 + 2] - B[v * 3 + 2]); };
-  const deep = (g) => margin + 3.7 * Math.max(0, g - 0.008);
-  for (let i = 0; i < shell.source.length; i++) if (shell.cut[i]) edge.push([i, deep(gap(i))]);
-  const most = edge.reduce((m, [, d]) => Math.max(m, d), margin);
+  const B = host.body.positions, P = shell.positions, out = [];
+  const edgeX = [], edgeY = [], edgeZ = [], edgeFar = [];
+  let most = margin;
+  for (let i = 0; i < shell.source.length; i++) {
+    if (!shell.cut[i]) continue;
+    const v = shell.source[i];
+    const ex = P[i * 3], ey = P[i * 3 + 1], ez = P[i * 3 + 2];
+    const g = Math.hypot(ex - B[v * 3], ey - B[v * 3 + 1], ez - B[v * 3 + 2]);
+    const far = margin + 3.7 * Math.max(0, g - 0.008);
+    edgeX.push(ex); edgeY.push(ey); edgeZ.push(ez); edgeFar.push(far);
+    if (far > most) most = far;
+  }
+  const nEdge = edgeX.length;
+  const exArr = Float64Array.from(edgeX), eyArr = Float64Array.from(edgeY), ezArr = Float64Array.from(edgeZ), efArr = Float64Array.from(edgeFar);
+  const cell = 0.03;
+  let minIx = Infinity, maxIx = -Infinity, minIy = Infinity, maxIy = -Infinity, minIz = Infinity, maxIz = -Infinity;
+  if (most > margin && nEdge > 32) {
+    for (let e = 0; e < nEdge; e++) {
+      const ix = Math.floor(exArr[e] / cell), iy = Math.floor(eyArr[e] / cell), iz = Math.floor(ezArr[e] / cell);
+      if (ix < minIx) minIx = ix; if (ix > maxIx) maxIx = ix;
+      if (iy < minIy) minIy = iy; if (iy > maxIy) maxIy = iy;
+      if (iz < minIz) minIz = iz; if (iz > maxIz) maxIz = iz;
+    }
+  }
+  const nx = minIx <= maxIx ? maxIx - minIx + 1 : 0;
+  const ny = minIy <= maxIy ? maxIy - minIy + 1 : 0;
+  const nz = minIz <= maxIz ? maxIz - minIz + 1 : 0;
+  const nyz = ny * nz;
+  const cells = (nx > 0 && nx * nyz <= 65536) ? new Array(nx * nyz) : null;
+  if (cells) {
+    for (let e = 0; e < nEdge; e++) {
+      const idx = (Math.floor(exArr[e] / cell) - minIx) * nyz + (Math.floor(eyArr[e] / cell) - minIy) * nz + (Math.floor(ezArr[e] / cell) - minIz);
+      if (cells[idx]) cells[idx].push(e); else cells[idx] = [e];
+    }
+  }
+  const maxR = cells ? Math.max(nx, ny, nz) + 2 : 0;
   for (let i = 0; i < shell.source.length; i++) {
     const d = shell.rimDist[i];
     if (shell.cut[i] || d <= margin) continue;
-    let need = margin, best = Infinity;
-    if (d < most) for (const [e, far] of edge) {
-      const l = (P[i * 3] - P[e * 3]) ** 2 + (P[i * 3 + 1] - P[e * 3 + 1]) ** 2 + (P[i * 3 + 2] - P[e * 3 + 2]) ** 2;
-      if (l < best) { best = l; need = far; }
+    let need = margin;
+    if (d < most) {
+      const px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2];
+      let best = Infinity;
+      if (cells) {
+        const cx = Math.floor(px / cell), cy = Math.floor(py / cell), cz = Math.floor(pz / cell);
+        for (let r = 0; r <= maxR; r++) {
+          if (best < Infinity && ((r - 1) * cell) ** 2 > best) break;
+          const iLo = Math.max(-r, minIx - cx), iHi = Math.min(r, maxIx - cx);
+          const jLo = Math.max(-r, minIy - cy), jHi = Math.min(r, maxIy - cy);
+          const kLo = Math.max(-r, minIz - cz), kHi = Math.min(r, maxIz - cz);
+          if (iLo > iHi || jLo > jHi || kLo > kHi) continue;
+          for (let di = iLo; di <= iHi; di++) {
+            const ai = di < 0 ? -di : di;
+            const rx = (cx + di - minIx) * nyz;
+            for (let dj = jLo; dj <= jHi; dj++) {
+              const aj = dj < 0 ? -dj : dj;
+              const ry = rx + (cy + dj - minIy) * nz;
+              if ((ai > aj ? ai : aj) === r) {
+                for (let dk = kLo; dk <= kHi; dk++) {
+                  const bucket = cells[ry + (cz + dk - minIz)];
+                  if (!bucket) continue;
+                  for (let m = 0; m < bucket.length; m++) {
+                    const e = bucket[m];
+                    const dx = px - exArr[e], dy = py - eyArr[e], dz = pz - ezArr[e];
+                    const l = dx * dx + dy * dy + dz * dz;
+                    if (l < best || (l === best && e < 0)) { best = l; need = efArr[e]; }
+                  }
+                }
+              } else {
+                if (-r >= kLo && -r <= kHi) {
+                  const bucket = cells[ry + (cz - r - minIz)];
+                  if (bucket) {
+                    for (let m = 0; m < bucket.length; m++) {
+                      const e = bucket[m];
+                      const dx = px - exArr[e], dy = py - eyArr[e], dz = pz - ezArr[e];
+                      const l = dx * dx + dy * dy + dz * dz;
+                      if (l < best) { best = l; need = efArr[e]; }
+                    }
+                  }
+                }
+                if (r >= kLo && r <= kHi) {
+                  const bucket = cells[ry + (cz + r - minIz)];
+                  if (bucket) {
+                    for (let m = 0; m < bucket.length; m++) {
+                      const e = bucket[m];
+                      const dx = px - exArr[e], dy = py - eyArr[e], dz = pz - ezArr[e];
+                      const l = dx * dx + dy * dy + dz * dz;
+                      if (l < best) { best = l; need = efArr[e]; }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        for (let e = 0; e < nEdge; e++) {
+          const dx = px - exArr[e], dy = py - eyArr[e], dz = pz - ezArr[e];
+          const l = dx * dx + dy * dy + dz * dz;
+          if (l < best) { best = l; need = efArr[e]; }
+        }
+      }
     }
     if (d > need) out.push(shell.source[i]);
   }
@@ -1470,7 +1776,10 @@ export function dress(character, outfit) {
 
   const topSpec = TOPS[outfit.top?.type] || TOPS.none;
   const bottomSpec = BOTTOMS[outfit.bottom?.type] || BOTTOMS.none;
-  const dressLike = outfit.top?.type === 'dress' || outfit.top?.type === 'sundress';
+  const cutToFit = canTailor(character); // others get a plain shell of the same kind
+  const beneath = () => ({ worn: meshes.slice(), under: covered.some(Boolean) ? (v) => covered[v] : null });
+  let tailoredBottom = null;
+  const dressLike = outfit.top?.type === 'dress' || outfit.top?.type === 'sundress' || !!topSpec.gown;
   // Base layer keeps every human character decently dressed.
   if (!robot) {
     const bareTop = topSpec.label === 'None';
@@ -1479,7 +1788,7 @@ export function dress(character, outfit) {
       const sh = topShell(host, spec);
       if (sh) { meshes.push(toGarmentMesh(sh, { fabric: 'jersey', color: outfit.underwear || '#e9e4dc' }, skel, 'undershirt')); cover(sh); }
     }
-    if (bottomSpec.label === 'None' || bottomSpec.radial || dressLike) {
+    if (bottomSpec.label === 'None' || bottomSpec.radial || bottomSpec.open || dressLike) {
       const sh = bottomShell(host, UNDER_BOTTOM);
       if (sh) { meshes.push(toGarmentMesh(sh, { fabric: 'jersey', color: outfit.underwear || '#e9e4dc' }, skel, 'briefs')); cover(sh); }
     }
@@ -1487,7 +1796,12 @@ export function dress(character, outfit) {
   const worn = [];
   if (bottomSpec.label !== 'None' && outfit.bottom) {
     const item = { ...bottomSpec, ...outfit.bottom };
-    if (bottomSpec.radial) {
+    if (bottomSpec.tailored && cutToFit) {
+      const shoes = bottomSpec.leg > 1.5 && SHOES[outfit.shoes?.type]?.sole ? shoeShell(host, SHOES[outfit.shoes.type]) : null, on = beneath(); // long legs fall over the shoes
+      if (shoes) { const N = computeNormals(shoes.positions, shoes.indices); on.worn.push({ P: shoes.positions.map((x, i) => x + 0.005 * N[i]), N }); } // clear of the tongue and the laces
+      const made = tailor(character, outfit.bottom.type, outfit.bottom, { ...on, name: bottomSpec.open ? 'skirt' : 'bottom', key: `${meshes.map((m) => m.name)}|${shoes ? outfit.shoes.type : ''}` });
+      const [mesh] = made.meshes; tailoredBottom = mesh; cover(made); meshes.push(mesh); worn.push(mesh.geometry.getAttribute('position').array);
+    } else if (bottomSpec.radial) {
       const yTop = c.yT(bottomSpec.waist);
       const yBottom = legHeight(host, bottomSpec.to);
       // Tuck skirt smoothly inside any coat/trenchcoat/cardigan/poncho/cape worn over it
@@ -1507,7 +1821,19 @@ export function dress(character, outfit) {
     }
   }
   let hoodUp = false;
-  if (topSpec.label !== 'None' && outfit.top) {
+  if (topSpec.tailored && cutToFit) {
+    let inside = '';
+    if (topSpec.outer) { // worn open, so there is always something in it
+      const own = TOPS[outfit.inner?.type], fits = own && own.label !== 'None' && !own.outer && !own.skirt, inner = fits ? outfit.inner : { type: 'boxytee', color: '#d8d3c7' }, spec = TOPS[inner.type]; inside = inner.type;
+      if (spec.tailored) { const made = tailor(character, inner.type, inner, { ...beneath(), name: 'inner', key: `${outfit.bottom?.type}|${meshes.map((m) => m.name)}` }); cover(made); meshes.push(...made.meshes); } else {
+        const sh = topShell(host, spec, 0, { sleeve: Math.min(spec.sleeve, 0.3), drapeScale: 0.75 }), item = { ...spec, ...inner, pocket: null }; if (spec.buttons) item.placket = 1; if (spec.zip) item.placket = 2; if (item.text) item.printArea = { x: 0, y: c.yT(0.72), width: 0.2 * c.s };
+        if (sh) { if (tailoredBottom) layOver(sh.positions, sh.indices, tailoredBottom.userData.draped, (i) => !(c.arm[sh.source[i]] > 0.35)); meshes.push(toGarmentMesh(sh, item, skel, 'inner')); cover(sh); }
+      }
+      worn.push(...meshes.slice(-1).map((m) => m.geometry.getAttribute('position').array));
+    }
+    const made = tailor(character, outfit.top.type, outfit.top, { ...beneath(), key: `${outfit.bottom?.type}|${meshes.map((m) => m.name)}|${inside}` });
+    cover(made); meshes.push(...made.meshes); worn.push(...made.meshes.map((m) => m.geometry.getAttribute('position').array));
+  } else if (topSpec.label !== 'None' && outfit.top) {
     const innerSpec = TOPS[outfit.inner?.type];
     const layered = !robot && !dressLike && innerSpec && innerSpec.label !== 'None' && !innerSpec.skirt;
     let innerBuild = null;
@@ -1560,6 +1886,7 @@ export function dress(character, outfit) {
         }
       }
     }
+    if (tailoredBottom && !tucked && sh) layOver(sh.positions, sh.indices, tailoredBottom.userData.draped, (i) => !(c.arm[sh.source[i]] > 0.35)); // it stands off the body more than a shell does
     if (innerBuild) {
       // Hide inner-layer torso/shoulder triangles completely covered by the outer jacket so the
       // inner tee can never poke through the outer back or shoulders during walk/action poses.
@@ -1772,7 +2099,8 @@ export function dress(character, outfit) {
   }
   const gloveSpec = GLOVES[outfit.gloves?.type] || GLOVES.none;
   if (gloveSpec.label !== 'None' && outfit.gloves) {
-    const sh = gloveShell(host, gloveSpec);
+    const sleeved = topSpec.tailored && cutToFit && topSpec.sleeve > 1.5 && !gloveSpec.boxing; // the cuff of a glove goes under a sewn sleeve, not through it
+    const sh = gloveShell(host, sleeved ? { ...gloveSpec, cuff: Math.min(gloveSpec.cuff, 0.09) } : gloveSpec);
     if (sh) { meshes.push(toGarmentMesh(sh, { ...gloveSpec, ...outfit.gloves }, skel, 'gloves')); cover(sh, 0.006); }
   }
   if (outfit.mask && !robot && host.head) {
@@ -1790,7 +2118,9 @@ export function dress(character, outfit) {
   }
   const hatSpec = HATS[outfit.hat?.type] || HATS.none;
   let hatInfo = hoodUp ? { hidesHair: true, hood: true } : null;
-  if (!hoodUp && hatSpec.label !== 'None' && outfit.hat && (host.head || host.robotHead)) {
+  if (!hoodUp && hatSpec.knitted && outfit.hat && host.head) {
+    meshes.push(...knitCap(character, outfit.hat, { bobble: hatSpec.bobble })); hatInfo = hatSpec;
+  } else if (!hoodUp && hatSpec.label !== 'None' && outfit.hat && (host.head || host.robotHead)) {
     const parts = hatShells(host, hatSpec);
     const merged = mergeParts(parts);
     if (merged) {
@@ -1812,7 +2142,7 @@ export function dress(character, outfit) {
   character.meshes.body.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
   for (const m of meshes) character.rig.add(m);
   character.garments = meshes;
-  character.hairMeshes = robot ? [] : buildHair(character, { hat: hatInfo });
+  character.hairMeshes = (robot || character.skipDressHair) ? [] : buildHair(character, { hat: hatInfo });
   for (const m of character.hairMeshes) character.rig.add(m);
   character.lift = lift;
   character.rig.position.y = lift;

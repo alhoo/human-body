@@ -1,6 +1,6 @@
 # Plan: an autonomous character controller
 
-Status: milestones 0 and 1 built, the rest is a proposal. First written 25 December 2026, revised twice on 26 December 2026: around a movement language and a generic 1-second force, grip and pain-avoidance loop, and then to keep a route planner beside that loop, split milestone 2, budget speed from measurements and try the backflip early.
+Status: milestones 0 to 2 built, the rest is a proposal. First written 25 December 2026, revised twice on 26 December 2026: around a movement language and a generic 1-second force, grip and pain-avoidance loop, and then to keep a route planner beside that loop, split milestone 2, budget speed from measurements and try the backflip early.
 
 ## Goal
 
@@ -46,7 +46,7 @@ Acrobatics is where pure model-based planning is weakest. Flight follows exact p
 
 ## What is missing
 
-- **Persistent dynamical state and 1-second lookahead.** Milestone 1 solves every frame afresh, with no memory of speed or force, so limbs snap on the way; and it plans the whole timeline before it starts, so there is a pause. The body needs live joint velocities, momentum and contact forces carried from tick to tick over a sliding 1-second horizon, and planning has to move off the main thread.
+- **Momentum, forces and 1-second lookahead.** Since milestone 2 the body carries its joint speeds from tick to tick, but it follows a path that was planned whole before it started: there is a pause, and nothing on the way can change it. It needs momentum and contact forces over a sliding 1-second horizon, and planning has to move off the main thread.
 - **3D contact forces in feet, hands and resting skin.** Balance currently projects the balance point onto a 2D floor polygon at `y = 0`. It cannot feel shear, friction cones, slopes, walls, rails, hanging, pulling, or impending slip.
 - **Per-joint finger wrapping and force-driven grip.** `setHand` currently takes one scalar `curl` per finger. Each phalanx must close onto arbitrary 3D geometry until opposing contacts lock, then modulate squeeze force against pull and slip.
 - **A felt, moving world.** `src/controller/world.js` has static signed-distance solids, not yet felt by the solver. Solids need velocity, friction `μ` and compliance (matching `src/ragdoll.js` colliders) so the 1-second lookahead can anticipate moving hazards, moving supports and grabbable objects.
@@ -95,7 +95,11 @@ Milestone 1 showed two things that a local one-second optimiser is unlikely to d
 - **Order over several seconds.** Sitting down is stand, squat with the arms out, hands behind, seat down, legs open, back leg folded, front leg folded over it. With the arms going straight back a hand passed 5 cm through a calf, and with both legs folding at once the feet passed 5 cm through each other. Each was cured by changing or adding a position on the way, not by a better cost.
 - **Search from several starts.** Set out from the standing body, warrior two settled with the front knee at 72° of the 90° asked. Other starts reached 88°.
 
-So the planner of milestone 1 (`perform.js`, `stance.js`) stays, with a smaller job: the target posture and the order of contacts. It no longer draws the frames between.
+Milestone 2 added a third:
+
+- **Setting out in time.** With only the present position wanted, a joint that has to be somewhere is thrown there at the last moment, or blocked by the body's own legs. Three ways of steering from tick to tick alone were tried; they jumped or got stuck. Solving all moments of the way together cured it.
+
+So the planner (`perform.js`, `stance.js`, `path.js`) stays: it gives the target posture, the order of contacts and one smooth path through them. It no longer draws the frames; the live body follows the path.
 
 - **In the background.** The search runs in a worker, which `readBody` already allows because it gives plain arrays. Setting a held position right against the drawn skin needs the meshes, so that part stays on the main thread, a few skin updates of about 1.7 ms each.
 - **Kept per body.** Postures of the library are searched once after loading and remembered.
@@ -188,7 +192,7 @@ For every body patch `p` approaching a world solid, the floor, or another person
 
 ### 5. Smooth motion at human speed
 
-Milestone 1 moved joints up to `40 cm` in a single `30 fps` frame because each frame solved a fresh static IK problem without velocity memory. Smoothness is enforced at three levels. The body state and the speed limits come in milestone 2, on the routes that exist; the jerk cost over the horizon and the force ramps come with the lookahead in milestone 5:
+Milestone 1 moved joints up to `40 cm` in a single `30 fps` frame because each frame solved a fresh static IK problem without velocity memory. Smoothness is enforced at three levels. The body state and the speed limits are built (milestone 2), on a path that changes joint speeds as little as it can; the jerk cost over the horizon and the force ramps come with the lookahead in milestone 5:
 
 1. **Second-order body state `(q, dq)`.** Bone angles never teleport; the solver outputs bounded joint accelerations `ddq` integrated at `120 Hz`.
 2. **Minimum-jerk horizon & `HUMAN_PEAK` speed bounds.** Across the 1-second window, joint acceleration and jerk (`||ddq||²`, `||dddq||²`) are penalised, and angular rates are hard-capped by `HUMAN_PEAK` (`src/humanPace.js`) and later by joint torque. Manner words in the movement language (`smooth`, `soft`, `sharp`, `heavy`) simply tune the ratio between tracking weight, jerk penalty and pain tolerance.
@@ -315,7 +319,7 @@ Each ends with something interactive in `demo/controller.html`, visual telemetry
 |---|---|---|
 | 0 | Parser, timeline, checker shell, world, demo page *(built)* | Every example in `motion-language.md` parses; replay gives identical rotations |
 | 1 | Poses and transitions: `pose`, `go`, `hold` *(built)* | Sitting down and 3 yoga poses on 3 bodies: held contacts ≤ 5 mm, in balance, limb overlap ≤ 5 mm |
-| 2 | **Smooth motion.** The body keeps its joint speeds from tick to tick, within speed and acceleration limits, following milestone 1's routes | Yoga flow and sitting down and up, on 3 bodies: furthest joint step at 30 fps < 8 cm (from 40), joint speeds within `HUMAN_PEAK`, planted contacts ≤ 10 mm (from 26), limb overlap ≤ 10 mm (from 29) |
+| 2 | **Smooth motion.** The body keeps its joint speeds from tick to tick, within speed and acceleration limits, following milestone 1's routes *(built)* | Yoga flow and sitting down and up, on 3 bodies: furthest joint step at 30 fps < 8 cm (from 40), joint speeds within `HUMAN_PEAK`, planted contacts ≤ 10 mm (from 26), limb overlap ≤ 10 mm (from 29) |
 | 3 | **Backflip trial, rough.** Take-off, tuck, opening and landing on the smooth state; no force limits yet | Angular momentum constant within 1% in the air; feet land within 10 cm; torque needed is reported. Then a decision, from watching it, on whether flips stay model-based or need a trained model |
 | 4 | **Solver speed and background planning** | One solver step ≤ 0.3 ms of CPU in every held position; a frame between positions ≤ 3 ms (from 20–47); no main-thread pause over 10 ms when a program starts; a replay is identical although routes arrive at different times |
 | 5 | **Contact forces, balance and automatic stepping.** The 1-second lookahead, friction cones, voluntary strength; steps and hand braces without being asked | Forces inside the friction cones on ≥ 99% of frames and planted contacts ≤ 6 mm in milestone 1's flows; recovers from pushes from 8 directions and a slick patch by ankle, step or hand on a nearby wall; whole frame ≤ 3 ms |
@@ -348,8 +352,9 @@ src/controller/  index.js     fixed-step runner, replay, live inputs, ragdoll ha
                  forces.js    3D foot/hand/patch contact wrench solver, friction cones, capture point
                  grasp.js     per-joint finger SDF wrap, opposition detection, load-reflexive squeeze
                  pain.js      clearance distances, later 1 s predicted impact, scrape & joint-stop pain cost
-                 route.js     posture search and order of contacts, from perform.js; runs in a worker
-                 motion.js    joint speeds and accelerations from tick to tick, following a route
+                 perform.js   posture search and order of contacts (built; moves to a worker in milestone 4)
+                 path.js      one smooth path through a route, all moments solved together (built)
+                 motion.js    joint speeds and accelerations from tick to tick, following a path (built)
                  horizon.js   warm-started 7-knot 1-second lookahead (steps, braces, smoothness)
                  solve.js     damped-least-squares whole-body step (built; faster in milestone 4)
                  stance.js    translates movement-language wishes into horizon cost terms (built, adapted)

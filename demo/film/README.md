@@ -1,6 +1,6 @@
 # The film "Forty-Seven Genes"
 
-73 seconds, seven acts, cut to the words of the song in `site/media/soundtrack.mp3`. Everything in the picture comes from the engine; `demo/showcase.html` plays it live.
+73 seconds at 60 frames per second, seven acts, cut to the words of the song in `site/media/soundtrack.mp3`. Everything in the picture comes from the engine; `demo/showcase.html` plays it live.
 
 | File | What it does |
 | --- | --- |
@@ -18,22 +18,22 @@ The fall in act 2 is [`demo/ragdoll.js`](../ragdoll.js): it starts from the runn
 
 ```bash
 node tools/film-sound.mjs          # song and sound effects -> out/film/mix.wav
-node tools/record-showcase.mjs --film out/film/showcase-master.mp4   # all shots that are missing in out/film/shots, then the film (83 MB)
+node tools/record-showcase.mjs --film out/film/showcase-master.mp4   # all shots that are missing in out/film/shots, then the film (54 MB)
 node tools/film-captions.mjs       # site/media/showcase.en.vtt
 ```
 
 The site plays lighter copies. A browser takes the first one it can play: AV1, HEVC (Safari on computers and phones without AV1) or H.264 (everything else, at 720p):
 
 ```bash
-in=out/film/showcase-master.mp4; common="-g 150 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac -b:a 128k -movflags +faststart"
-ffmpeg -i $in -c:v libsvtav1 -preset 5 -crf 38 -pix_fmt yuv420p10le $common site/media/showcase-av1.mp4
+in=out/film/showcase-master.mp4; common="-g 300 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac -b:a 128k -movflags +faststart"
+ffmpeg -i $in -c:v libsvtav1 -preset 5 -crf 45 -pix_fmt yuv420p10le $common site/media/showcase-av1.mp4
 ffmpeg -i $in -c:v libx265 -preset medium -crf 28 -tag:v hvc1 -pix_fmt yuv420p $common site/media/showcase-hevc.mp4
 ffmpeg -i $in -vf scale=1280:-2:flags=lanczos -c:v libx264 -preset slow -crf 26.5 -profile:v high -pix_fmt yuv420p $common site/media/showcase.mp4
 ```
 
 In a shot with `moments` above 1 every sample of a frame has its own moment of the shutter: the bones move on, while flesh and face are worked out once a frame. Shot names must be unique.
 
-Needs Chrome and ffmpeg. A 1080p frame takes about two seconds, the whole film one to two hours. The dance in act 6 needs `demo/dance/out` ([demo/dance](../dance/README.md)).
+Needs Chrome and ffmpeg. A 1080p frame takes about two seconds and the film has 4380 of them, so it takes a few hours (`--workers 2` helps; `--fps 30` halves it, but then for every shot). The dance in act 6 needs `demo/dance/out` ([demo/dance](../dance/README.md)).
 
 To change one shot, look at stills first, then shoot it anew and join the film:
 

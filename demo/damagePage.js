@@ -12,6 +12,7 @@ import {
   loadHumans,
   wear,
 } from '../src/character.js';
+import { steadyDraw } from './steadyDraw.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -66,6 +67,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(dark ? 0x1e2425 : 0xdde1df);
 
 const camera = new THREE.PerspectiveCamera(24, 1, 0.04, 30);
+const draw = steadyDraw(renderer, scene, camera, $('status'));
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
@@ -421,6 +423,7 @@ function buildActor() {
       ...(state.sex === 'male' ? { beard: 'none' } : {}),
     },
   });
+  actor.character.damages.prepare();
   actor.root.scale.setScalar(1 / actor.scaleFactor);
   walkCycle = gaitData ? createGait(gaitData, actor, { seed: state.seed, variation: 0 }).at(1.18) : null;
   actor.root.traverse((o) => {
@@ -599,7 +602,7 @@ function tick(now) {
     applyPose();
   }
   controls.update();
-  renderer.render(scene, camera);
+  draw();
   requestAnimationFrame(tick);
 }
 

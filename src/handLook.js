@@ -50,33 +50,152 @@ function raycastDorsalHeight(tris, aVal, sVal) {
   return best;
 }
 
+function getHandTopoCache(rig, faces, nVerts) {
+  let cache = rig._handTopoCache;
+  if (cache && cache.faces === faces && cache.nVerts === nVerts) return cache;
+
+  const nBones = rig.names.length;
+  const boneSide = new Int8Array(nBones);
+  const boneKind = new Int8Array(nBones);
+  const distSlotOfBone = new Int8Array(nBones).fill(-1);
+  const sideMeta = {};
+
+  for (let si = 0; si < SIDES.length; si++) {
+    const side = SIDES[si];
+    const s = side === 'left' ? 1 : -1;
+    const handBoneIdx = rig.names.indexOf(side === 'left' ? 'Bip01_L_Hand' : 'Bip01_R_Hand');
+    const twist3Idx = rig.names.indexOf(`${side}_elbow_twist_3`);
+    const twist2Idx = rig.names.indexOf(`${side}_elbow_twist_2`);
+    if (twist3Idx >= 0) { boneSide[twist3Idx] = s; boneKind[twist3Idx] = 1; }
+    if (twist2Idx >= 0) { boneSide[twist2Idx] = s; boneKind[twist2Idx] = 1; }
+    if (handBoneIdx >= 0) { boneSide[handBoneIdx] = s; boneKind[handBoneIdx] = 2; }
+    const fBones = {};
+    for (let fi = 0; fi < FINGERS.length; fi++) {
+      const f = FINGERS[fi];
+      const bIds = [1, 2, 3].map((k) => rig.names.indexOf(`${side}_hand_${f}_${k}`));
+      for (let k = 0; k < 3; k++) {
+        if (bIds[k] >= 0) {
+          boneSide[bIds[k]] = s;
+          boneKind[bIds[k]] = 3 + fi * 3 + k;
+        }
+      }
+      if (bIds[2] >= 0) distSlotOfBone[bIds[2]] = si * 5 + fi;
+      fBones[f] = bIds;
+    }
+    sideMeta[side] = { handBoneIdx, twist3Idx, twist2Idx, fBones };
+  }
+
+  const straddle = new Map();
+  const boneVerts45Lists = Array.from({ length: nBones }, () => []);
+  const distVertLists = Array.from({ length: 10 }, () => []);
+  const distStrongLists = Array.from({ length: 10 }, () => []);
+  const vertDistBits = new Uint16Array(nVerts);
+  const handVertList = [];
+
+  const siArr = rig.skinIndex, swArr = rig.skinWeight;
+  const uB = new Int32Array(4), uW = new Float64Array(4);
+
+  for (let v = 0; v < nVerts; v++) {
+    const o = v * 4;
+    let uLen = 0;
+    let wHandTotal = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = swArr[o + k];
+      if (w <= 0) continue;
+      const b = siArr[o + k];
+      if (boneSide[b] !== 0) wHandTotal += w;
+      let found = -1;
+      for (let m = 0; m < uLen; m++) if (uB[m] === b) { found = m; break; }
+      if (found >= 0) uW[found] += w;
+      else { uB[uLen] = b; uW[uLen] = w; uLen++; }
+    }
+    if (wHandTotal >= 0.08) handVertList.push(v);
+
+    for (let a = 0; a < uLen; a++) {
+      const bA = uB[a], wA = uW[a];
+      if (wA >= 0.45) boneVerts45Lists[bA].push(v);
+      const dSlot = distSlotOfBone[bA];
+      if (dSlot >= 0 && wA >= 0.18) {
+        distVertLists[dSlot].push(v);
+        distStrongLists[dSlot].push(wA >= 0.45 ? 1 : 0);
+        vertDistBits[v] |= (1 << dSlot);
+      }
+      if (wA < 0.08) continue;
+      for (let c = a + 1; c < uLen; c++) {
+        const wB = uW[c];
+        if (wB < 0.08) continue;
+        const bB = uB[c];
+        const key = bA < bB ? bA * 4096 + bB : bB * 4096 + bA;
+        let entry = straddle.get(key);
+        if (!entry) {
+          entry = { verts: [], weights: [], wSum: 0 };
+          straddle.set(key, entry);
+        }
+        const wt = wA * wB;
+        entry.verts.push(v);
+        entry.weights.push(wt);
+        entry.wSum += wt;
+      }
+    }
+  }
+
+  for (const [key, entry] of straddle.entries()) {
+    straddle.set(key, {
+      verts: Int32Array.from(entry.verts),
+      weights: Float64Array.from(entry.weights),
+      wSum: entry.wSum,
+    });
+  }
+
+  const distFaceLists = Array.from({ length: 10 }, () => []);
+  for (let t = 0; t < faces.length; t += 3) {
+    const a0 = faces[t], a1 = faces[t + 1], a2 = faces[t + 2];
+    let bits = vertDistBits[a0] | vertDistBits[a1] | vertDistBits[a2];
+    while (bits) {
+      const lsb = bits & -bits;
+      const slot = 31 - Math.clz32(lsb);
+      distFaceLists[slot].push(a0, a1, a2);
+      bits ^= lsb;
+    }
+  }
+
+  cache = {
+    faces,
+    nVerts,
+    boneSide,
+    boneKind,
+    distSlotOfBone,
+    sideMeta,
+    straddle,
+    boneVerts45: boneVerts45Lists.map((l) => Int32Array.from(l)),
+    distVerts: distVertLists.map((l) => Int32Array.from(l)),
+    distStrong: distStrongLists.map((l) => Uint8Array.from(l)),
+    distFaces: distFaceLists.map((l) => Uint32Array.from(l)),
+    handVerts: Int32Array.from(handVertList),
+  };
+  rig._handTopoCache = cache;
+  return cache;
+}
+
 /**
  * Find the exact skin-space joint transition centroid between two adjacent bones (`boneA`, `boneB`).
  * Anchoring landmarks directly to skinned mesh vertices makes every palm crease, knuckle fold,
  * anatomical sculpt, and nail length 100% invariant to DNA left/right asymmetry offsets.
  */
-function straddleCentroid(positions, rig, boneA, boneB, fallback) {
-  if (boneA < 0 || boneB < 0) return fallback.slice();
-  const nVerts = positions.length / 3;
-  let sx = 0, sy = 0, sz = 0, wSum = 0;
-  for (let v = 0; v < nVerts; v++) {
-    let wA = 0, wB = 0;
-    const o = v * 4;
-    for (let k = 0; k < 4; k++) {
-      const b = rig.skinIndex[o + k];
-      const w = rig.skinWeight[o + k];
-      if (b === boneA) wA += w;
-      else if (b === boneB) wB += w;
-    }
-    if (wA >= 0.08 && wB >= 0.08) {
-      const wt = wA * wB;
-      sx += positions[v * 3] * wt;
-      sy += positions[v * 3 + 1] * wt;
-      sz += positions[v * 3 + 2] * wt;
-      wSum += wt;
-    }
+function straddleCentroid(positions, topo, boneA, boneB, fallback) {
+  if (boneA < 0 || boneB < 0 || boneA === boneB) return fallback.slice();
+  const key = boneA < boneB ? boneA * 4096 + boneB : boneB * 4096 + boneA;
+  const entry = topo.straddle.get(key);
+  if (!entry || entry.wSum <= 0.02) return fallback.slice();
+  const { verts, weights, wSum } = entry;
+  let sx = 0, sy = 0, sz = 0;
+  for (let i = 0; i < verts.length; i++) {
+    const v3 = verts[i] * 3, wt = weights[i];
+    sx += positions[v3] * wt;
+    sy += positions[v3 + 1] * wt;
+    sz += positions[v3 + 2] * wt;
   }
-  return wSum > 0.02 ? [sx / wSum, sy / wSum, sz / wSum] : fallback.slice();
+  return [sx / wSum, sy / wSum, sz / wSum];
 }
 
 /**
@@ -112,6 +231,7 @@ function sliceDistalWidth(tris, aVal, minDorsal) {
 export function measureHands(positions, faces, rig, joints) {
   const J = (name) => joints[rig.joints.indexOf(name)];
   const nVerts = positions.length / 3;
+  const topo = getHandTopoCache(rig, faces, nVerts);
   const hands = {};
 
   for (const side of SIDES) {
@@ -125,30 +245,28 @@ export function measureHands(positions, faces, rig, joints) {
     const rawT1 = J(`${side}_hand_thumb_1`);
     const rawT2 = J(`${side}_hand_thumb_2`);
 
-    const handBoneIdx = rig.names.indexOf(side === 'left' ? 'Bip01_L_Hand' : 'Bip01_R_Hand');
-    const twist3Idx = rig.names.indexOf(`${side}_elbow_twist_3`);
-    const twist2Idx = rig.names.indexOf(`${side}_elbow_twist_2`);
+    const { handBoneIdx, twist3Idx, twist2Idx, fBones } = topo.sideMeta[side];
     const fingerBoneSet = new Set();
     const fingerBoneToInfo = new Map();
 
     // Exact skin-space wrist landmark (straddling distal forearm twist_3 and hand bone)
-    const wrist = straddleCentroid(positions, rig, twist3Idx, handBoneIdx, rawWrist);
+    const wrist = straddleCentroid(positions, topo, twist3Idx, handBoneIdx, rawWrist);
 
     const fingers = {};
     for (let fi = 0; fi < FINGERS.length; fi++) {
       const f = FINGERS[fi];
       const isThumb = fi === 0;
       const jPts = [1, 2, 3, 4].map((k) => J(`${side}_hand_${f}_${k}`));
-      const bIds = [1, 2, 3].map((k) => rig.names.indexOf(`${side}_hand_${f}_${k}`));
+      const bIds = fBones[f];
       bIds.forEach((b, seg) => {
         fingerBoneSet.add(b);
         fingerBoneToInfo.set(b, { f, fi, seg });
       });
 
       // Exact skin-anchored joint positions (MCP, PIP, DIP) immune to DNA asymmetry shifts!
-      const sJ0 = straddleCentroid(positions, rig, handBoneIdx, bIds[0], jPts[0]);
-      const sJ1 = straddleCentroid(positions, rig, bIds[0], bIds[1], jPts[1]);
-      const sJ2 = straddleCentroid(positions, rig, bIds[1], bIds[2], jPts[2]);
+      const sJ0 = straddleCentroid(positions, topo, handBoneIdx, bIds[0], jPts[0]);
+      const sJ1 = straddleCentroid(positions, topo, bIds[0], bIds[1], jPts[1]);
+      const sJ2 = straddleCentroid(positions, topo, bIds[1], bIds[2], jPts[2]);
       const skinJoints = [sJ0, sJ1, sJ2];
 
       const segs = [];
@@ -175,39 +293,41 @@ export function measureHands(positions, faces, rig, joints) {
       // Measure actual distal phalanx mesh geometry anchored directly to skin DIP (`segs[2].origin`)
       const distSeg = segs[2];
       const b3 = bIds[2];
-      const distVerts = new Uint8Array(nVerts);
+      const dSlot = topo.distSlotOfBone[b3];
+      const dVerts = topo.distVerts[dSlot];
+      const dStrong = topo.distStrong[dSlot];
+      const dFaces = topo.distFaces[dSlot];
+      const orig0 = distSeg.origin[0], orig1 = distSeg.origin[1], orig2 = distSeg.origin[2];
+      const al0 = distSeg.along[0], al1 = distSeg.along[1], al2 = distSeg.along[2];
+      const sd0 = distSeg.side[0], sd1 = distSeg.side[1], sd2 = distSeg.side[2];
+      const dr0 = distSeg.dorsal[0], dr1 = distSeg.dorsal[1], dr2 = distSeg.dorsal[2];
       let tipAlong = 0;
-      for (let v = 0; v < nVerts; v++) {
-        let w3 = 0;
-        for (let k = 0; k < 4; k++) if (rig.skinIndex[v * 4 + k] === b3) w3 += rig.skinWeight[v * 4 + k];
-        if (w3 < 0.18) continue;
-        distVerts[v] = 1;
-        if (w3 >= 0.45) {
-          const dp = sub3([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]], distSeg.origin);
-          const al = dot3(dp, distSeg.along);
-          if (al > tipAlong) tipAlong = al;
-        }
+      for (let m = 0; m < dVerts.length; m++) {
+        if (!dStrong[m]) continue;
+        const v3 = dVerts[m] * 3;
+        const al = (positions[v3] - orig0) * al0 + (positions[v3 + 1] - orig1) * al1 + (positions[v3 + 2] - orig2) * al2;
+        if (al > tipAlong) tipAlong = al;
       }
       // True distal phalanx skin span from skin DIP crease to fingertip apex (100% left-right invariant!)
       const distSpan = Math.max(0.014, tipAlong);
       distSeg.len = distSpan;
       distSeg.end = [
-        distSeg.origin[0] + distSeg.along[0] * distSpan,
-        distSeg.origin[1] + distSeg.along[1] * distSpan,
-        distSeg.origin[2] + distSeg.along[2] * distSpan,
+        orig0 + al0 * distSpan,
+        orig1 + al1 * distSpan,
+        orig2 + al2 * distSpan,
       ];
 
       // Compute bulk distal flesh centerline & thickness in the nail-bearing zone
       let cS = 0, cD = 0, cN = 0, sLo = 9, sHi = -9, dLo = 9, dHi = -9;
       const zoneLo = distSpan * 0.22;
       const zoneHi = distSpan * 0.84;
-      for (let v = 0; v < nVerts; v++) {
-        if (!distVerts[v]) continue;
-        const dp = sub3([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]], distSeg.origin);
-        const al = dot3(dp, distSeg.along);
+      for (let m = 0; m < dVerts.length; m++) {
+        const v3 = dVerts[m] * 3;
+        const dx = positions[v3] - orig0, dy = positions[v3 + 1] - orig1, dz = positions[v3 + 2] - orig2;
+        const al = dx * al0 + dy * al1 + dz * al2;
         if (al < zoneLo || al > zoneHi) continue;
-        const sVal = dot3(dp, distSeg.side);
-        const dVal = dot3(dp, distSeg.dorsal);
+        const sVal = dx * sd0 + dy * sd1 + dz * sd2;
+        const dVal = dx * dr0 + dy * dr1 + dz * dr2;
         cS += sVal; cD += dVal; cN++;
         if (sVal < sLo) sLo = sVal;
         if (sVal > sHi) sHi = sVal;
@@ -218,15 +338,17 @@ export function measureHands(positions, faces, rig, joints) {
       const fingerThick = Math.max(0.0072, dHi - dLo);
 
       // Cache distal phalanx triangles projected into (alongFromSkinDIP, rawSide, rawDorsal)
-      const distTrisRaw = [];
-      for (let t = 0; t < faces.length; t += 3) {
-        const a0 = faces[t], a1 = faces[t + 1], a2 = faces[t + 2];
-        if (!distVerts[a0] && !distVerts[a1] && !distVerts[a2]) continue;
-        const proj = (vi) => {
-          const dp = sub3([positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]], distSeg.origin);
-          return [dot3(dp, distSeg.along), dot3(dp, distSeg.side), dot3(dp, distSeg.dorsal)];
-        };
-        distTrisRaw.push([proj(a0), proj(a1), proj(a2)]);
+      const distTrisRaw = new Array(dFaces.length / 3);
+      for (let t = 0, ti = 0; t < dFaces.length; t += 3, ti++) {
+        const a0 = dFaces[t] * 3, a1 = dFaces[t + 1] * 3, a2 = dFaces[t + 2] * 3;
+        const dx0 = positions[a0] - orig0, dy0 = positions[a0 + 1] - orig1, dz0 = positions[a0 + 2] - orig2;
+        const dx1 = positions[a1] - orig0, dy1 = positions[a1 + 1] - orig1, dz1 = positions[a1 + 2] - orig2;
+        const dx2 = positions[a2] - orig0, dy2 = positions[a2 + 1] - orig1, dz2 = positions[a2 + 2] - orig2;
+        distTrisRaw[ti] = [
+          [dx0 * al0 + dy0 * al1 + dz0 * al2, dx0 * sd0 + dy0 * sd1 + dz0 * sd2, dx0 * dr0 + dy0 * dr1 + dz0 * dr2],
+          [dx1 * al0 + dy1 * al1 + dz1 * al2, dx1 * sd0 + dy1 * sd1 + dz1 * sd2, dx1 * dr0 + dy1 * dr1 + dz1 * dr2],
+          [dx2 * al0 + dy2 * al1 + dz2 * al2, dx2 * sd0 + dy2 * sd1 + dz2 * sd2, dx2 * dr0 + dy2 * dr1 + dz2 * dr2],
+        ];
       }
 
       // Measure smooth per-slice local centerline cS(al) & half-width halfW(al) along the tapering tip
@@ -280,14 +402,18 @@ export function measureHands(positions, faces, rig, joints) {
       const segCenters = segs.map((sg, k) => {
         if (k === 2) return { cS, cD, halfW: 0.5 * fingerWidth, halfH: 0.5 * fingerThick };
         let sSum = 0, dSum = 0, n = 0, sMin = 9, sMax = -9, dMin = 9, dMax = -9;
-        for (let v = 0; v < nVerts; v++) {
-          let wk = 0;
-          for (let q = 0; q < 4; q++) if (rig.skinIndex[v * 4 + q] === sg.bone) wk += rig.skinWeight[v * 4 + q];
-          if (wk < 0.45) continue;
-          const dp = sub3([positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]], sg.origin);
-          const al = dot3(dp, sg.along);
-          if (al < sg.len * 0.12 || al > sg.len * 0.88) continue;
-          const sv = dot3(dp, sg.side), dv = dot3(dp, sg.dorsal);
+        const bVerts = topo.boneVerts45[sg.bone];
+        const o0 = sg.origin[0], o1 = sg.origin[1], o2 = sg.origin[2];
+        const a0 = sg.along[0], a1 = sg.along[1], a2 = sg.along[2];
+        const s0 = sg.side[0], s1 = sg.side[1], s2 = sg.side[2];
+        const d0 = sg.dorsal[0], d1 = sg.dorsal[1], d2 = sg.dorsal[2];
+        const lo = sg.len * 0.12, hi = sg.len * 0.88;
+        for (let m = 0; m < bVerts.length; m++) {
+          const v3 = bVerts[m] * 3;
+          const dx = positions[v3] - o0, dy = positions[v3 + 1] - o1, dz = positions[v3 + 2] - o2;
+          const al = dx * a0 + dy * a1 + dz * a2;
+          if (al < lo || al > hi) continue;
+          const sv = dx * s0 + dy * s1 + dz * s2, dv = dx * d0 + dy * d1 + dz * d2;
           sSum += sv; dSum += dv; n++;
           if (sv < sMin) sMin = sv;
           if (sv > sMax) sMax = sv;
@@ -419,25 +545,11 @@ export function sculptRealisticHands(positions, faces, rig, joints, params = {})
   const female = (params.sex ?? 'female') === 'female';
   const ageT = smoothstep(30, 75, params.age ?? 34);
   const nVerts = positions.length / 3;
+  const topo = getHandTopoCache(rig, faces, nVerts);
+  const { boneSide, boneKind, handVerts } = topo;
 
-  const boneSide = new Int8Array(rig.names.length);
-  const boneKind = new Int8Array(rig.names.length);
-  for (const side of SIDES) {
-    const s = side === 'left' ? 1 : -1;
-    const h = hands[side];
-    if (h.twist3Idx >= 0) { boneSide[h.twist3Idx] = s; boneKind[h.twist3Idx] = 1; }
-    if (h.twist2Idx >= 0) { boneSide[h.twist2Idx] = s; boneKind[h.twist2Idx] = 1; }
-    boneSide[h.handBoneIdx] = s; boneKind[h.handBoneIdx] = 2;
-    for (let fi = 0; fi < FINGERS.length; fi++) {
-      const f = h.fingers[FINGERS[fi]];
-      for (let k = 0; k < 3; k++) {
-        boneSide[f.bones[k]] = s;
-        boneKind[f.bones[k]] = 3 + fi * 3 + k;
-      }
-    }
-  }
-
-  for (let v = 0; v < nVerts; v++) {
+  for (let hv = 0; hv < handVerts.length; hv++) {
+    const v = handVerts[hv];
     let wLeft = 0, wRight = 0, wPalm = 0, wWrist = 0, totalFingerW = 0;
     let fW0 = 0, fW1 = 0, fW2 = 0, fW3 = 0, fW4 = 0;
     const fSlots = [];

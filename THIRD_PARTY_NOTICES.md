@@ -41,6 +41,8 @@ This repository (`human-body`) includes code, statistical models, and derived ge
   - Published running kinematic curves referenced in `src/gaitAngles.js`.
 - **Browning & Kram (2007)**
   - Published step-width relationship referenced in gait calibration.
+- **Rajagopal et al. (2016)** — *IEEE Trans Biomed Eng* 63(10):2068–2079; model file `Rajagopal2016.osim` in opensim-org/opensim-models
+  - Fibre lengths of the leg muscles, rounded, used in `src/muscleForce.js`; muscle strengths used as a comparison in `test/muscle-work-men.test.mjs`. No file of the model is included.
 
 ## Physics & Demo Solvers
 

@@ -1298,6 +1298,7 @@ export function createImpactWorld(body, start, {
           ms.substepTensileF = Math.max(ms.substepTensileF, (j.pullTorque * eccentric) / ms.momentArmM);
         }
         for (const ts of tendonsByJointSeg[j.b]) {
+          if (ts.axis0Side === 'lo') continue;
           ts.substepTorque += j.pullTorque * 0.65;
         }
       }

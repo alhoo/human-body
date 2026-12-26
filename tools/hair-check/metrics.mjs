@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import { people } from '../../test/node.mjs';
 import { createHuman } from '../../src/character.js';
+import { hairlineTraits } from '../../src/hairGroom.js';
 import { buildRealisticHair, partLineAt, realisticHairlineField } from '../../src/hairLook.js';
 import { createHairMotion } from '../../src/hairMotion.js';
 import { HAIR_STYLES } from '../../src/vendor/hair.js';
@@ -112,7 +113,7 @@ export function measure({ style, seed, kind, sim = false }) {
 
   // coverage from five sides
   const hl = new Float32Array(HP.length / 3);
-  for (let i = 0; i < hl.length; i++) hl[i] = realisticHairlineField(scalp, HP[i * 3], HP[i * 3 + 1], HP[i * 3 + 2], L, k, female);
+  for (let i = 0; i < hl.length; i++) hl[i] = realisticHairlineField(scalp, HP[i * 3], HP[i * 3 + 1], HP[i * 3 + 2], L, k, female, hairlineTraits(+seed, female));
   const center = [L.nose[0] * 0.4, L.eyeY + 0.03 * k, L.center[2]], size = 0.3 * k, W = 400;
   const views = { front: [[0, 0.15, 1], [0, 1, 0]], top: [[0, 1, 0], [0, 0, -1]], back: [[0, 0.15, -1], [0, 1, 0]], left: [[1, 0.1, 0], [0, 1, 0]], right: [[-1, 0.1, 0], [0, 1, 0]] };
   const HPall = [], HIall = []; let base = 0;

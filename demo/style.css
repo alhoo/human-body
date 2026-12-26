@@ -3,7 +3,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: 100dvh; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); height: 100dvh; }
 .stage { position: relative; min-width: 0; }
 canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 #status { position: absolute; inset: 16px auto auto 16px; margin: 0; color: var(--muted); }
@@ -63,3 +63,22 @@ span.note-small { font-size: 11px; }
 tr.row-link { cursor: pointer; }
 button.tiny { min-height: 24px; padding: 0 7px; }
 .broken { color: #c93228; font-weight: 700; }
+
+/* muscles at work */
+.switch.show { margin-bottom: 14px; }
+.switch.show button { flex: 1; }
+.stage[data-show="work"] { background: color-mix(in srgb, #0d1416 calc(var(--veil, 1) * 100%), #b9b5ac); }
+.stage[data-show="work"] #status { inset: 16px 16px auto auto; color: #c9d1cf; } /* the forces are on the left */
+#forces { font-size: 11px; line-height: 1.2; }
+#forces h2 { margin: 0; font-size: 15px; }
+#forces p { margin: 2px 0 10px; color: var(--muted); font-size: 12px; }
+#bars { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; align-items: start; }
+#bars section { display: grid; grid-template-columns: minmax(0, 1fr) 58px; gap: 3px 8px; margin: 0 0 9px; }
+#bars h3 { grid-column: 1 / -1; margin: 0; font-size: 11px; font-weight: 700; }
+#bars .name { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+#bars .name.on { color: var(--ink); }
+#bars .pair { display: grid; gap: 1px; align-content: center; }
+#bars i { display: block; height: 4px; background: color-mix(in srgb, var(--ink) 14%, transparent); }
+#bars i b { display: block; height: 100%; transform: scaleX(0); transform-origin: 0 50%; }
+.stage #forces { --ink: #eef2f0; --muted: #98a4a1; position: absolute; left: 16px; top: 16px; width: 398px; max-height: calc(100% - 76px); overflow: hidden; color: var(--ink); pointer-events: none; transition: opacity 0.2s; }
+aside #forces { margin-top: 22px; }
