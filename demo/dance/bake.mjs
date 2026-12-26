@@ -1,27 +1,47 @@
 // Bakes the dance: body, tissue lattice, dress and motion go into out/scene.bin, the solver (nedo.c) does the rest.
 //
-//   clang -O3 -ffast-math -fno-finite-math-only -mcpu=native -fblocks nedo.c -framework Accelerate -o nedo
-//   node bake.mjs scene && ./nedo tissue out/scene.bin out/tissue.bin && ./nedo cloth out/scene.bin out/tissue.bin out/cloth.bin
+// `npm run bake` (tools/bake.mjs) runs all of it in order.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
-import { people } from '../node.mjs';
-import { createHuman } from '../character.js';
-import { fitAnatomy, loadAnatomy } from '../anatomy.js';
-import { rigAnatomy } from '../anatomyRig.js';
-import { section } from '../section.js';
+import { people } from '../../test/node.mjs';
+import { createHuman } from '../../src/character.js';
+import { fitAnatomy, loadAnatomy } from '../../src/anatomy.js';
+import { rigAnatomy } from '../../src/anatomyRig.js';
+import { section } from '../../src/section.js';
 import { buildLattice } from './lattice.js';
 import { clothTopology, nightdress, onSkin } from './pattern.js';
 import { choreograph, LEAD, LENGTH, WHO } from './choreography.js';
+import { createHairMotion } from '../../src/hairMotion.js';
 
 export const KEY_RATE = 120;
 export const CLOTH = { density: 0.12, tri_ke: 12, tri_ka: 25, edge_ke: 1.2e-5, friction: 0.28, cloth_friction: 0.3, body_contact_radius: 0.005, body_contact_stiffness: 2000, cloth_contact_radius: 0.002, cloth_contact_stiffness: 1000, iterations: 5 }; // satin of 120 g per square metre; the rest as in the reference's jump.yaml and rumba.yaml
 const none = { type: 'none' }, here = new URL('./', import.meta.url), size = +(process.env.CELL ?? 0.018);
-const read = async (f) => { const b = fs.readFileSync(new URL(`../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
+const read = async (f) => { const b = fs.readFileSync(new URL(`../../model/${f}`, import.meta.url)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 
 export async function build() {
   const actor = createHuman(people, { ...WHO, outfit: { top: none, bottom: none, shoes: none } }), c = actor.character; actor.root.scale.setScalar(1 / actor.scaleFactor); actor.root.updateMatrixWorld(true);
   const a = await loadAnatomy(c.person.sex, read), inside = fitAnatomy(people, a, c.person), move = rigAnatomy(people.rig, inside, c.human);
   return { actor, inside, move, a };
+}
+
+/** Write hair guide blocks for `character` using `write(name, typedArray)` and `one(name, scalar)`. */
+export function appendHairBlocks(character, headBoneIndex, write, one) {
+  const hm = createHairMotion(people, character, { guides: 260, useSdf: false });
+  if (!hm) return null;
+  const hs = hm.strands;
+  one('hairCount', hs.count);
+  one('hairPoints', hs.n);
+  one('hairHeadBone', headBoneIndex);
+  write('hairRest', Float32Array.from(hs.rest));
+  write('hairRestF', Float32Array.from(hs.restFrames));
+  write('hairNatural', Float32Array.from(hs.natural));
+  write('hairH', Float32Array.from(hs.h));
+  write('hairStiff', Float32Array.from(hs.stiff));
+  write('hairHeld', Float32Array.from(hs.held));
+  write('hairClear', Float32Array.from(hs.clear));
+  hm.dispose();
+  return { count: hs.count, points: hs.n };
 }
 
 if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of the body, in out/stance.json
@@ -55,7 +75,8 @@ if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of t
   write('keys', floats); write('nodeRest', L.rest); write('nodeMass', L.mass); write('nodePin', L.pinned); write('nodeHold', L.hold); one('nodePer', L.per); write('nodeBone', L.nodeBone); write('nodeWeight', L.nodeWeight); write('tets', L.tets); write('tetE', L.tetE); write('tetVol', L.tetVol);
   write('skinRest', Float32Array.from(S)); write('skinBone', Int32Array.from(rig.skinIndex, (x) => x + L.bones)); write('skinWeight', skinWeight); write('skinCell', at.cell); write('skinShare', at.share); write('bodyFaces', Int32Array.from(Array.from(a.skinFace).flatMap((q) => [faces[q * 3], faces[q * 3 + 1], faces[q * 3 + 2]])));
   write('skinArm', Int32Array.from({ length: S.length / 3 }, (_, v) => { let q = 0; for (let k = v * 4; k < v * 4 + 4; k++) if (armBones.has(rig.skinIndex[k])) q += rig.skinWeight[k]; return q > 0.6 ? 1 : 0; })); write('clothRest', dress.positions); write('clothFlat', dress.positions); { const carried = (v) => { let q = 0; for (let k = v * 4; k < v * 4 + 4; k++) if (armBones.has(rig.skinIndex[k])) q += rig.skinWeight[k]; return q; }, q = onSkin(dress.positions, dress.held, S, faces, (i, f) => i >= dress.columns || [0, 1, 2].every((k) => carried(faces[f * 3 + k]) < 0.05)); /* the top edge hangs on the trunk, never on the arm beside it */ write('held', dress.held); write('heldCorner', q.corner); write('heldPlace', q.place); } write('clothFaces', dress.faces); write('clothEdges', top.edges); write('clothHinges', top.hinges); write('graphStart', top.start); write('graphNext', top.next);
-  const nedo = JSON.parse(fs.readFileSync(new URL('../../nedo/nedo-weights.json', here))), raw = fs.readFileSync(new URL('../../nedo/nedo-weights.bin', here)), short = { 'input_encoder.0': 'in0', 'input_encoder.2': 'in2', 'blocks.0.norm1': 'norm1', 'blocks.0.projection': 'proj', 'blocks.0.norm2': 'norm2', 'blocks.0.mlp.0': 'mlp0', 'blocks.0.mlp.2': 'mlp2', output_norm: 'normo', 'direction_head.0': 'dir0', 'direction_head.2': 'dir2', 'scale_head.0': 'sc0', 'scale_head.2': 'sc2' };
+  const weightsDir = process.env.NEDO_WEIGHTS_DIR ?? fileURLToPath(new URL('weights', here));
+  const nedo = JSON.parse(fs.readFileSync(`${weightsDir}/nedo-weights.json`, 'utf8')), raw = fs.readFileSync(`${weightsDir}/nedo-weights.bin`), short = { 'input_encoder.0': 'in0', 'input_encoder.2': 'in2', 'blocks.0.norm1': 'norm1', 'blocks.0.projection': 'proj', 'blocks.0.norm2': 'norm2', 'blocks.0.mlp.0': 'mlp0', 'blocks.0.mlp.2': 'mlp2', output_norm: 'normo', 'direction_head.0': 'dir0', 'direction_head.2': 'dir2', 'scale_head.0': 'sc0', 'scale_head.2': 'sc2' };
   for (const [k, v] of Object.entries(nedo.tensors)) { const i = k.lastIndexOf('.'); write(`${short[k.slice(0, i)]}.${k[i + 1]}`, new Float32Array(raw.buffer.slice(raw.byteOffset + v.offset, raw.byteOffset + v.offset + v.length * 4))); }
   // for the pictures: plain shirt and shorts under the dress, and a cut from side to side through the resting body
   c.garments.forEach((g, i) => { const P = g.geometry.getAttribute('position').array, q = L.locate(P); write(`g${i}Cell`, q.cell); write(`g${i}Share`, q.share); });
@@ -67,5 +88,6 @@ if (process.argv[2] === 'scene') { // `still`: only the stance and pictures of t
     for (let j = 0; j <= sh; j++) for (let i = 0; i <= sw; i++) SP.set([sx, sBox[1] + j * step * p, sBox[0] + i * step * p], (j * (sw + 1) + i) * 3);
     const sq = L.locate(SP); write('sagSize', Int32Array.of(ss.width, ss.rows, step, sw, sh)); write('sagAt', Float32Array.of(sx)); write('sagLabels', Int32Array.from(ss.labels)); write('sagCell', sq.cell); write('sagShare', sq.share);
     fs.writeFileSync(new URL('out/tissues.json', here), JSON.stringify(a.tissues.map((x) => [x.name, x.layer]))); }
+  appendHairBlocks(c, L.bones + rig.names.indexOf('Bip01_Head'), write, one);
   fs.closeSync(f); console.log('written', (fs.statSync(new URL('out/scene.bin', here)).size / 1e6).toFixed(0), 'MB', t());
 }

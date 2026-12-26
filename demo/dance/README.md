@@ -2,17 +2,19 @@
 
 A generated woman (seed 55, 24 years, 1.72 m, BMI 18.5) dances in a satin nightdress. On the right the same body, cut open from side to side, shows muscle, fat and organs moving under the skin. Everything soft is simulated beforehand; the page only plays it back.
 
-Open <http://localhost:8833/experiments/human-body/dance/> through the `softtissue` server, after baking (below).
+Open <http://127.0.0.1:8833/demo/dance/> through `npm run serve`, after baking (below).
 
 ## How it works
 
-1. **Dance** (`choreography.js`): a stance with one hand at the waist, three routines of the game faded into one another (groove, paradiddle, running-man), quick turns to both sides, and the stance again.
-2. **Flesh** (`lattice.js`, `nedo.c`): the body of [Phase 3](../../../tools/human-body/README.md) as 18 mm cells, 66,620 tetrahedra, each as soft as the fat, muscle or organ inside it. Bones carry it. The energy is the stable Neo-Hookean one of [NEDO](../../../reference_projects/nedo), solved with Newton steps, 180 per second.
+1. **Dance** (`choreography.js`): a stance with one hand at the waist, original procedural routines (shimmy bounce, hip-shake whip, freeze hold, step-touch bounce, pivot sway), quick turns to both sides, and the stance again. Optionally accepts a user-supplied motion JSON clip via `createMotionClip()` from `human-body/motion`.
+2. **Flesh** (`lattice.js`, `nedo.c`): the body of [tools](../../tools/README.md) as 18 mm cells, 66,620 tetrahedra, each as soft as the fat, muscle or organ inside it. Bones carry it. The energy is the stable Neo-Hookean one of NEDO, solved with Newton steps, 180 per second.
 3. **Dress** (`pattern.js`, `nedo.c`): 12,228 points, 23,992 triangles, 120 g/m². Energies, contact, friction and the trained network are NEDO's, 300 steps per second. A guard from the same reference keeps the cloth from passing through itself.
 4. **Picture** (`page.js`): skin, dress and cut face from the baked files, with three.js.
 
+`npm run bake`, from the repository's root, builds the solver and runs its three steps. By hand, and to measure the result:
+
 ```
-cd experiments/human-body/dance
+cd demo/dance
 clang -O3 -ffast-math -fno-finite-math-only -mcpu=native -fblocks nedo.c -framework Accelerate -o nedo
 node bake.mjs scene                                             # ~20 s
 ./nedo tissue out/scene.bin out/tissue.bin                      # ~1 min
@@ -23,7 +25,7 @@ python3 -I edge.py                                              # how far the sk
 node record.mjs out/dance.mp4                                   # the clip; needs the server and Chrome
 ```
 
-`out/` is git-ignored and takes about 420 MB. macOS only: the solver uses Accelerate.
+`out/` is git-ignored and takes about 600 MB. The network's weights are in `weights/`; `NEDO_WEIGHTS_DIR` names another folder. On macOS the solver uses Accelerate. Elsewhere, or with `NEDO_PORTABLE=1`, `portable.h` takes its place; that path has not been run on Linux yet.
 
 ## Hair and joints (Phase 4)
 
@@ -56,4 +58,4 @@ node record.mjs out/dance.mp4                                   # the clip; need
 
 ## Credits
 
-NEDO, Apache License 2.0; its guard against self-crossing is adapted from Newton, Apache License 2.0. Both are changed here. Anatomy: see [tools/human-body](../../../tools/human-body/README.md). **Before this ships:** groove and paradiddle are tuned to AIST++ measurements and need AIST's commercial licence.
+NEDO, Apache License 2.0; its guard against self-crossing is adapted from Newton, Apache License 2.0. Both are changed here. Anatomy: see [tools](../../tools/README.md). Motion in this public demo uses original procedural routines (`src/motion.js` / `demo/dance/choreography.js`) and supports user-supplied motion JSON clips.

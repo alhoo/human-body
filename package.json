@@ -2,27 +2,92 @@
   "name": "human-body",
   "version": "0.1.0",
   "description": "Parametric adult human body generator (47-gene GNM-derived shape, skeleton, anatomy, soft-tissue correctives, moving hair, gait, skin marks, damages, and adornments).",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Lasse Hyyrynen",
+  "homepage": "https://www.anomalia.io/human-body/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alhoo/human-body.git"
+  },
+  "bugs": "https://github.com/alhoo/human-body/issues",
   "type": "module",
+  "types": "./src/index.d.ts",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "threejs",
+    "3d",
+    "human-body",
+    "parametric",
+    "anatomy",
+    "gait",
+    "avatar",
+    "procedural",
+    "webgl",
+    "webgpu"
+  ],
+  "files": [
+    "src/",
+    "model/",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "exports": {
     ".": "./src/index.js",
     "./character": "./src/character.js",
     "./damage": "./src/damage.js",
     "./dna": "./src/dna.js",
+    "./muscleTone": "./src/muscleTone.js",
     "./shape": "./src/shape.js",
     "./rig": "./src/rig.js",
     "./limits": "./src/limits.js",
     "./gait": "./src/gait.js",
+    "./humanPace": "./src/humanPace.js",
+    "./motion": "./src/motion.js",
+    "./movement": "./src/movement/index.js",
+    "./controller": "./src/controller/index.js",
     "./correctives": "./src/correctives.js",
+    "./hair": "./src/hair.js",
+    "./hairLook": "./src/hairLook.js",
+    "./hairGroom": "./src/hairGroom.js",
+    "./hairStyles": "./src/hairStyles.js",
     "./hairMotion": "./src/hairMotion.js",
+    "./hairGpu": "./src/hairGpu.js",
+    "./hairDeepOpacity": "./src/hairDeepOpacity.js",
+    "./wind": "./src/wind.js",
+    "./nedo/rods": "./src/nedo/rods.js",
+    "./nedo/sdf": "./src/nedo/sdf.js",
+    "./beardLook": "./src/beardLook.js",
+    "./faceExpression": "./src/faceExpression.js",
+    "./shyLook": "./src/shyLook.js",
+    "./lipSync": "./src/lipSync.js",
     "./skinMarks": "./src/skinMarks.js",
     "./adornments": "./src/adornments.js",
+    "./axillaHair": "./src/axillaHair.js",
+    "./necklaceString": "./src/necklaceString.js",
+    "./anatomy": "./src/anatomy.js",
+    "./anatomyRig": "./src/anatomyRig.js",
+    "./anatomyView": "./src/anatomyView.js",
+    "./section": "./src/section.js",
+    "./tissueStrength": "./src/tissueStrength.js",
+    "./ragdoll": "./src/ragdoll.js",
+    "./impactWounds": "./src/impactWounds.js",
     "./model/*": "./model/*",
     "./*": "./src/*"
   },
   "peerDependencies": {
     "three": ">=0.180.0"
   },
+  "devDependencies": {
+    "three": "^0.180.0"
+  },
   "scripts": {
-    "test": "node --no-warnings --test 'test/*.test.mjs'"
+    "test": "node --no-warnings --test 'test/*.test.mjs'",
+    "serve": "node tools/serve.mjs",
+    "bake": "node tools/bake.mjs",
+    "site": "node tools/build-site.mjs"
   }
 }

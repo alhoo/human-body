@@ -9,9 +9,13 @@
 // Cloth:  stretching, bending, body contact, cloth contact and friction as in nedo/energy/kernels.py and contact.py, time stepping as in
 //         nedo/solver/solver.py, and the trained network of the checkpoint as the optimiser (nedo/nn/network.py).
 // Not taken over: the exact guard against passing through (Divide and Truncate). Contact is held by the contact energy alone.
+#if defined(__APPLE__) && !defined(NEDO_PORTABLE)
 #include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
+#else
+#include "portable.h"
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -26,10 +30,14 @@ static void load(const char *path) {
   for (;;) { Block b; if (fread(b.name, 1, 24, f) != 24) break; fread(&b.type, 4, 1, f); fread(&b.n, 8, 1, f); b.data = malloc(b.n * 4 + 64); if (fread(b.data, 4, b.n, f) != (size_t)b.n) { fprintf(stderr, "short block %s\n", b.name); exit(1); } blocks = realloc(blocks, sizeof(Block) * (blockCount + 1)); blocks[blockCount++] = b; }
   fclose(f);
 }
-static void *get(const char *name, int *n) { for (int i = 0; i < blockCount; i++) if (!strncmp(blocks[i].name, name, 24)) { if (n) *n = (int)blocks[i].n; return blocks[i].data; } fprintf(stderr, "missing block %s\n", name); exit(1); }
+static void *tryGet(const char *name, int *n) { for (int i = 0; i < blockCount; i++) if (!strncmp(blocks[i].name, name, 24)) { if (n) *n = (int)blocks[i].n; return blocks[i].data; } if (n) *n = 0; return NULL; }
+static void *get(const char *name, int *n) { void *p = tryGet(name, n); if (p) return p; fprintf(stderr, "missing block %s\n", name); exit(1); }
+static float optParam(const char *name, float fallback) { char s[40]; snprintf(s, 40, "nedo_%s", name); const char *e = getenv(s); if (e) return atof(e); float *p = tryGet(name, NULL); return p ? p[0] : fallback; }
 static float param(const char *name) { char s[40]; snprintf(s, 40, "nedo_%s", name); const char *e = getenv(s); return e ? atof(e) : ((float *)get(name, NULL))[0]; } // nedo_end=2 ./nedo ... overrides a value
+#if defined(__APPLE__) && !defined(NEDO_PORTABLE)
 static double now(void) { static mach_timebase_info_data_t t; if (!t.denom) mach_timebase_info(&t); return mach_absolute_time() * 1e-9 * t.numer / t.denom; }
 static void parallel(int n, int chunk, void (^body)(int from, int to)) { int k = (n + chunk - 1) / chunk; dispatch_apply(k, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { int a = (int)i * chunk, b = a + chunk; body(a, b < n ? b : n); }); }
+#endif
 
 typedef struct { float x, y, z; } V;
 static inline V v3(float x, float y, float z) { return (V){x, y, z}; }
@@ -285,8 +293,531 @@ static void crossings(const char *path) {
     printf("%.1f:%d ", start + k / fps, (int)count); } printf("\n"); fclose(f);
 }
 
+// ---------------------------------------------------------------------------- hair: NeDO elastic-rod incremental potential (Phase 8 parity with src/nedo/rods.js)
+#define HBAND 9
+static void hairCarryFrames(int count, int n, const double *P, double *F, const double *restF, const double *R) {
+  int S = n - 1;
+  for (int s = 0; s < count; s++) {
+    double tx = 0, ty = 0, tz = 0, ux = 0, uy = 0, uz = 0;
+    for (int i = 0; i < S; i++) {
+      int o = (s * n + i) * 3, f = (s * S + i) * 9;
+      double x = P[o + 3] - P[o], y = P[o + 4] - P[o + 1], z = P[o + 5] - P[o + 2];
+      double l2 = x * x + y * y + z * z, invL = l2 > 0 ? 1.0 / sqrt(l2) : 1.0;
+      x *= invL; y *= invL; z *= invL;
+      if (i == 0) {
+        double a = restF[f + 3], b = restF[f + 4], c = restF[f + 5];
+        ux = R[0] * a + R[1] * b + R[2] * c;
+        uy = R[3] * a + R[4] * b + R[5] * c;
+        uz = R[6] * a + R[7] * b + R[8] * c;
+      } else {
+        double c = ux * x + uy * y + uz * z, k = c / fmax(0.05, 1.0 + tx * x + ty * y + tz * z);
+        ux -= k * (tx + x); uy -= k * (ty + y); uz -= k * (tz + z);
+      }
+      double c = ux * x + uy * y + uz * z; ux -= c * x; uy -= c * y; uz -= c * z;
+      double ul2 = ux * ux + uy * uy + uz * uz, q = ul2 > 0 ? 1.0 / sqrt(ul2) : 1.0;
+      ux *= q; uy *= q; uz *= q;
+      F[f] = x; F[f + 1] = y; F[f + 2] = z;
+      F[f + 3] = ux; F[f + 4] = uy; F[f + 5] = uz;
+      F[f + 6] = y * uz - z * uy; F[f + 7] = z * ux - x * uz; F[f + 8] = x * uy - y * ux;
+      tx = x; ty = y; tz = z;
+    }
+  }
+}
+
+static void hairBandSolve(double *A, double *b, int M) {
+  for (int r = 0; r < M; r++) {
+    int p = r * HBAND, from = r > 8 ? r - 8 : 0;
+    for (int c = from; c <= r; c++) {
+      double t = A[p + r - c]; int q = c * HBAND, k0 = from > (c - 8) ? from : (c - 8);
+      for (int k = k0; k < c; k++) t -= A[p + r - k] * A[q + c - k];
+      A[p + r - c] = (c == r) ? sqrt(fmax(t, 1e-9)) : (t / A[q]);
+    }
+    double t = b[r]; for (int k = from; k < r; k++) t -= A[p + r - k] * b[k]; b[r] = t / A[p];
+  }
+  for (int r = M - 1; r >= 0; r--) {
+    double t = b[r]; int k1 = (M - 1) < (r + 8) ? (M - 1) : (r + 8);
+    for (int k = r + 1; k <= k1; k++) t -= A[k * HBAND + k - r] * b[k];
+    b[r] = t / A[r * HBAND];
+  }
+}
+
+static void hairStepAndGrad(
+  int count, int n, double dt, const double *H,
+  double pBend, double pStretch, double pAir, double pRub, double pFric, double pGrav,
+  double pContact, double pGrip, double pSlip, double pAero, double pAeroTan, double maxTotStrain,
+  const double *rest, const double *restF, const double *natural, const double *hArr, const double *stiff,
+  const double *clear, const double *held, const double *crowd, const double *shield,
+  const double *drift, const double *airVel, const double *pull,
+  double *plane, double *head, double *F, double *x, double *v, double *gradOut
+) {
+  hairCarryFrames(count, n, x, F, restF, head);
+  int Sg = n - 1, M = (n - 2) * 3;
+  double invDt = 1.0 / dt, invDt2 = invDt * invDt;
+  if (gradOut) memset(gradOut, 0, (size_t)(count * n * 3) * sizeof(double));
+
+  for (int s = 0; s < count; s++) {
+    int base = s * n * 3;
+    double h = hArr[s], cb = (pBend * stiff[s]) / (h * h), kb = cb / h, ks = pStretch / h;
+    double Dl[6], Q[9];
+    double *A = calloc((size_t)(M * HBAND), sizeof(double)), *b = calloc((size_t)M, sizeof(double));
+    for (int i = 0; i < 2; i++) {
+      int o = base + i * 3;
+      double a0 = rest[o], a1 = rest[o + 1], a2 = rest[o + 2];
+      for (int k = 0; k < 3; k++) Dl[i * 3 + k] = H[k * 4] * a0 + H[k * 4 + 1] * a1 + H[k * 4 + 2] * a2 + H[k * 4 + 3] - x[o + k];
+    }
+
+    #define HADD(ii, jj, kk, a00, a01, a02, a10, a11, a12, a20, a21, a22) do { \
+      int _i = (ii), _j = (jj); \
+      if (_i >= 2) { \
+        int _r = (_i - 2) * 3; double _k = (kk); \
+        if (_j < 2) { int _c = _j * 3; \
+          b[_r]     -= _k * ((a00) * Dl[_c] + (a01) * Dl[_c + 1] + (a02) * Dl[_c + 2]); \
+          b[_r + 1] -= _k * ((a10) * Dl[_c] + (a11) * Dl[_c + 1] + (a12) * Dl[_c + 2]); \
+          b[_r + 2] -= _k * ((a20) * Dl[_c] + (a21) * Dl[_c + 1] + (a22) * Dl[_c + 2]); \
+        } else { int _off = (_i - _j) * 3, _p = _r * HBAND; \
+          A[_p + _off] += _k * (a00); A[_p + HBAND + _off + 1] += _k * (a10); A[_p + HBAND + _off] += _k * (a11); \
+          A[_p + 2 * HBAND + _off + 2] += _k * (a20); A[_p + 2 * HBAND + _off + 1] += _k * (a21); A[_p + 2 * HBAND + _off] += _k * (a22); \
+          if (_off) { A[_p + _off - 1] += _k * (a01); A[_p + _off - 2] += _k * (a02); A[_p + HBAND + _off - 1] += _k * (a12); } \
+        } \
+      } \
+    } while (0)
+
+    for (int i = 2; i < n; i++) {
+      int q = s * n + i, o = q * 3, r = (i - 2) * 3, f = (s * Sg + i - 1) * 9;
+      double mass = (i == n - 1) ? 0.5 * h : h, w = mass * invDt2, rub = pRub * crowd[q];
+      double ca = (mass * (pAir + rub)) * invDt, cl = (mass * (0.5 * pAir + rub)) * invDt - ca;
+      double tx = F[f], ty = F[f + 1], tz = F[f + 2];
+      double rx = -drift[o] * dt, ry = -drift[o + 1] * dt, rz = -drift[o + 2] * dt;
+      double tdu = tx * rx + ty * ry + tz * rz;
+      double gx = w * (-dt * v[o]) - mass * pull[o] + ca * rx + cl * tdu * tx;
+      double gy = w * (-dt * v[o + 1]) - mass * pull[o + 1] + ca * ry + cl * tdu * ty + mass * pGrav;
+      double gz = w * (-dt * v[o + 2]) - mass * pull[o + 2] + ca * rz + cl * tdu * tz;
+      double k0 = w + ca;
+      double h00 = k0 + cl * tx * tx, h01 = cl * tx * ty, h02 = cl * tx * tz;
+      double h11 = k0 + cl * ty * ty, h12 = cl * ty * tz, h22 = k0 + cl * tz * tz;
+
+      if (pAero > 0.0) {
+        double sh = shield ? shield[q] : 1.0, qp = mass * pAero * sh * invDt2, ql = qp * pAeroTan;
+        const double *aSrc = airVel ? airVel : drift;
+        double arx = -aSrc[o] * dt, ary = -aSrc[o + 1] * dt, arz = -aSrc[o + 2] * dt;
+        double atdu = tx * arx + ty * ary + tz * arz;
+        double px = arx - atdu * tx, py = ary - atdu * ty, pz = arz - atdu * tz;
+        double lPerp = sqrt(px * px + py * py + pz * pz), absPar = fabs(atdu);
+        gx += qp * lPerp * px + ql * absPar * atdu * tx;
+        gy += qp * lPerp * py + ql * absPar * atdu * ty;
+        gz += qp * lPerp * pz + ql * absPar * atdu * tz;
+        double invL = lPerp > 1e-15 ? 1.0 / lPerp : 0.0, cIso = qp * lPerp, cTan = 2.0 * ql * absPar - cIso;
+        h00 += cIso + cTan * tx * tx + qp * px * px * invL;
+        h11 += cIso + cTan * ty * ty + qp * py * py * invL;
+        h22 += cIso + cTan * tz * tz + qp * pz * pz * invL;
+        h01 += cTan * tx * ty + qp * px * py * invL;
+        h02 += cTan * tx * tz + qp * px * pz * invL;
+        h12 += cTan * ty * tz + qp * py * pz * invL;
+      }
+
+      if (held[q] > 0.0) {
+        double a0 = rest[o], a1 = rest[o + 1], a2 = rest[o + 2];
+        double ex = H[0] * a0 + H[1] * a1 + H[2] * a2 + H[3] - x[o];
+        double ey = H[4] * a0 + H[5] * a1 + H[6] * a2 + H[7] - x[o + 1];
+        double ez = H[8] * a0 + H[9] * a1 + H[10] * a2 + H[11] - x[o + 2];
+        double l = sqrt(ex * ex + ey * ey + ez * ez), kg = mass * held[q] * fmin(pGrip, pSlip / fmax(l, 1e-6));
+        gx -= kg * ex; gy -= kg * ey; gz -= kg * ez;
+        h00 += kg; h11 += kg; h22 += kg;
+      }
+
+      int c = q * 8;
+      if (plane[c + 7]) {
+        double nx = plane[c], ny = plane[c + 1], nz = plane[c + 2];
+        double sx = plane[c + 4] * dt, sy = plane[c + 5] * dt, sz = plane[c + 6] * dt;
+        double gap = nx * x[o] + ny * x[o + 1] + nz * x[o + 2] - plane[c + 3];
+        double sn = nx * sx + ny * sy + nz * sz, vn = (nx * v[o] + ny * v[o + 1] + nz * v[o + 2]) * dt;
+        if (gap + fmin(0.0, vn - sn) < clear[q]) {
+          double kc = mass * pContact, deep = fmin(clear[q] - gap, 0.6 * dt) + sn;
+          double ex = v[o] * dt - sx, ey = v[o + 1] * dt - sy, ez = v[o + 2] * dt - sz;
+          double en = ex * nx + ey * ny + ez * nz;
+          double slide = sqrt((ex - en * nx) * (ex - en * nx) + (ey - en * ny) * (ey - en * ny) + (ez - en * nz) * (ez - en * nz));
+          double kf = (pFric * kc * fmax(0.0, fmin(deep, 0.004))) / fmax(slide, 2e-4), kn = kc - kf;
+          double wx = -sx + sn * nx, wy = -sy + sn * ny, wz = -sz + sn * nz;
+          gx += -kc * deep * nx + kf * wx; gy += -kc * deep * ny + kf * wy; gz += -kc * deep * nz + kf * wz;
+          h00 += kf + kn * nx * nx; h11 += kf + kn * ny * ny; h22 += kf + kn * nz * nz;
+          h01 += kn * nx * ny; h02 += kn * nx * nz; h12 += kn * ny * nz;
+        }
+      }
+      if (gradOut) { gradOut[o] += gx; gradOut[o + 1] += gy; gradOut[o + 2] += gz; }
+      b[r] -= gx; b[r + 1] -= gy; b[r + 2] -= gz;
+      HADD(i, i, 1.0, h00, h01, h02, h01, h11, h12, h02, h12, h22);
+    }
+
+    // If gradOut is requested (matching RodStep.gradient(G) with placeHeld()), evaluate stretch & bend gradients at d_held = Dl, d_free = 0!
+    for (int j = 1; j < Sg; j++) {
+      int o = base + j * 3;
+      double ex = x[o + 3] - x[o], ey = x[o + 4] - x[o + 1], ez = x[o + 5] - x[o + 2];
+      double l = fmax(1e-9, sqrt(ex * ex + ey * ey + ez * ez)), tx = ex / l, ty = ey / l, tz = ez / l;
+      double T = ks * (l - h), gg = fmax(0.0, T / l), aa = ks - gg;
+      double xx = gg + aa * tx * tx, yy = gg + aa * ty * ty, zz = gg + aa * tz * tz, xy = aa * tx * ty, xz = aa * tx * tz, yz = aa * ty * tz;
+      if (j + 1 >= 2) { int r1 = (j - 1) * 3; b[r1] -= T * tx; b[r1 + 1] -= T * ty; b[r1 + 2] -= T * tz; }
+      if (j >= 2)     { int r0 = (j - 2) * 3; b[r0] += T * tx; b[r0 + 1] += T * ty; b[r0 + 2] += T * tz; }
+      HADD(j, j, 1.0, xx, xy, xz, xy, yy, yz, xz, yz, zz);
+      HADD(j + 1, j + 1, 1.0, xx, xy, xz, xy, yy, yz, xz, yz, zz);
+      HADD(j + 1, j, -1.0, xx, xy, xz, xy, yy, yz, xz, yz, zz);
+
+      if (gradOut) {
+        double p0x = x[o] + (j < 2 ? Dl[j * 3] : 0), p0y = x[o + 1] + (j < 2 ? Dl[j * 3 + 1] : 0), p0z = x[o + 2] + (j < 2 ? Dl[j * 3 + 2] : 0);
+        double p1x = x[o + 3] + (j + 1 < 2 ? Dl[(j + 1) * 3] : 0), p1y = x[o + 4] + (j + 1 < 2 ? Dl[(j + 1) * 3 + 1] : 0), p1z = x[o + 5] + (j + 1 < 2 ? Dl[(j + 1) * 3 + 2] : 0);
+        double gdx = p1x - p0x, gdy = p1y - p0y, gdz = p1z - p0z, gl = fmax(1e-12, sqrt(gdx * gdx + gdy * gdy + gdz * gdz));
+        double gT = ks * (gl - h) / gl;
+        gradOut[o] -= gT * gdx; gradOut[o + 1] -= gT * gdy; gradOut[o + 2] -= gT * gdz;
+        gradOut[o + 3] += gT * gdx; gradOut[o + 4] += gT * gdy; gradOut[o + 5] += gT * gdz;
+      }
+    }
+
+    for (int k = 1; k < Sg; k++) {
+      int o = base + k * 3, f = (s * Sg + k - 1) * 9;
+      double d0 = natural[o], d1 = natural[o + 1], d2 = natural[o + 2];
+      double ax = F[f], ay = F[f + 1], az = F[f + 2];
+      double bx = d0 * ax + d1 * F[f + 3] + d2 * F[f + 6], by = d0 * ay + d1 * F[f + 4] + d2 * F[f + 7], bz = d0 * az + d1 * F[f + 5] + d2 * F[f + 8];
+      double cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+      double cc = ax * bx + ay * by + az * bz, kk = 1.0 / fmax(0.05, 1.0 + cc);
+      Q[0] = cc + kk * cx * cx; Q[1] = kk * cx * cy - cz; Q[2] = kk * cx * cz + cy;
+      Q[3] = kk * cx * cy + cz; Q[4] = cc + kk * cy * cy; Q[5] = kk * cy * cz - cx;
+      Q[6] = kk * cx * cz - cy; Q[7] = kk * cy * cz + cx; Q[8] = cc + kk * cz * cz;
+
+      double e0x = x[o] - x[o - 3], e0y = x[o + 1] - x[o - 2], e0z = x[o + 2] - x[o - 1];
+      double rx = kb * ((x[o + 3] - x[o]) - (Q[0] * e0x + Q[1] * e0y + Q[2] * e0z));
+      double ry = kb * ((x[o + 4] - x[o + 1]) - (Q[3] * e0x + Q[4] * e0y + Q[5] * e0z));
+      double rz = kb * ((x[o + 5] - x[o + 2]) - (Q[6] * e0x + Q[7] * e0y + Q[8] * e0z));
+      double qx = Q[0] * rx + Q[3] * ry + Q[6] * rz, qy = Q[1] * rx + Q[4] * ry + Q[7] * rz, qz = Q[2] * rx + Q[5] * ry + Q[8] * rz;
+
+      if (k + 1 >= 2) { int r2 = (k - 1) * 3; b[r2] -= rx; b[r2 + 1] -= ry; b[r2 + 2] -= rz; }
+      if (k >= 2)     { int r1 = (k - 2) * 3; b[r1] += rx + qx; b[r1 + 1] += ry + qy; b[r1 + 2] += rz + qz; }
+      if (k - 1 >= 2) { int r0 = (k - 3) * 3; b[r0] -= qx; b[r0 + 1] -= qy; b[r0 + 2] -= qz; }
+
+      HADD(k - 1, k - 1, kb, 1, 0, 0, 0, 1, 0, 0, 0, 1);
+      HADD(k + 1, k + 1, kb, 1, 0, 0, 0, 1, 0, 0, 0, 1);
+      HADD(k, k, kb, 2 + 2 * Q[0], Q[1] + Q[3], Q[2] + Q[6], Q[1] + Q[3], 2 + 2 * Q[4], Q[5] + Q[7], Q[2] + Q[6], Q[5] + Q[7], 2 + 2 * Q[8]);
+      HADD(k, k - 1, -kb, 1 + Q[0], Q[1], Q[2], Q[3], 1 + Q[4], Q[5], Q[6], Q[7], 1 + Q[8]);
+      HADD(k + 1, k, -kb, 1 + Q[0], Q[1], Q[2], Q[3], 1 + Q[4], Q[5], Q[6], Q[7], 1 + Q[8]);
+      HADD(k + 1, k - 1, kb, Q[0], Q[1], Q[2], Q[3], Q[4], Q[5], Q[6], Q[7], Q[8]);
+
+      if (gradOut) {
+        double pMx = x[o - 3] + (k - 1 < 2 ? Dl[(k - 1) * 3] : 0), pMy = x[o - 2] + (k - 1 < 2 ? Dl[(k - 1) * 3 + 1] : 0), pMz = x[o - 1] + (k - 1 < 2 ? Dl[(k - 1) * 3 + 2] : 0);
+        double p0x = x[o] + (k < 2 ? Dl[k * 3] : 0), p0y = x[o + 1] + (k < 2 ? Dl[k * 3 + 1] : 0), p0z = x[o + 2] + (k < 2 ? Dl[k * 3 + 2] : 0);
+        double p1x = x[o + 3], p1y = x[o + 4], p1z = x[o + 5];
+        double gex = p0x - pMx, gey = p0y - pMy, gez = p0z - pMz;
+        double grx = kb * ((p1x - p0x) - (Q[0] * gex + Q[1] * gey + Q[2] * gez));
+        double gry = kb * ((p1y - p0y) - (Q[3] * gex + Q[4] * gey + Q[5] * gez));
+        double grz = kb * ((p1z - p0z) - (Q[6] * gex + Q[7] * gey + Q[8] * gez));
+        double gqx = Q[0] * grx + Q[3] * gry + Q[6] * grz, gqy = Q[1] * grx + Q[4] * gry + Q[7] * grz, gqz = Q[2] * grx + Q[5] * gry + Q[8] * grz;
+        gradOut[o + 3] += grx; gradOut[o + 4] += gry; gradOut[o + 5] += grz;
+        gradOut[o] -= grx + gqx; gradOut[o + 1] -= gry + gqy; gradOut[o + 2] -= grz + gqz;
+        gradOut[o - 3] += gqx; gradOut[o - 2] += gqy; gradOut[o - 1] += gqz;
+      }
+    }
+    #undef HADD
+
+    hairBandSolve(A, b, M);
+    for (int i = 0; i < 6; i++) { x[base + i] += Dl[i]; v[base + i] = Dl[i] * invDt; }
+    for (int r = 0; r < M; r++) { x[base + 6 + r] += b[r]; v[base + 6 + r] = b[r] * invDt; }
+
+    for (int i = 2; i < n; i++) {
+      int o = base + i * 3;
+      double ex = x[o] - x[o - 3], ey = x[o + 1] - x[o - 2], ez = x[o + 2] - x[o - 1];
+      double l = sqrt(ex * ex + ey * ey + ez * ez);
+      if (l > 1.004 * h) {
+        double k = (1.004 * h) / l - 1.0;
+        for (int j = i; j < n; j++) {
+          int q = base + j * 3;
+          x[q] += k * ex; x[q + 1] += k * ey; x[q + 2] += k * ez;
+          v[q] += k * ex * invDt; v[q + 1] += k * ey * invDt; v[q + 2] += k * ez * invDt;
+        }
+      }
+      int c = (s * n + i) * 8;
+      if (plane[c + 7]) {
+        double nx = plane[c], ny = plane[c + 1], nz = plane[c + 2];
+        double gap = nx * x[o] + ny * x[o + 1] + nz * x[o + 2] - plane[c + 3] - dt * (nx * plane[c + 4] + ny * plane[c + 5] + nz * plane[c + 6]);
+        double least = fmin(clear[s * n + i], 0.0) - 0.0005;
+        if (gap < least) {
+          double e = fmin(least - gap, fmin(1.5 * dt, 0.5 * h));
+          for (int q = o; q < base + n * 3; q += 3) { x[q] += e * nx; x[q + 1] += e * ny; x[q + 2] += e * nz; }
+          double vn = nx * (v[o] - plane[c + 4]) + ny * (v[o + 1] - plane[c + 5]) + nz * (v[o + 2] - plane[c + 6]);
+          if (vn < 0.0) { v[o] -= vn * nx; v[o + 1] -= vn * ny; v[o + 2] -= vn * nz; }
+        }
+      }
+    }
+
+    if (maxTotStrain > 0.0 && n > 2) {
+      double tot = 0.0, restTot = h * (double)(n - 2);
+      for (int i = 2; i < n; i++) { int o = base + i * 3; tot += sqrt((x[o] - x[o - 3]) * (x[o] - x[o - 3]) + (x[o + 1] - x[o - 2]) * (x[o + 1] - x[o - 2]) + (x[o + 2] - x[o - 1]) * (x[o + 2] - x[o - 1])); }
+      double hiTot = restTot * (1.0 + maxTotStrain), loTot = restTot * fmax(0.2, 1.0 - maxTotStrain);
+      if ((tot > hiTot || tot < loTot) && tot > 1e-12) {
+        double sc = (tot > hiTot ? hiTot : loTot) / tot;
+        for (int i = 2; i < n; i++) {
+          int o = base + i * 3;
+          double ex = (x[o] - x[o - 3]) * (sc - 1.0), ey = (x[o + 1] - x[o - 2]) * (sc - 1.0), ez = (x[o + 2] - x[o - 1]) * (sc - 1.0);
+          for (int j = i; j < n; j++) { int q = base + j * 3; x[q] += ex; x[q + 1] += ey; x[q + 2] += ez; v[q] += ex * invDt; v[q + 1] += ey * invDt; v[q + 2] += ez * invDt; }
+        }
+      }
+    }
+    free(A); free(b);
+  }
+  head[0] = H[0]; head[1] = H[1]; head[2] = H[2];
+  head[3] = H[4]; head[4] = H[5]; head[5] = H[6];
+  head[6] = H[8]; head[7] = H[9]; head[8] = H[10];
+  for (int q = 0; q < count * n * 8; q += 8) if (plane[q + 7]) plane[q + 3] += dt * (plane[q] * plane[q + 4] + plane[q + 1] * plane[q + 5] + plane[q + 2] * plane[q + 6]);
+}
+
+static void hairBake(const char *tissuePath, const char *clothPath, const char *outPath) {
+  int count = (int)param("hairCount"), n = (int)param("hairPoints"), headBone = (int)param("hairHeadBone");
+  int Sg = n - 1, N = count * n;
+  float *fRest = get("hairRest", NULL), *fRestF = get("hairRestF", NULL), *fNat = get("hairNatural", NULL);
+  float *fH = get("hairH", NULL), *fStiff = get("hairStiff", NULL), *fHeld = get("hairHeld", NULL), *fClear = get("hairClear", NULL);
+  double *rest = malloc(N * 3 * 8), *restF = malloc(count * Sg * 9 * 8), *nat = malloc(N * 3 * 8);
+  double *hArr = malloc(count * 8), *stiff = malloc(count * 8), *held = malloc(N * 8), *clear = malloc(N * 8);
+  for (int i = 0; i < N * 3; i++) { rest[i] = fRest[i]; nat[i] = fNat[i]; }
+  for (int i = 0; i < count * Sg * 9; i++) restF[i] = fRestF[i];
+  for (int i = 0; i < count; i++) { hArr[i] = fH[i]; stiff[i] = fStiff[i]; }
+  for (int i = 0; i < N; i++) { held[i] = fHeld[i]; clear[i] = fClear[i]; }
+
+  double pBend = optParam("hairBend", 9.4e-4f), pStretch = optParam("hairStretch", 1e5f), pAir = optParam("hairAir", 1.6f);
+  double pRub = optParam("hairRub", 7.0f), pFric = optParam("hairFriction", 0.3f), pGrav = optParam("hairGravity", 9.81f);
+  double pContact = optParam("hairContact", 1.2e5f), pGrip = optParam("hairGrip", 2500.0f), pSlip = optParam("hairSlipping", 30.0f);
+  double pAero = optParam("hairAero", 0.42f), pAeroTan = optParam("hairAeroTan", 0.08f), maxTotStrain = optParam("hairMaxStrain", 0.008f);
+  double wx = optParam("windX", 0.0f), wy = optParam("windY", 0.0f), wz = optParam("windZ", 0.0f);
+
+  float dt = optParam("hairDt", 1.0f / 240.0f), start = param("start"), end = param("end"), fps = param("fps");
+  int steps = (int)lroundf((end - start) / dt), every = (int)lroundf(1.0f / (fps * dt));
+  if (every < 1) every = 1;
+
+  // Optional skin & dress colliders
+  int s3 = 0, bf3 = 0, cf3 = 0;
+  V *skin = tryGet("skinRest", &s3); int S = s3 / 3;
+  int *si = tryGet("skinBone", NULL), *bf = tryGet("bodyFaces", &bf3); int nB = bf3 / 3;
+  float *sw = tryGet("skinWeight", NULL);
+  int *cell = tryGet("skinCell", NULL); float *cw = tryGet("skinShare", NULL);
+  int *cf = tryGet("clothFaces", &cf3); int nCF = cf3 / 3;
+
+  int hasTissue = tissuePath && strcmp(tissuePath, "none") && strcmp(tissuePath, "-");
+  int hasCloth = clothPath && strcmp(clothPath, "none") && strcmp(clothPath, "-") && cf;
+  int tNodes = 0, tFrames = (int)lroundf((end - start) * fps) + 1;
+  V *tOff = NULL, *tDisp = NULL;
+  if (hasTissue) {
+    FILE *tf = fopen(tissuePath, "rb");
+    if (tf) {
+      fread(&tNodes, 4, 1, tf);
+      tOff = malloc((size_t)tFrames * tNodes * 12);
+      fread(tOff, 12, (size_t)tFrames * tNodes, tf);
+      fclose(tf);
+      tDisp = malloc((size_t)tNodes * 12);
+    } else hasTissue = 0;
+  }
+  int cVerts = 0; V *cFrames = NULL;
+  if (hasCloth) {
+    FILE *cfFile = fopen(clothPath, "rb");
+    if (cfFile) {
+      fread(&cVerts, 4, 1, cfFile);
+      cFrames = malloc((size_t)tFrames * cVerts * 12);
+      fread(cFrames, 12, (size_t)tFrames * cVerts, cfFile);
+      fclose(cfFile);
+    } else hasCloth = 0;
+  }
+
+  float *M = malloc((size_t)bonesN * 48);
+  V *skinPrev = S ? malloc((size_t)S * 12) : NULL, *skinNext = S ? malloc((size_t)S * 12) : NULL, *skinNrm = S ? malloc((size_t)S * 12) : NULL;
+  V *clothPrev = hasCloth ? malloc((size_t)cVerts * 12) : NULL, *clothNext = hasCloth ? malloc((size_t)cVerts * 12) : NULL;
+
+  int totalTris = nB + (hasCloth ? nCF : 0);
+  V *triLo = totalTris ? malloc((size_t)totalTris * 12) : NULL, *triHi = totalTris ? malloc((size_t)totalTris * 12) : NULL;
+  Grid gTri = {0.028f, 1 << 15, NULL, NULL, 0}, *gTri_ = &gTri;
+
+  void (^poseAll)(float, V *, V *) = ^(float t, V *sOut, V *cOut) {
+    matricesAt(t, M);
+    if (S && sOut) {
+      carry(S, skin, si, sw, 4, M, sOut);
+      if (hasTissue && cell && cw) {
+        float u = (t - start) * fps; int k = (int)floorf(u); u -= k;
+        float w[4] = {-0.5f * u + u * u - 0.5f * u * u * u, 1 - 2.5f * u * u + 1.5f * u * u * u, 0.5f * u + 2 * u * u - 1.5f * u * u * u, -0.5f * u * u + 0.5f * u * u * u};
+        memset(tDisp, 0, (size_t)tNodes * 12);
+        for (int j = 0; j < 4; j++) { int idx = k - 1 + j; idx = idx < 0 ? 0 : idx >= tFrames ? tFrames - 1 : idx; cblas_saxpy(tNodes * 3, w[j], (float *)(tOff + (size_t)idx * tNodes), 1, (float *)tDisp, 1); }
+        for (int i = 0; i < S; i++) if (cell[i * 8] >= 0) { V sum = {0, 0, 0}; for (int q = i * 8; q < i * 8 + 8; q++) sum = madd(sum, tDisp[cell[q]], cw[q]); sOut[i] = add(sOut[i], sum); }
+      }
+    }
+    if (hasCloth && cOut) {
+      float u = (t - start) * fps; int k = (int)floorf(u); u -= k;
+      int i0 = k < 0 ? 0 : k >= tFrames ? tFrames - 1 : k;
+      int i1 = (k + 1) < 0 ? 0 : (k + 1) >= tFrames ? tFrames - 1 : (k + 1);
+      for (int i = 0; i < cVerts; i++) cOut[i] = add(mul(cFrames[(size_t)i0 * cVerts + i], 1.0f - u), mul(cFrames[(size_t)i1 * cVerts + i], u));
+    }
+  };
+
+  double *x = malloc((size_t)N * 3 * 8), *v = calloc((size_t)N * 3, 8), *F = malloc((size_t)count * Sg * 9 * 8);
+  double *crowd = calloc((size_t)N, 8), *shield = malloc((size_t)N * 8), *drift = calloc((size_t)N * 3, 8), *airVel = calloc((size_t)N * 3, 8), *pull = calloc((size_t)N * 3, 8), *plane = calloc((size_t)N * 8, 8);
+  for (int i = 0; i < N; i++) { shield[i] = 1.0; airVel[i * 3] = wx; airVel[i * 3 + 1] = wy; airVel[i * 3 + 2] = wz; drift[i * 3] = wx; drift[i * 3 + 1] = wy; drift[i * 3 + 2] = wz; }
+
+  poseAll(start, skinPrev, clothPrev);
+  double H[12], head[9];
+  const float *mh0 = M + headBone * 12;
+  double unit = cbrt(fabs((double)mh0[0] * (mh0[5] * mh0[10] - mh0[6] * mh0[9]) - (double)mh0[1] * (mh0[4] * mh0[10] - mh0[6] * mh0[8]) + (double)mh0[2] * (mh0[4] * mh0[9] - mh0[5] * mh0[8])));
+  if (unit <= 1e-8) unit = 1.0;
+  for (int k = 0; k < 12; k++) H[k] = mh0[k] / unit;
+  head[0] = H[0]; head[1] = H[1]; head[2] = H[2]; head[3] = H[4]; head[4] = H[5]; head[5] = H[6]; head[6] = H[8]; head[7] = H[9]; head[8] = H[10];
+  for (int i = 0; i < N; i++) {
+    int o = i * 3;
+    for (int r = 0; r < 3; r++) x[o + r] = H[r * 4] * rest[o] + H[r * 4 + 1] * rest[o + 1] + H[r * 4 + 2] * rest[o + 2] + H[r * 4 + 3];
+  }
+
+  // Probe mode for check-hair.mjs: evaluate C RodStep gradient and single-step update on a non-trivial perturbed state with contact & wind!
+  if (getenv("nedo_hair_probe")) {
+    matricesAt(start + dt, M);
+    const float *mh1 = M + headBone * 12;
+    for (int k = 0; k < 12; k++) H[k] = mh1[k] / unit;
+    for (int i = 0; i < N; i++) {
+      int o = i * 3, c = i * 8;
+      if (i % n >= 2) {
+        x[o] += 0.0015 * sin(i * 1.3); x[o + 1] -= 0.0012 * cos(i * 0.9); x[o + 2] += 0.0011 * sin(i * 2.1);
+        v[o] = 0.25 * cos(i); v[o + 1] = -0.15; v[o + 2] = 0.18 * sin(i);
+      }
+      crowd[i] = 0.35 + 0.05 * (i % 5);
+      shield[i] = 0.5 + 0.5 * ((double)(i % n) / n);
+      drift[o] = 1.8; drift[o + 1] = 0.2; drift[o + 2] = -0.9;
+      airVel[o] = 3.2; airVel[o + 1] = 0.3; airVel[o + 2] = -1.5;
+      pull[o] = 0.12 * sin(i); pull[o + 1] = 0.0; pull[o + 2] = 0.08 * cos(i);
+      if (i % n > 3) {
+        plane[c] = 0.0; plane[c + 1] = 0.6; plane[c + 2] = 0.8;
+        plane[c + 3] = 0.6 * x[o + 1] + 0.8 * x[o + 2] - 0.0005;
+        plane[c + 4] = 0.04; plane[c + 5] = 0.0; plane[c + 6] = -0.02; plane[c + 7] = 1.0;
+      }
+    }
+    double *xBefore = malloc((size_t)N * 3 * 8), *vBefore = malloc((size_t)N * 3 * 8), *headBefore = malloc(9 * 8), *planeBefore = malloc((size_t)N * 8 * 8), *gradC = malloc((size_t)N * 3 * 8);
+    memcpy(xBefore, x, (size_t)N * 3 * 8); memcpy(vBefore, v, (size_t)N * 3 * 8); memcpy(headBefore, head, 9 * 8); memcpy(planeBefore, plane, (size_t)N * 8 * 8);
+
+    hairStepAndGrad(count, n, (double)dt, H, pBend, pStretch, pAir, pRub, pFric, pGrav, pContact, pGrip, pSlip, pAero, pAeroTan, maxTotStrain,
+      rest, restF, nat, hArr, stiff, clear, held, crowd, shield, drift, airVel, pull, plane, head, F, x, v, gradC);
+
+    FILE *pf = fopen(getenv("nedo_hair_probe"), "wb");
+    int32_t hdr[2] = {count, n};
+    double dtD = (double)dt, paramsD[12] = {pBend, pStretch, pAir, pRub, pFric, pGrav, pContact, pGrip, pSlip, pAero, pAeroTan, maxTotStrain};
+    fwrite(hdr, 4, 2, pf);
+    fwrite(&dtD, 8, 1, pf);
+    fwrite(paramsD, 8, 12, pf);
+    fwrite(H, 8, 12, pf);
+    fwrite(headBefore, 8, 9, pf);
+    fwrite(xBefore, 8, (size_t)N * 3, pf);
+    fwrite(vBefore, 8, (size_t)N * 3, pf);
+    fwrite(crowd, 8, (size_t)N, pf);
+    fwrite(shield, 8, (size_t)N, pf);
+    fwrite(drift, 8, (size_t)N * 3, pf);
+    fwrite(airVel, 8, (size_t)N * 3, pf);
+    fwrite(pull, 8, (size_t)N * 3, pf);
+    fwrite(planeBefore, 8, (size_t)N * 8, pf);
+    fwrite(gradC, 8, (size_t)N * 3, pf);
+    fwrite(x, 8, (size_t)N * 3, pf);
+    fclose(pf);
+    exit(0);
+  }
+
+  FILE *out = fopen(outPath, "wb");
+  int32_t outHdr[2] = {count, n};
+  fwrite(outHdr, 4, 2, out);
+  float *outF32 = malloc((size_t)N * 3 * 4);
+  double began = now();
+  long writtenFrames = 0;
+
+  for (int s = 0; s <= steps; s++) {
+    if (s % every == 0) {
+      for (int i = 0; i < N * 3; i++) outF32[i] = (float)x[i];
+      fwrite(outF32, 4, (size_t)N * 3, out);
+      writtenFrames++;
+    }
+    if (s == steps) break;
+
+    poseAll(start + (s + 1) * dt, skinNext, clothNext);
+    const float *mh = M + headBone * 12;
+    for (int k = 0; k < 12; k++) H[k] = mh[k] / unit;
+
+    if (totalTris > 0 && skinNext) {
+      memset(skinNrm, 0, (size_t)S * 12);
+      for (int f = 0; f < nB; f++) {
+        int *t = bf + f * 3;
+        V a = skinNext[t[0]], b = skinNext[t[1]], c = skinNext[t[2]];
+        V fn = cross(sub(b, a), sub(c, a));
+        skinNrm[t[0]] = add(skinNrm[t[0]], fn); skinNrm[t[1]] = add(skinNrm[t[1]], fn); skinNrm[t[2]] = add(skinNrm[t[2]], fn);
+        triLo[f] = v3(fminf(a.x, fminf(b.x, c.x)) - 0.02f, fminf(a.y, fminf(b.y, c.y)) - 0.02f, fminf(a.z, fminf(b.z, c.z)) - 0.02f);
+        triHi[f] = v3(fmaxf(a.x, fmaxf(b.x, c.x)) + 0.02f, fmaxf(a.y, fmaxf(b.y, c.y)) + 0.02f, fmaxf(a.z, fmaxf(b.z, c.z)) + 0.02f);
+      }
+      if (hasCloth && clothNext) {
+        for (int f = 0; f < nCF; f++) {
+          int *t = cf + f * 3;
+          V a = clothNext[t[0]], b = clothNext[t[1]], c = clothNext[t[2]];
+          triLo[nB + f] = v3(fminf(a.x, fminf(b.x, c.x)) - 0.02f, fminf(a.y, fminf(b.y, c.y)) - 0.02f, fminf(a.z, fminf(b.z, c.z)) - 0.02f);
+          triHi[nB + f] = v3(fmaxf(a.x, fmaxf(b.x, c.x)) + 0.02f, fmaxf(a.y, fmaxf(b.y, c.y)) + 0.02f, fmaxf(a.z, fmaxf(b.z, c.z)) + 0.02f);
+        }
+      }
+      fill(gTri_, totalTris, triLo, triHi);
+
+      float invUnit = (float)(1.0 / unit), invDtF = 1.0f / dt, gk = 1.0f / gTri_->cell;
+      for (int i = 0; i < N; i++) {
+        int o = i * 3, pc = i * 8;
+        if (i % n < 2) { plane[pc + 7] = 0; continue; }
+        V p = v3((float)(x[o] * unit), (float)(x[o + 1] * unit), (float)(x[o + 2] * unit));
+        int cx = (int)floorf(p.x * gk), cy = (int)floorf(p.y * gk), cz = (int)floorf(p.z * gk);
+        uint32_t hk = hashOf(cx, cy, cz, gTri_->size);
+        float bestD2 = 0.026f * 0.026f;
+        int bestF = -1; float bw[3] = {1, 0, 0}; V bestQ = p;
+        for (int q = gTri_->start[hk]; q < gTri_->start[hk + 1]; q++) {
+          int f = gTri_->item[q];
+          V a, b, c;
+          if (f < nB) { int *t = bf + f * 3; a = skinNext[t[0]]; b = skinNext[t[1]]; c = skinNext[t[2]]; }
+          else { int *t = cf + (f - nB) * 3; a = clothNext[t[0]]; b = clothNext[t[1]]; c = clothNext[t[2]]; }
+          float w[3]; V cp = closestOnTriangle(p, a, b, c, w), diff = sub(p, cp);
+          float d2 = dot(diff, diff);
+          if (d2 < bestD2) { bestD2 = d2; bestF = f; bw[0] = w[0]; bw[1] = w[1]; bw[2] = w[2]; bestQ = cp; }
+        }
+        if (bestF >= 0) {
+          V nrm, vel;
+          if (bestF < nB) {
+            int *t = bf + bestF * 3;
+            nrm = add(add(mul(skinNrm[t[0]], bw[0]), mul(skinNrm[t[1]], bw[1])), mul(skinNrm[t[2]], bw[2]));
+            V prevQ = add(add(mul(skinPrev[t[0]], bw[0]), mul(skinPrev[t[1]], bw[1])), mul(skinPrev[t[2]], bw[2]));
+            vel = mul(sub(bestQ, prevQ), invDtF * invUnit);
+          } else {
+            int *t = cf + (bestF - nB) * 3;
+            nrm = cross(sub(clothNext[t[1]], clothNext[t[0]]), sub(clothNext[t[2]], clothNext[t[0]]));
+            V prevQ = add(add(mul(clothPrev[t[0]], bw[0]), mul(clothPrev[t[1]], bw[1])), mul(clothPrev[t[2]], bw[2]));
+            vel = mul(sub(bestQ, prevQ), invDtF * invUnit);
+            // Dress pad thickness
+            bestQ = madd(bestQ, mul(nrm, 1.0f / fmaxf(1e-7f, len(nrm))), 0.0025f);
+          }
+          float nl = fmaxf(1e-7f, len(nrm)); nrm = mul(nrm, 1.0f / nl);
+          V diff = sub(p, bestQ);
+          float sg = dot(diff, nrm) >= 0 ? 1.0f : -1.0f;
+          float dist = sg * sqrtf(dot(diff, diff)) * invUnit;
+          plane[pc] = nrm.x; plane[pc + 1] = nrm.y; plane[pc + 2] = nrm.z;
+          plane[pc + 3] = nrm.x * x[o] + nrm.y * x[o + 1] + nrm.z * x[o + 2] - dist;
+          plane[pc + 4] = vel.x; plane[pc + 5] = vel.y; plane[pc + 6] = vel.z;
+          plane[pc + 7] = 1.0;
+        } else {
+          plane[pc + 7] = 0.0;
+        }
+      }
+    }
+
+    hairStepAndGrad(count, n, (double)dt, H, pBend, pStretch, pAir, pRub, pFric, pGrav, pContact, pGrip, pSlip, pAero, pAeroTan, maxTotStrain,
+      rest, restF, nat, hArr, stiff, clear, held, crowd, shield, drift, airVel, pull, plane, head, F, x, v, NULL);
+
+    if (skinNext) memcpy(skinPrev, skinNext, (size_t)S * 12);
+    if (hasCloth && clothNext) memcpy(clothPrev, clothNext, (size_t)cVerts * 12);
+  }
+
+  fclose(out);
+  printf("{\"guides\":%d,\"points\":%d,\"steps\":%d,\"frames\":%ld,\"seconds\":%.2f}\n", count, n, steps, writtenFrames, now() - began);
+}
+
 int main(int c, char **a) {
-  if (c < 4) { fprintf(stderr, "nedo tissue scene.bin out.bin | nedo cloth scene.bin tissue.bin out.bin\n"); return 1; }
+  if (c < 4) { fprintf(stderr, "nedo tissue scene.bin out.bin | nedo cloth scene.bin tissue.bin out.bin | nedo hair scene.bin tissue.bin cloth.bin hair.bin\n"); return 1; }
   load(a[2]); int n; keys = get("keys", &n); bonesN = (int)param("bones"); keyN = n / (bonesN * 12); keyRate = param("keyRate"); keyStart = param("keyStart");
-  if (!strcmp(a[1], "crossings")) crossings(a[3]); else if (!strcmp(a[1], "tissue")) tissue(a[3]); else cloth(a[3], a[4]); return 0;
+  if (!strcmp(a[1], "crossings")) crossings(a[3]);
+  else if (!strcmp(a[1], "tissue")) tissue(a[3]);
+  else if (!strcmp(a[1], "hair")) hairBake(a[3], c >= 5 ? a[4] : "none", c >= 6 ? a[5] : a[4]);
+  else cloth(a[3], a[4]);
+  return 0;
 }

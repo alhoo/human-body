@@ -1,16 +1,17 @@
 // Plays the baked dance: on the left the dancer in satin, on the right the same body cut open from side to side.
 // ?t=3.2 holds one moment; window.dance.show(t) draws a moment for the recorder. Nothing is simulated here.
 import * as THREE from 'three';
-import { createHuman, loadHumans } from '../character.js';
-import { FAT, SKIN } from '../section.js';
-import { createFaceExpression } from '../faceExpression.js';
-import { sculptRealisticFace } from '../faceLook.js';
-import { sculptRealisticHands } from '../handLook.js';
-import { sculptBreastCleft, sculptGlutealCleft } from '../shape.js';
+import { createHuman, loadHumans } from '../../src/character.js';
+import { FAT, SKIN } from '../../src/section.js';
+import { createFaceExpression } from '../../src/faceExpression.js';
+import { sculptRealisticFace } from '../../src/faceLook.js';
+import { sculptRealisticHands } from '../../src/handLook.js';
+import { sculptBreastCleft, sculptGlutealCleft } from '../../src/shape.js';
 import { spin, WHO } from './choreography.js';
 import { danceExpressionAt } from './expression.js';
 import { dancerHair } from './hair.js';
 import { dancerFlesh } from './bend.js';
+import { createWhiteBikini } from './bikini.js';
 
 const query = new URLSearchParams(location.search), status = document.getElementById('status');
 const LOOK = {
@@ -34,7 +35,10 @@ const none = { type: 'none' };
 const file = async (n, must = true) => {
   const r = await fetch(`out/${n}`, { cache: 'no-store' });
   if (!r.ok) {
-    if (must) throw new Error(`${n} is missing: run bake.mjs and nedo first`);
+    if (must) {
+      status.innerHTML = 'This dance is simulated on your own computer before it plays. In a copy of <a href="https://github.com/alhoo/human-body#bake-the-dance">the repository</a>, run <code>npm run bake</code>, then reload.';
+      throw new Error(`${n} is missing: run \`npm run bake\` first`);
+    }
     return null;
   }
   return r.arrayBuffer();
@@ -53,13 +57,15 @@ function blocks(buffer) {
 const baked = (b) => (b ? { n: new Int32Array(b, 0, 1)[0], x: new Float32Array(b, 4) } : null);
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-const [people, B, tissue, cloth, tissues] = await Promise.all([
+const [people, B, rawTissue, rawCloth, tissues] = await Promise.all([
   loadHumans(),
   file('scene.bin').then(blocks),
   file('tissue.bin', false).then(baked),
   file('cloth.bin', false).then(baked),
   file('tissues.json').then((b) => JSON.parse(new TextDecoder().decode(b))),
 ]);
+const tissue = rawTissue && rawTissue.n === B.nodeRest.length / 3 ? rawTissue : null;
+const cloth = rawCloth && rawCloth.n === B.clothRest.length / 3 ? rawCloth : null;
 const actor = createHuman(people, { ...LOOK, outfit: { top: none, bottom: none, shoes: none } });
 const c = actor.character, { rig } = people;
 const nb = B.bones[0], first = nb - rig.names.length, start = B.start[0], fps = B.fps[0];
@@ -301,7 +307,7 @@ function taken(mesh, fill, material = mesh.material, index = mesh.geometry.index
   g.setIndex(index);
   g.setAttribute('position', new THREE.BufferAttribute(P, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-  for (const k of ['color', 'uv', 'tangent', 'restPos', 'restNorm', 'skinParam', 'creaseCoord', 'handCoord', 'fingerCoord']) {
+  for (const k of ['color', 'uv', 'tangent', 'restPos', 'restNorm', 'skinParam', 'skinAnat', 'creaseCoord', 'lipCoord', 'handCoord', 'fingerCoord', 'navelCoord', 'navelMorph']) {
     if (mesh.geometry.getAttribute(k)) g.setAttribute(k, mesh.geometry.getAttribute(k));
   }
   const m = new THREE.Mesh(g, material);
@@ -516,6 +522,9 @@ c.garments.forEach((g, i) => {
   parts.push(braEntry);
   garmentEntries.push({ isTop: true, mesh: braEntry.mesh, mat: braMat });
 }
+
+// Tailored white string-tie bikini (halter triangle top with 3D back bow + high-cut cheeky V-back bottom)
+const bikini = createWhiteBikini({ P0, faces, parent: left });
 
 // The dress, drawn with every triangle split in four by Loop's rule, with cambered 3D straps seated in shoulder grooves
 const clothSeated = new Float32Array(clothN * 3);
@@ -974,7 +983,7 @@ const post = (() => {
 })();
 
 // ------------------------------------------------------------------
-const dressed = (t) => cloth && (t - start) * fps <= Math.floor(cloth.x.length / clothN / 3) - 1;
+const dressed = (t) => activeDress === 'bikini' || activeDress === 'fitted' || (cloth && (t - start) * fps <= Math.floor(cloth.x.length / clothN / 3) - 1);
 const W = new THREE.Matrix4(), END = B.end[0], view = query.get('view');
 if (view) {
   const [x, y, z, ax, ay, az, f] = view.split(',').map(Number);
@@ -1180,22 +1189,26 @@ const pelvisBoneIdx = rig.names.indexOf('Bip01_Pelvis');
 const _shotCam = new THREE.Vector3(), _shotTarget = new THREE.Vector3(), _liveTarget = new THREE.Vector3();
 let activeOnly = query.get('only'); // 'cut' | 'body' | null
 let activeApart = APART;
-let activeDress = query.get('dress') ?? 'satin'; // 'satin' | 'sheer' | 'fitted'
+let activeDress = query.get('dress') ?? 'satin'; // 'satin' | 'sheer' | 'fitted' | 'bikini'
 let hasCustomShotCam = false;
 let shotTrackHip = 0;
 
 function applyDressAndLayout() {
+  const isBikini = activeDress === 'bikini';
   const isFitted = activeDress === 'fitted';
   const isSheer = activeDress === 'sheer';
-  satin.mesh.visible = !isFitted;
+  satin.mesh.visible = !isFitted && !isBikini;
   satin.mesh.material.transparent = isSheer;
   satin.mesh.material.opacity = isSheer ? 0.24 : 1.0;
   satin.mesh.material.depthWrite = !isSheer;
-  satin.mesh.castShadow = !isSheer && !isFitted;
+  satin.mesh.castShadow = !isSheer && !isFitted && !isBikini;
   satin.mesh.material.needsUpdate = true;
+  bikini.setVisible(isBikini);
 
   for (const g of garmentEntries) {
-    if (isFitted || isSheer) {
+    if (isBikini) {
+      g.mesh.visible = false;
+    } else if (isFitted || isSheer) {
       g.mesh.visible = true;
       g.mat.color.setHex(0x3a2624);
       g.mat.roughness = 0.34;
@@ -1288,6 +1301,7 @@ function show(t) {
   left.visible = activeOnly !== 'cut' && dressed(t);
   if (hair) hair.group.visible = left.visible;
   for (const p of parts) p.update();
+  bikini.update(skinAt, skinN);
   satin.update();
   cut.update();
   right.rotation.y = -spin(t);
@@ -1296,7 +1310,7 @@ function show(t) {
 }
 
 status.textContent = '';
-window.dance = { hair, flesh, face, lift, show, setShot, END, scene, camera, satin, cut, parts, c, B };
+window.dance = { hair, flesh, face, lift, show, setShot, END, scene, camera, satin, bikini, cut, parts, c, B };
 const fixed = query.get('t');
 if (query.get('turn')) right.rotation.y = left.rotation.y = +query.get('turn');
 if (fixed !== null) {

@@ -1,0 +1,192 @@
+{
+  "source": "https://github.com/zhojyu/nedo checkpoints/2026-12-05.pt (Apache-2.0), converted to little-endian float32",
+  "format": "float32-le",
+  "total_params": 113574,
+  "total_bytes": 454296,
+  "config": {
+    "network": {
+      "width": 96,
+      "depth": 1,
+      "initial_scale": 0.0001
+    }
+  },
+  "tensors": {
+    "input_encoder.0.weight": {
+      "shape": [
+        96,
+        9
+      ],
+      "offset": 0,
+      "length": 864
+    },
+    "input_encoder.0.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 3456,
+      "length": 96
+    },
+    "input_encoder.2.weight": {
+      "shape": [
+        96,
+        96
+      ],
+      "offset": 3840,
+      "length": 9216
+    },
+    "input_encoder.2.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 40704,
+      "length": 96
+    },
+    "blocks.0.norm1.weight": {
+      "shape": [
+        96
+      ],
+      "offset": 41088,
+      "length": 96
+    },
+    "blocks.0.norm1.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 41472,
+      "length": 96
+    },
+    "blocks.0.projection.weight": {
+      "shape": [
+        96,
+        96
+      ],
+      "offset": 41856,
+      "length": 9216
+    },
+    "blocks.0.projection.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 78720,
+      "length": 96
+    },
+    "blocks.0.norm2.weight": {
+      "shape": [
+        96
+      ],
+      "offset": 79104,
+      "length": 96
+    },
+    "blocks.0.norm2.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 79488,
+      "length": 96
+    },
+    "blocks.0.mlp.0.weight": {
+      "shape": [
+        384,
+        96
+      ],
+      "offset": 79872,
+      "length": 36864
+    },
+    "blocks.0.mlp.0.bias": {
+      "shape": [
+        384
+      ],
+      "offset": 227328,
+      "length": 384
+    },
+    "blocks.0.mlp.2.weight": {
+      "shape": [
+        96,
+        384
+      ],
+      "offset": 228864,
+      "length": 36864
+    },
+    "blocks.0.mlp.2.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 376320,
+      "length": 96
+    },
+    "output_norm.weight": {
+      "shape": [
+        96
+      ],
+      "offset": 376704,
+      "length": 96
+    },
+    "output_norm.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 377088,
+      "length": 96
+    },
+    "direction_head.0.weight": {
+      "shape": [
+        96,
+        96
+      ],
+      "offset": 377472,
+      "length": 9216
+    },
+    "direction_head.0.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 414336,
+      "length": 96
+    },
+    "direction_head.2.weight": {
+      "shape": [
+        3,
+        96
+      ],
+      "offset": 414720,
+      "length": 288
+    },
+    "direction_head.2.bias": {
+      "shape": [
+        3
+      ],
+      "offset": 415872,
+      "length": 3
+    },
+    "scale_head.0.weight": {
+      "shape": [
+        96,
+        96
+      ],
+      "offset": 415884,
+      "length": 9216
+    },
+    "scale_head.0.bias": {
+      "shape": [
+        96
+      ],
+      "offset": 452748,
+      "length": 96
+    },
+    "scale_head.2.weight": {
+      "shape": [
+        3,
+        96
+      ],
+      "offset": 453132,
+      "length": 288
+    },
+    "scale_head.2.bias": {
+      "shape": [
+        3
+      ],
+      "offset": 454284,
+      "length": 3
+    }
+  }
+}

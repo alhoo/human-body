@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="en" data-tone="dark" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="pill" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>human-body: parametric adult 3D bodies for Three.js</title>
+<meta name="description" content="Generate rigged adult human bodies from 47 DNA genes in Three.js with internal anatomy, gait, ragdoll inertia, soft-tissue FEM, skin lesions, wardrobe, and adornments.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="human-body: parametric adult 3D bodies for Three.js">
+<meta property="og:description" content="47 DNA genes build 32,520 vertices in 5 ms with skeleton, anatomy, curved gait, ragdoll physics, soft-tissue FEM, dermatology, wardrobe, and fitted adornments.">
+<meta property="og:url" content="https://www.anomalia.io/human-body/">
+<meta property="og:image" content="https://www.anomalia.io/human-body/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#161c1a">
+<link rel="canonical" href="https://www.anomalia.io/human-body/">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #161c1a; --p-surface: #1f2725; --p-ink: #e3e2da; --p-muted: #8e948d;
+  --p-accent: #9fc7b8; --p-accent-ink: #161c1a; --p-action: #9fc7b8; --p-action-ink: #161c1a;
+  --p-inv-bg: #e3e2da; --p-inv-surface: #d3d2cb; --p-inv-ink: #161c1a; --p-inv-muted: #555a55;
+  --p-inv-accent: #161c1a; --p-inv-accent-ink: #e3e2da; --p-inv-action: #161c1a; --p-inv-action-ink: #e3e2da;
+  --font-display: "Host Grotesk", system-ui, sans-serif;
+  --font-text: "Host Grotesk", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.035em;
+  --display-tracking-xl: -0.04em;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/window/fragment.css">
+<link rel="stylesheet" href="assets/ui/code/fragment.css">
+<link rel="stylesheet" href="assets/ui/terminal-run/fragment.css">
+<link rel="stylesheet" href="assets/moments/counter-rolls/moment.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/counter-rolls/moment.js">
+<style>
+  /* Secondary pill contrast & hero collage framing */
+  html[data-buttons="pill"] .btn--secondary {
+    background: color-mix(in oklab, var(--ink) 14%, var(--bg));
+    border-color: var(--line-strong);
+  }
+  .hero__proof { font-size: var(--t-small); color: var(--muted); }
+  .hero__art { background:
+    radial-gradient(72% 62% at 18% 12%, color-mix(in oklab, var(--ground-surface) 84%, #fff), transparent 72%),
+    radial-gradient(64% 52% at 92% 96%, color-mix(in oklab, var(--ground-bg) 78%, var(--ground-accent)), transparent 74%),
+    var(--ground-bg); }
+  .hero__art .ui-win__main { padding-right: 0; }
+  .hero__art > .ui-win {
+    --fx-bg: #ffffff; --fx-surface: #f4f3ee; --fx-ink: #16181a; --fx-muted: #52585e;
+    --fx-accent: #1b6b52; --fx-accent-ink: #ffffff;
+    width: calc(100% - var(--s-8) + var(--ly-cut));
+  }
+  .hero__art > .ui-win .ui-win__body { grid-template-columns: 132px minmax(0, 1fr); }
+  .hb-win .ui-win__cols, .hb-win .ui-win__row { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto; gap: 0 12px; }
+  .hb-win .ui-win__cols span:first-child { grid-column: auto; }
+  .hb-win .ui-win__st { justify-self: end; }
+  .hero__art .hb-win .ui-win__cols, .hero__art .hb-win .ui-win__row { padding-right: var(--ly-cut-room); }
+  .hero__art .hb-win .ui-win__st.is-done { color: #3d4349; box-shadow: inset 0 0 0 1px rgb(22 24 26 / .14); }
+  .app__pane--list .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+  .app__pane--list .hb-win .ui-win__st.is-done { color: var(--u-muted); }
+  @container ui-win (max-width: 539px) {
+    .hb-win .ui-win__cols { display: none; }
+    .hb-win .ui-win__row { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 18px 16px; align-content: center; height: 56px; row-gap: 1px; padding: 0 14px; }
+    .hb-win .ui-win__who { grid-column: 1; grid-row: 1; line-height: 18px; }
+    .hb-win .ui-win__sub { grid-column: 1; grid-row: 2; font-size: 13px; }
+    .hb-win .ui-win__st { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+    .hero__art .hb-win .ui-win__row { padding-right: var(--ly-cut-room); }
+    .hero__art .hb-win .ui-win__body { grid-template-columns: 120px minmax(0, 1fr); }
+  }
+  @container ui-win (max-width: 419px) {
+    .hb-win .ui-win__body, .hero__art .hb-win .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+  }
+  .hero__art > .ly-piece--note { left: var(--s-6); bottom: var(--s-6); width: 300px; z-index: 2; background: #ffffff; color: #16181a; border: 1px solid rgb(0 0 0 / .08); border-radius: var(--r-md); padding: 14px 16px; box-shadow: 0 18px 40px -20px rgb(0 0 0 / .42); }
+  .hb-note__title { display: flex; justify-content: space-between; align-items: center; font: 500 13px/1.3 var(--font-text); color: #16181a; margin-bottom: 10px; }
+  .hb-note__tag { font: 500 12px/1 var(--font-mono); color: #165941; }
+  .hb-note__line { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid rgb(0 0 0 / .07); font: 400 13px/1.35 var(--font-text); color: #3d4247; }
+  .hb-note__line b { font-weight: 500; color: #16181a; font-family: var(--font-mono); font-size: 12px; }
+  @media (max-width: 1023px) { .hero__art > .ly-piece--note { left: var(--s-4); bottom: var(--s-4); width: 268px; } .hero__art > .ui-win { width: calc(100% - var(--s-6) + var(--ly-cut)); } }
+  @media (max-width: 639px) { .hero__art .ui-win__side { display: none; } .hero__art .ui-win__body, .hero__art > .ui-win .ui-win__body { grid-template-columns: minmax(0, 1fr); } .hero__art > .ui-win { width: calc(100% - var(--s-4) + var(--ly-cut)); } }
+
+  /* Full-screen showcase video frame & container-aligned chapter grid */
+  #showcase .section-head { margin-bottom: var(--s-4); gap: var(--s-2); max-width: 920px; }
+  #showcase .frame--photo { --ratio: 35.5%; background: #13171d; }
+  #showcase video.frame__img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: inherit; }
+  .hb-chapters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s-2); margin: 0 0 var(--s-5); padding: 0; list-style: none; }
+  .hb-chapters button { width: 100%; font: 500 12px/1.2 var(--font-mono); color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 8px 6px; cursor: pointer; min-height: 36px; white-space: nowrap; text-align: center; }
+  .hb-chapters button:hover, .hb-chapters button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .hb-chapters { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: var(--s-6); }
+    #showcase .frame--photo { --ratio: 62%; }
+    .hb-chapters button { padding: 8px 4px; font-size: 11px; }
+  }
+  @media (min-width: 800px) and (max-width: 1023px) {
+    #showcase .frame--photo { --ratio: 76%; }
+  }
+  @media (max-width: 639px) {
+    .hb-chapters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: var(--s-6); }
+    .hb-chapters button { min-height: 44px; padding: 8px 10px; font-size: 12px; }
+    #showcase .frame--photo { --ratio: 56.25%; }
+  }
+
+  /* app-frame layout (sections-library.md recipe) */
+  .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
+  .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
+  .app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+  .app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 56px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
+  .ui-code__lang { color: #b7bdb6; }
+  @media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
+  @media (max-width: 1023px) {
+    .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .app > .app__pane--list { max-height: 244px; }
+    .app > .app__pane--list::after { display: none; }
+    .app .ui-win__side { display: none; }
+    .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+    .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+  }
+  @media (max-width: 639px) {
+    .app.ui { grid-template-rows: minmax(0, 1fr); margin-top: var(--s-6); }
+    .app > .app__pane--list { display: none; }
+    .app > .app__pane + .app__pane { border-top: 0; }
+    .ui-code__ln { padding: 0 8px 0 28px; font-size: 11px; line-height: 17px; }
+    .ui-code__ln::before { width: 20px; }
+    .ui-code__pre { font-size: 11px; line-height: 17px; }
+  }
+
+  /* Subsystem 2x2 photo cards (fixed --p-h per breakpoint prevents photo-upscale & tablet holes) */
+  #details .panel { --p-h: 356px; flex: 0 0 var(--p-h); height: var(--p-h); padding: 0; overflow: hidden; background: #101513; }
+  #details .panel > img.frame__img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 24%; display: block; }
+  #details .hb-group2 { display: flex; flex-direction: column; gap: var(--s-5); align-self: start; min-height: 0; width: 100%; }
+  @media (min-width: 1280px) {
+    #details .hb-group2 .panel { --p-h: 430px; }
+  }
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    #details .panel { --p-h: 215px; }
+    #details .hb-group2 .panel { --p-h: 290px; }
+    #details .section-head { margin-bottom: var(--s-4); }
+  }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    #details { --h: 2; }
+    #details .group .panel { --p-h: 360px; }
+    #details .hb-group2 .panel { --p-h: 440px; }
+  }
+  @media (min-width: 800px) and (max-width: 1023px) {
+    #details .group .panel { --p-h: 480px; }
+    #details .hb-group2 .panel { --p-h: 540px; }
+  }
+  @media (max-width: 639px) {
+    #details .group .panel { --p-h: 100px; }
+    #details .hb-group2 .panel { --p-h: 156px; }
+    #details .section-head { margin-bottom: var(--s-3); }
+    #details .card { gap: 4px; }
+    #details .card > p { line-height: 1.38; }
+  }
+
+  /* Simulation, soft-tissue & wardrobe tabs-tour (primary-accent sliding indicator + .frame--split) */
+  #simulation .section-head { margin-bottom: var(--s-5); }
+  #simulation .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: var(--s-2); margin-bottom: var(--s-5); }
+  #simulation .m-tab-ind { background: var(--action); border-radius: var(--r-btn); }
+  #simulation .tab {
+    flex: none; height: 38px; padding: 0 var(--s-4); border: 1px solid var(--line); border-radius: var(--r-btn);
+    background: transparent; color: var(--muted); font-size: var(--t-small); font-weight: 500;
+  }
+  #simulation .tab:hover { color: var(--ink); border-color: var(--line-strong); }
+  #simulation .tab[aria-selected="true"] { color: var(--action-ink); border-color: transparent; }
+  #simulation .hb-tabpanel { display: grid; gap: var(--s-4); align-content: start; }
+  #simulation .hb-tabpanel[hidden] { display: none; }
+  #simulation .frame--split { --ratio: 78%; padding: 0; border: 0; background: #101513; align-self: start; }
+  #simulation .frame__img[hidden] { display: none; }
+  @media (max-width: 1023px) {
+    #simulation .hb-tabpanel { margin-bottom: var(--s-6); }
+    #simulation .frame--split { --ratio: 62.5%; }
+  }
+  @media (min-width: 800px) and (max-width: 1023px) {
+    #simulation .frame--split { --ratio: 76%; }
+  }
+  @media (max-width: 639px) {
+    #simulation .section-head { margin-bottom: var(--s-3); }
+    #simulation .tabs { margin-bottom: var(--s-3); gap: 8px; }
+    #simulation .tab { min-height: 44px; height: 44px; padding: 0 12px; }
+    #simulation .hb-tabpanel { gap: var(--s-3); margin-bottom: var(--s-6); }
+    #simulation .frame--split { --ratio: 52%; }
+  }
+
+  /* Proof figures + dermatology/adornments 2-up pair (fits 1H on desktop & tablet, 2H on phone) */
+  .hb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-5); margin-top: var(--s-6); margin-bottom: var(--s-6); }
+  .hb-stat { border-top: 1px solid var(--line-strong); padding-top: var(--s-4); display: grid; gap: var(--s-1); }
+  .hb-pair .frame--photo { --ratio: 62.5%; background: #101513; }
+  .hb-pair .frame__img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    .hb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hb-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hb-pair > .span-6 { grid-column: auto / span 1; }
+  }
+  @media (min-width: 800px) and (max-width: 1023px) {
+    .hb-pair .frame--photo { --ratio: 84%; }
+  }
+  @media (max-width: 639px) {
+    .hb-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gutter); }
+    #figures { --hm: 2; }
+  }
+
+  /* FAQ calm dark ground (generous vertical cadence matching page section gaps) */
+  #faq .faq { display: grid; gap: var(--s-5); }
+  #faq .faq__item { padding-top: var(--s-5); padding-bottom: var(--s-5); }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    #faq .faq { gap: var(--s-6); }
+    #faq .faq__item { padding-top: var(--s-6); padding-bottom: var(--s-6); }
+  }
+  @media (max-width: 639px) {
+    #faq .section-head { margin-bottom: var(--s-4); }
+    #faq .faq { gap: var(--s-2); }
+    #faq .faq__item { gap: var(--s-1); padding-top: var(--s-3); padding-bottom: var(--s-3); }
+    #faq .faq__item p { line-height: 1.45; }
+  }
+
+  /* Install split (lastMain with large terminal-run visual; fits 1H at all 5 breakpoints!) */
+  #install .ui-term { width: 100%; }
+  @media (min-width: 800px) and (max-width: 1023px) { #install .ui-term { min-height: 520px; } }
+  @media (min-width: 1024px) { #install .ui-term { min-height: 540px; } }
+  @media (min-width: 1280px) { #install .ui-term { min-height: 620px; } }
+  .hb-demo-links { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: var(--s-2) var(--s-6); margin-top: var(--s-4); }
+  @media (max-width: 1023px) {
+    #install .hb-demo-links { margin-bottom: var(--s-6); }
+  }
+  @media (max-width: 639px) {
+    #install .stack-4 { gap: var(--s-3); }
+    #install .hb-demo-links { gap: 4px var(--s-4); margin-top: var(--s-2); margin-bottom: var(--s-6); }
+    #install .hb-demo-links a { min-height: 44px; font-size: 15px; }
+    #install .ui-term { min-height: 0; }
+    #install .ui-term__screen { padding: 10px 12px; }
+    #install .ui-term__ln { font-size: 12px; line-height: 18px; }
+    #install .ui-term__sum { gap: 8px; }
+    #install .ui-term__key { width: 64px; flex: none; }
+    #install .ui-term__track > .ui-term__sum:nth-of-type(n+7),
+    #install .ui-term__track > .ui-term__log:nth-of-type(n+12) { display: none; }
+  }
+
+  /* Footer wordmark & 4-across tablet columns so footer.closing fits 1H on desktop/tablet and 2H (.g2m) on phone */
+  footer.closing .btn--primary { transition: background-color var(--m-out) var(--m-ease), transform var(--m-press) var(--m-ease); }
+  .close__word { font-size: clamp(46px, 11.8vw, 178px); line-height: 1.05; padding-top: 0.08em; overflow: visible; }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    footer.closing > .wrap { row-gap: var(--s-6); }
+    .closing__links { gap: var(--s-5); }
+    .closing__links > .grid > .span-4 { grid-column: 1 / -1; }
+    .closing__links .footer__col { grid-column: auto / span 3; }
+  }
+  .footer__legal > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-4); }
+  @media (max-width: 639px) {
+    .close__word { font-size: clamp(40px, 13.5vw, 68px); line-height: 1.05; padding-top: 0.08em; overflow: visible; }
+    footer.closing ul { gap: 0; }
+    footer.closing ul a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+    .footer__legal > span { display: flex; width: 100%; }
+    .footer__legal > span > span { flex-basis: 100%; }
+    .footer__legal > span > a { display: inline-flex; align-items: center; min-height: 44px; }
+  }
+</style>
+</head>
+<body>
+<!-- type: software
+     deal: hero collage, nav nav-mega, close close-word, footer footer-dark, rhythm surface-pairs, buttons pill, mark ring, grounds bg-mist (hero) + surface (#pipeline, #install), lit sand
+     moments: counter-rolls (#figures) -->
+
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><span class="mark" data-mark="ring" aria-hidden="true"></span>human-body</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item">
+        <a class="nav__link" href="#details">Body <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-3">
+              <p class="t-label">Core modules</p>
+              <a href="#details">Body shape and gait<span>47 DNA genes and curved sprint</span></a>
+              <a href="#simulation">Body physics and FEM<span>Ragdoll inertia and 66,620 tets</span></a>
+              <a href="#figures">Body dermatology<span>6 lesions, watches, NeDO pearls</span></a>
+            </div>
+            <div class="menu-col span-4 start-5">
+              <p class="t-label">Interactive labs</p>
+              <a href="../demo/index.html">Shape generator<span>Sliders for DNA, navels, outfits</span></a>
+              <a href="../demo/anatomy.html">Anatomy viewer<span>Live planes on rigged bodies</span></a>
+              <a href="../demo/damage.html">Skin damage lab<span>Inflict and heal six lesions</span></a>
+              <a href="../demo/dance/index.html">Soft-tissue dance<span>66,620-tet FEM and satin cloth</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#showcase">Film</a></div>
+      <div class="nav__item"><a class="nav__link" href="#pipeline">Pipeline</a></div>
+      <div class="nav__item"><a class="nav__link" href="#simulation">Physics</a></div>
+      <div class="nav__item"><a class="nav__link" href="#faq">FAQ</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Install the package</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--collage bg-mist" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">Parametric adult bodies for Three.js</h1>
+        <p class="hero__lead">47 DNA genes build a 32,520-vertex mesh in 5&nbsp;ms with NHANES and ANSUR II anatomy, curved gait, ragdoll inertia, soft-tissue FEM, skin lesions, and adornments.</p>
+        <div class="btn-row">
+          <a class="btn btn--primary" href="#install">Install the package</a>
+          <a class="btn btn--secondary" href="#showcase">Watch the 73&nbsp;s film</a>
+        </div>
+        <p class="hero__proof">Apache-2.0 source. Peer dependency: Three.js 0.180 or newer.</p>
+      </div>
+      <div class="hero__art span-6 start-7" role="img" aria-label="Module index of the human-body package showing shape, gait, ragdoll mass, anatomy, soft-tissue FEM, dermatology, wardrobe, and adornment modules">
+        <div class="ly-piece ly-piece--main ui ui-panel ui-win hb-win" data-ui="window" aria-hidden="true">
+          <div class="ui-win__bar">
+            <span class="ui-dots"><i></i><i></i><i></i></span>
+            <span class="ui-win__crumb">human-body <i>/</i> <b>exports</b></span>
+            <span class="ui-spacer"></span>
+          </div>
+          <div class="ui-win__body">
+            <nav class="ui-win__side">
+              <span class="ui-win__nav is-on">Exports<em>24</em></span>
+              <span class="ui-win__nav">Models<em>35 MB</em></span>
+              <span class="ui-win__nav">Tests<em>16</em></span>
+              <span class="ui-win__label">Layers</span>
+              <span class="ui-win__nav"><span class="ui-win__hash">#</span>shape</span>
+              <span class="ui-win__nav"><span class="ui-win__hash">#</span>physics</span>
+              <span class="ui-win__nav"><span class="ui-win__hash">#</span>anatomy</span>
+              <span class="ui-win__nav"><span class="ui-win__hash">#</span>surface</span>
+            </nav>
+            <div class="ui-win__main">
+              <div class="ui-win__cols"><span>Module</span><span>Output</span><span>State</span></div>
+              <ul class="ui-win__rows">
+                <li class="ui-win__row"><span class="ui-win__who">human-body/dna</span><span class="ui-win__sub">47 genes, 5 navels</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/shape</span><span class="ui-win__sub">32,520 verts, fat pads</span><span class="ui-win__st is-done">5 ms</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/gait</span><span class="ui-win__sub">Walk, sprint, turn</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/bodyMass</span><span class="ui-win__sub">Winter 2009 ragdoll</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/anatomy</span><span class="ui-win__sub">Female + male cuts</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/damage</span><span class="ui-win__sub">6 healing lesions</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/adornments</span><span class="ui-win__sub">Watch dial, 15 sites</span><span class="ui-win__st is-done">Ready</span></li>
+                <li class="ui-win__row"><span class="ui-win__who">human-body/necklaceString</span><span class="ui-win__sub">1D NeDO bounce</span><span class="ui-win__st is-done">Ready</span></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="ly-piece ly-piece--note" aria-hidden="true">
+          <div class="hb-note__title"><span>decodePerson(model, dna)</span><span class="hb-note__tag">18-90 yr</span></div>
+          <div class="hb-note__line"><span>Height / weight</span><b>1.72 m / 63.6 kg</b></div>
+          <div class="hb-note__line"><span>Soft-tissue FEM</span><b>66,620 tets</b></div>
+          <div class="hb-note__line"><span>Mesh vertices</span><b>32,520</b></div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="showcase" style="--h: 1" aria-labelledby="showcase-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="showcase-h">73-second 3D body comedy film</h2>
+        <p class="t-lead">Seven acts, sung in lip-sync to an original funk song. Bodies cast from 47 genes sprint, trip over a cable, heal, change clothes, lose a mole, show their organs and dance. Every frame is rendered by the engine.</p>
+      </div>
+      <ul class="hb-chapters" role="group" aria-label="Jump to film chapter">
+        <li><button type="button" data-seek="0" aria-pressed="true">0:00 Casting</button></li>
+        <li><button type="button" data-seek="16.35" aria-pressed="false">0:16 Sprint</button></li>
+        <li><button type="button" data-seek="22.42" aria-pressed="false">0:22 Ragdoll</button></li>
+        <li><button type="button" data-seek="28.28" aria-pressed="false">0:28 Wounds</button></li>
+        <li><button type="button" data-seek="32.04" aria-pressed="false">0:32 Mole</button></li>
+        <li><button type="button" data-seek="38.14" aria-pressed="false">0:38 Wardrobe</button></li>
+        <li><button type="button" data-seek="44.0" aria-pressed="false">0:44 Jewellery</button></li>
+        <li><button type="button" data-seek="51.7" aria-pressed="false">0:52 Tissue</button></li>
+        <li><button type="button" data-seek="56.1" aria-pressed="false">0:56 Organs</button></li>
+        <li><button type="button" data-seek="59.8" aria-pressed="false">1:00 Dance</button></li>
+      </ul>
+      <!-- CLIENT FILE showcase: site/media/showcase.mp4 (1920x1080, H.264 + AAC, 73 s film), site/media/showcase-poster.jpg and the captions site/media/showcase.en.vtt -->
+      <figure class="frame frame--photo">
+        <video class="frame__img" id="showcase-video" controls loading="lazy" preload="none" playsinline width="1920" height="1080" poster="media/showcase-poster.jpg" aria-label="73-second musical comedy film rendered with human-body">
+          <source src="media/showcase.mp4" type="video/mp4">
+          <track kind="captions" src="media/showcase.en.vtt" srclang="en" label="English">
+        </video>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="pipeline" style="--h: 1" aria-labelledby="pipeline-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5"><h2 id="pipeline-h">DNA pipeline and body modules</h2></div>
+        <div class="span-6 start-7 stack-4">
+          <p>Decode 47 genes once, drive curved running gait, Winter 2009 ragdoll inertia, or motion JSON clips, and layer anatomy cuts, fitted garments, or healing wounds on one rest mesh.</p>
+          <a class="link" href="#install">Read install commands</a>
+        </div>
+      </div>
+      <div class="ui app fill" role="img" aria-label="Subpath module list alongside ES module code creating a human actor with curved running gait, ragdoll body mass, live wardrobe swap, and watch time updates" data-ui-pause-host>
+        <div class="app__pane app__pane--list">
+          <div class="ui ui-panel ui-win hb-win" data-ui="window">
+            <div class="ui-win__bar">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-win__crumb">package <i>/</i> <b>src</b></span>
+              <span class="ui-spacer"></span>
+            </div>
+            <div class="ui-win__body">
+              <div class="ui-win__main">
+                <div class="ui-win__cols" aria-hidden="true"><span>Subpath</span><span>Purpose</span><span>Status</span></div>
+                <ul class="ui-win__rows">
+                  <li class="ui-win__row"><span class="ui-win__who">character.js</span><span class="ui-win__sub">Actor, wear() outfits</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">dna.js</span><span class="ui-win__sub">47-gene v2 decoder</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">shape.js</span><span class="ui-win__sub">Soft-fat pads, clefts</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">bellyButton.js</span><span class="ui-win__sub">5 navel morphotypes</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">bodyMass.js</span><span class="ui-win__sub">Winter 2009 inertia</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">limits.js</span><span class="ui-win__sub">Age/BMI ROM cones</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">gait.js</span><span class="ui-win__sub">Walk, run, banked turn</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">humanPace.js</span><span class="ui-win__sub">CMU joint speed cap</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">correctives.js</span><span class="ui-win__sub">WASM joint flesh</span><span class="ui-win__st is-done">WASM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">anatomy.js</span><span class="ui-win__sub">Sagittal/coronal cuts</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">damage.js</span><span class="ui-win__sub">6 healing lesions</span><span class="ui-win__st is-done">ESM</span></li>
+                  <li class="ui-win__row"><span class="ui-win__who">necklaceString.js</span><span class="ui-win__sub">1D NeDO jump drape</span><span class="ui-win__st is-done">ESM</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="app__pane app__pane--open" data-ui-loop>
+          <div class="ui ui-panel ui-code" data-ui="code">
+            <div class="ui-code__tabs">
+              <span class="ui-code__tab is-on"><i class="ui-code__lang">JS</i>scene.mjs</span>
+              <span class="ui-code__tab"><i class="ui-code__lang">JS</i>ragdoll.mjs</span>
+              <span class="ui-spacer"></span>
+              <span class="ui-chip ui-chip--plain ui-code__chip">ESM</span>
+            </div>
+            <pre class="ui-code__pre"><code><span class="ui-code__ln" data-n="1"><span class="k">import</span> { createHuman, loadHumans,</span>
+<span class="ui-code__ln" data-n="2">  wear } <span class="k">from</span> <span class="s">'human-body/character'</span>;</span>
+<span class="ui-code__ln" data-n="3"><span class="k">import</span> { createGait, loadGait }</span>
+<span class="ui-code__ln" data-n="4">  <span class="k">from</span> <span class="s">'human-body/gait'</span>;</span>
+<span class="ui-code__ln" data-n="5"><span class="k">import</span> { weighBody }</span>
+<span class="ui-code__ln" data-n="6">  <span class="k">from</span> <span class="s">'human-body/bodyMass'</span>;</span>
+<span class="ui-code__ln" data-n="7"><span class="k">import</span> { personLimits }</span>
+<span class="ui-code__ln" data-n="8">  <span class="k">from</span> <span class="s">'human-body/limits'</span>;</span>
+<span class="ui-code__ln" data-n="9"></span>
+<span class="ui-code__ln" data-n="10"><span class="k">const</span> people = <span class="k">await</span> <span class="f">loadHumans</span>();</span>
+<span class="ui-code__ln" data-n="11"><span class="k">const</span> gait = <span class="k">await</span> <span class="f">loadGait</span>();</span>
+<span class="ui-code__ln" data-n="12"><span class="k">const</span> actor = <span class="f">createHuman</span>(people, {</span>
+<span class="ui-code__ln" data-n="13">  parent: scene, kind: <span class="s">'woman'</span>,</span>
+<span class="ui-code__ln" data-n="14">  age: <span class="n">26</span>, navel: { type: <span class="s">'hooded'</span> },</span>
+<span class="ui-code__ln" data-n="15">  adornments: <span class="s">'formal'</span>,</span>
+<span class="ui-code__ln" data-n="16">});</span>
+<span class="ui-code__ln is-mark" data-n="17"><span class="k">const</span> run = <span class="f">createGait</span>(gait, actor)</span>
+<span class="ui-code__ln" data-n="18">  .<span class="f">run</span>(<span class="n">3.1</span>, { turn: <span class="n">0.42</span> });</span>
+<span class="ui-code__ln" data-n="19">run.<span class="f">pose</span>(seconds);</span>
+<span class="ui-code__ln" data-n="20"><span class="k">const</span> m = <span class="f">weighBody</span>(people, actor);</span>
+<span class="ui-code__ln" data-n="21"><span class="f">personLimits</span>(actor.character.person);</span>
+<span class="ui-code__ln" data-n="22"><span class="f">wear</span>(people, actor.character, suit);</span></code></pre>
+            <div class="ui-code__hint"><span class="ui-dot"></span><span>Zero build step. Imports directly in Node 20+ and browsers.</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="details" aria-labelledby="details-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="details-h">Body shape, gait, anatomy, and face</h2>
+          <p class="measure">Every module shares the 32,520-vertex rest topology across ages 18 to 90, keeping garments, organs, expressions, and 15 hairstyles aligned.</p>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open span-6">
+            <h3>Sculpts 47-gene adult bodies</h3>
+            <p>Spans ages 18 to 90, stadiometer heights, soft-fat pads, arm-torso clearance, and five belly-button morphotypes.</p>
+            <div class="panel"><img class="frame__img" src="media/still-shape.jpg" srcset="media/still-shape-640.jpg 640w, media/still-shape.jpg 1280w" sizes="(max-width: 639px) 342px, 800px" alt="Five generated adults from a 1.54 m woman in afro hair to a 1.95 m muscular man, a heavy build with outie navel, an 82-year-old bearded senior, and a woman in pigtails before a metric stadiometer" width="1280" height="800" loading="lazy"></div>
+          </article>
+          <article class="card card--row card--open span-6">
+            <h3>Runs curved 3D body gait</h3>
+            <p>Locks planted sneaker soles through banked sprints with foot-grounding IK, bare-knee WASM correctives, and elastic-rod hair.</p>
+            <div class="panel"><img class="frame__img" src="media/still-gait.jpg" srcset="media/still-gait-640.jpg 640w, media/still-gait.jpg 1280w" sizes="(max-width: 639px) 342px, 800px" alt="Woman in an orange top and dark shorts sprinting around a curved soundstage path with trailing ponytail hair and 3D athletic sneakers" width="1280" height="800" loading="lazy"></div>
+          </article>
+        </div>
+      </div>
+      <div class="hb-group2">
+        <div class="grid">
+          <article class="card card--row card--open span-6">
+            <h3>Slices male and female body anatomy</h3>
+            <p>Fits BodyParts3D and HuBMAP bones, muscles, organs, and fat inside any build with sagittal and coronal cuts.</p>
+            <div class="panel"><img class="frame__img" src="media/still-anatomy.jpg" srcset="media/still-anatomy-640.jpg 640w, media/still-anatomy.jpg 1280w" sizes="(max-width: 639px) 342px, 800px" alt="Side-by-side female sagittal and male coronal cross-sections exposing brain, lungs, heart, liver, skeleton, muscles, and yellow subcutaneous fat" width="1280" height="800" loading="lazy"></div>
+          </article>
+          <article class="card card--row card--open span-6">
+            <h3>Drives 31-channel human face rigs</h3>
+            <p>Poses multi-layer cornea and fibrous-iris eyes, 3D lashes, dental arches, and smooth crown-parted hair.</p>
+            <div class="panel"><img class="frame__img" src="media/still-face.jpg" srcset="media/still-face-640.jpg 640w, media/still-face.jpg 1280w" sizes="(max-width: 639px) 342px, 800px" alt="Close-up portrait of a smiling woman showing hazel-green iris catchlights, eyelashes, upper teeth, and smooth center-parted brown hair" width="1280" height="800" loading="lazy"></div>
+          </article>
+        </div>
+        <div><a class="link" href="../demo/index.html">See interactive body generator</a></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="simulation" style="--h: 1" aria-labelledby="simulation-h">
+    <div class="wrap">
+      <div class="grid grid--top fill">
+        <div class="span-5">
+          <div class="section-head">
+            <h2 id="simulation-h">Body physics, soft tissue, and wardrobe</h2>
+            <p>Switch between articulated ragdoll falls, volumetric soft-tissue and satin cloth simulation, and live garment fitting.</p>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Simulation and wardrobe views">
+            <button class="tab" type="button" role="tab" id="tab-ragdoll" aria-selected="true" aria-controls="panel-ragdoll screen-ragdoll">Run ragdoll</button>
+            <button class="tab" type="button" role="tab" id="tab-fem" aria-selected="false" aria-controls="panel-fem screen-fem">Deform tissue</button>
+            <button class="tab" type="button" role="tab" id="tab-wardrobe" aria-selected="false" aria-controls="panel-wardrobe screen-wardrobe">Swap wardrobe</button>
+          </div>
+          <div class="hb-tabpanel" role="tabpanel" id="panel-ragdoll" aria-labelledby="tab-ragdoll">
+            <p>Winter 2009 segment masses and Cholesky inertia from <code style="font-family:var(--font-mono);color:var(--ink)">weighBody</code> pair with <code style="font-family:var(--font-mono);color:var(--ink)">personLimits</code> age- and BMI-adjusted joint cones and hamstring coupling during falls.</p>
+            <a class="link" href="#showcase">Watch ragdoll chapter</a>
+          </div>
+          <div class="hb-tabpanel" role="tabpanel" id="panel-fem" aria-labelledby="tab-fem" hidden>
+            <p>An 18&nbsp;mm lattice solves 66,620 Neo-Hookean soft-tissue tetrahedra at 180&nbsp;Hz beneath a 12,228-vertex Loop-subdivided satin nightdress at 300&nbsp;Hz with coronal cuts.</p>
+            <a class="link" href="../demo/dance/index.html">See dance simulation</a>
+          </div>
+          <div class="hb-tabpanel" role="tabpanel" id="panel-wardrobe" aria-labelledby="tab-wardrobe" hidden>
+            <p>Live <code style="font-family:var(--font-mono);color:var(--ink)">wear()</code> swaps 24 tops, 13 bottoms, 6 shoe types, 7 hats, and 6 glove styles—from plaid flannel and floral dresses to boxing gloves.</p>
+            <a class="link" href="../demo/index.html">See shape generator</a>
+          </div>
+        </div>
+        <div class="frame frame--split span-6 start-7">
+          <img class="frame__img" id="screen-ragdoll" src="media/still-ragdoll.jpg" srcset="media/still-ragdoll-640.jpg 640w, media/still-ragdoll.jpg 1280w" sizes="(max-width: 639px) 342px, 680px" alt="Mid-air ragdoll dive over a yellow and black caution cable ramp and flying orange safety cone on the soundstage" width="1280" height="800" loading="lazy">
+          <img class="frame__img" id="screen-fem" src="media/still-softtissue.jpg" srcset="media/still-softtissue-640.jpg 640w, media/still-softtissue.jpg 1280w" sizes="(max-width: 639px) 342px, 680px" alt="Woman spinning in a white satin nightdress beside a live deforming coronal soft-tissue cross-section" width="1280" height="800" loading="lazy" hidden>
+          <img class="frame__img" id="screen-wardrobe" src="media/still-wardrobe.jpg" srcset="media/still-wardrobe-640.jpg 640w, media/still-wardrobe.jpg 1280w" sizes="(max-width: 639px) 342px, 680px" alt="Woman in a grey blouse and pleated skirt holding up bright red boxing gloves in surprise beside a brass garment rack" width="1280" height="800" loading="lazy" hidden>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="figures" style="--h: 1" aria-labelledby="figures-h">
+    <div class="wrap">
+      <div class="section-head--split">
+        <h2 id="figures-h">Body dermatology, watches, and NeDO pearls</h2>
+        <p class="t-lead measure">Stationary moles, birthmarks, and six healing lesion families share rest space with ticking watches, four ring styles, 15 piercing sites, and jump-settled 1D NeDO necklaces.</p>
+        <a class="link" href="../demo/damage.html">See skin damage lab</a>
+      </div>
+      <div class="hb-stats" data-moment="counter-rolls">
+        <div class="hb-stat"><p class="t-stat">47</p><p class="t-small muted">DNA shape genes per adult</p></div>
+        <div class="hb-stat"><p class="t-stat">32,520</p><p class="t-small muted">vertices built per body mesh</p></div>
+        <div class="hb-stat"><p class="t-stat">66,620</p><p class="t-small muted">soft-tissue FEM tetrahedra</p></div>
+        <div class="hb-stat"><p class="t-stat">15</p><p class="t-small muted">anatomical piercing sites</p></div>
+      </div>
+      <div class="grid hb-pair">
+        <figure class="frame frame--photo span-6">
+          <img class="frame__img" src="media/still-dermatology.jpg" srcset="media/still-dermatology-640.jpg 640w, media/still-dermatology.jpg 1280w" sizes="(max-width: 639px) 342px, 680px" alt="Macro close-up of a bare left forearm showing a parted flesh wound, three-track scratch, mosquito bite wheals, red rash, purple-green bruise, and brown mole" width="1280" height="800" loading="lazy">
+        </figure>
+        <figure class="frame frame--photo span-6">
+          <img class="frame__img" src="media/still-adornments.jpg" srcset="media/still-adornments-640.jpg 640w, media/still-adornments.jpg 1280w" sizes="(max-width: 639px) 342px, 680px" alt="Portrait close-up showing eyebrow, ear, nostril, and septum piercings, draped pearl necklace, four finger rings, gold bangle, and a navy-dial gold chronograph watch facing camera" width="1280" height="800" loading="lazy">
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="faq" style="--h: 1" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="faq-h">FAQ and human-body limits</h2>
+        <p>Licensing, runtime weights, and adult scope.</p>
+      </div>
+      <div class="faq">
+        <div class="faq__item">
+          <h3>Which licence covers human-body code and models?</h3>
+          <p>Apache-2.0 source, derived from GNM Body, BodyParts3D, HuBMAP, ANSUR II, and NHANES.</p>
+        </div>
+        <div class="faq__item">
+          <h3>Are restricted dance datasets excluded from human-body?</h3>
+          <p>Yes. AIST++ is excluded; motion uses procedural loops, soft-tissue passes, and JSON clips.</p>
+        </div>
+        <div class="faq__item">
+          <h3>Does the human-body generator support children or diagnosis?</h3>
+          <p>No. Ages under 18 return <code style="font-family:var(--font-mono)">shape: null</code>, and anatomy targets 3D graphics only.</p>
+        </div>
+        <div class="faq__item">
+          <h3>How fast are 3D body builds and weights?</h3>
+          <p>One 32,520-vertex mesh builds in 5&nbsp;ms from 35&nbsp;MB of local model data.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="install" style="--h: 1" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <h2 id="install-h">Install the human-body package</h2>
+          <p>Install alongside Three.js 0.180 or newer, then start the local HTTP server for the interactive shape, anatomy, damage, soft-tissue dance, and soundstage labs, paced by <code style="font-family:var(--font-mono);color:var(--ink)">human-body/humanPace</code>.</p>
+          <div class="hb-demo-links">
+            <a class="link" href="../demo/index.html">See shape demo</a>
+            <a class="link" href="../demo/anatomy.html">See anatomy viewer</a>
+            <a class="link" href="../demo/damage.html">See damage lab</a>
+            <a class="link" href="../demo/dance/index.html">See dance demo</a>
+          </div>
+        </div>
+        <div class="span-6 start-7">
+          <div class="ui ui-panel ui-term" data-ui="terminal-run">
+            <div class="ui-term__head">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-term__title">human-body</span>
+              <span class="ui-meta">zsh</span>
+              <span class="ui-spacer"></span>
+            </div>
+            <div class="ui-term__screen">
+              <div class="ui-term__track">
+                <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/app</span><span class="ui-term__sig">$</span><span>npm install github:alhoo/human-body three</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">peer three &gt;= 0.180.0</span><span class="ui-term__t">ready</span></div>
+                <div class="ui-term__ln ui-term__gap" aria-hidden="true"></div>
+                <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/human-body</span><span class="ui-term__sig">$</span><span>npm run serve</span></div>
+                <div class="ui-term__ln ui-term__sum"><span class="ui-term__key">Site</span><span class="ui-term__val">127.0.0.1:8833/site/</span></div>
+                <div class="ui-term__ln ui-term__sum"><span class="ui-term__key">Shape</span><span class="ui-term__val">:8833/demo/index.html</span></div>
+                <div class="ui-term__ln ui-term__sum"><span class="ui-term__key">Anatomy</span><span class="ui-term__val">:8833/demo/anatomy.html</span></div>
+                <div class="ui-term__ln ui-term__sum"><span class="ui-term__key">Dance</span><span class="ui-term__val">npm run bake, then :8833/demo/dance/</span></div>
+                <div class="ui-term__ln ui-term__gap" aria-hidden="true"></div>
+                <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/human-body</span><span class="ui-term__sig">$</span><span>npm test</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/human-body.test.mjs</span><span class="ui-term__n">9 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/adornments.test.mjs</span><span class="ui-term__n">7 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/gait.test.mjs</span><span class="ui-term__n">5 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/damage.test.mjs</span><span class="ui-term__n">8 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/belly-button.test.mjs</span><span class="ui-term__n">6 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/correctives.test.mjs</span><span class="ui-term__n">7 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/hand-realism.test.mjs</span><span class="ui-term__n">6 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/skin-marks.test.mjs</span><span class="ui-term__n">5 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/motion.test.mjs</span><span class="ui-term__n">6 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/face-realism.test.mjs</span><span class="ui-term__n">6 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/hair-motion.test.mjs</span><span class="ui-term__n">3 pass</span></div>
+                <div class="ui-term__ln ui-term__log"><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">test/rig.test.mjs</span><span class="ui-term__n">4 pass</span></div>
+                <div class="ui-term__ln ui-term__done"><span class="ui-term__ok"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.3 2.4 2.4 4.6-5"/></svg></span><b>Node 20+</b><span class="ui-term__dim">all 33 suites pass</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="closing footer--dark g2m" id="contact" style="--h: 1">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div>
+          <h2 id="close-h">human-body for Three.js</h2>
+          <p class="t-lead">Apache-2.0 source with 35&nbsp;MB of local model data and zero runtime API keys.</p>
+        </div>
+        <a class="btn btn--primary" href="#install">Install the package<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+      </div>
+      <p class="close__word" aria-hidden="true">human-body</p>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-3">
+          <a class="footer__mark" href="#top"><span class="mark" data-mark="ring" aria-hidden="true"></span>human-body</a>
+          <p class="muted t-small">Parametric adult bodies, anatomy, gait, ragdoll inertia, soft-tissue FEM, dermatology, wardrobe, and adornments for Three.js.</p>
+        </div>
+        <div class="footer__col span-2 start-5">
+          <h3>Film</h3>
+          <ul>
+            <li><a href="#showcase">73 s comedy film</a></li>
+            <li><a href="#simulation">Ragdoll and FEM</a></li>
+            <li><a href="#figures">Wounds and watch</a></li>
+          </ul>
+        </div>
+        <div class="footer__col span-2">
+          <h3>Pipeline</h3>
+          <ul>
+            <li><a href="#pipeline">Subpath exports</a></li>
+            <li><a href="#details">Shape and gait</a></li>
+            <li><a href="#details">Anatomy and face</a></li>
+          </ul>
+        </div>
+        <div class="footer__col span-2">
+          <h3>Labs</h3>
+          <ul>
+            <li><a href="../demo/index.html">Shape lab</a></li>
+            <li><a href="../demo/anatomy.html">Anatomy lab</a></li>
+            <li><a href="../demo/dance/index.html">Soft-tissue dance</a></li>
+          </ul>
+        </div>
+        <div class="footer__col span-2">
+          <h3>Docs</h3>
+          <ul>
+            <li><a href="#faq">FAQ</a></li>
+            <li><a href="https://github.com/alhoo/human-body">Source on GitHub</a></li>
+            <li><a href="../LICENSE">Apache-2.0</a></li>
+            <li><a href="../THIRD_PARTY_NOTICES.md">Notices</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer__legal">
+        <span><span>&copy; 2026 Lasse Hyyrynen</span><a href="../LICENSE">License</a><a href="../THIRD_PARTY_NOTICES.md">Third-party notices</a></span>
+        <details class="credits">
+          <summary>Model sources: GNM Body, BodyParts3D, HuBMAP, ANSUR II, NHANES, CMU MoCap</summary>
+          <p>Shape derived from GNM Body (Google, Apache 2.0). Anatomy derived from BodyParts3D (DBCLS, CC BY 4.0) and Human Reference Atlas / HuBMAP (CC BY 4.0). Statistics from ANSUR II and NHANES. Gait residual statistics from CMU MoCap (NSF EIA-0196217).</p>
+        </details>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<nav class="actionbar" aria-label="Quick actions">
+  <a class="btn btn--primary" href="#install">Install the package</a>
+</nav>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script type="module">
+  const video = document.getElementById('showcase-video');
+  const btns = [...document.querySelectorAll('.hb-chapters button[data-seek]')];
+  const mark = (t) => {
+    let active = 0;
+    for (const b of btns) if (t >= Number(b.dataset.seek)) active = Number(b.dataset.seek);
+    for (const b of btns) b.setAttribute('aria-pressed', String(Number(b.dataset.seek) === active));
+  };
+  for (const b of btns) {
+    b.addEventListener('click', () => {
+      const t = Number(b.dataset.seek);
+      mark(t);
+      if (video) {
+        video.currentTime = t;
+        video.play?.().catch(() => {});
+      }
+    });
+  }
+  video?.addEventListener('timeupdate', () => mark(video.currentTime));
+</script>
+</body>
+</html>
